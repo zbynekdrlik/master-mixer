@@ -34,6 +34,7 @@ fn main() -> ExitCode {
     a_chain_that_is_off_harms_nothing();
     #[cfg(target_os = "linux")]
     nothing_is_left_of_what_was_opened();
+    a_window_is_opened_and_closed();
     what_is_not_there_is_told();
     println!("ok");
     ExitCode::SUCCESS
@@ -354,6 +355,22 @@ fn library(plugin: &Path) -> std::path::PathBuf {
     let mut found =
         all.filter(|path| path.is_dir() || path.extension().is_some_and(|is| is == "so"));
     library(&found.next().unwrap())
+}
+
+fn a_window_is_opened_and_closed() {
+    let folder = tempfile::tempdir().unwrap();
+    let plugins = opened(folder.path(), "astack-testplug").unwrap();
+    for (strip, device) in [("voice", "none"), ("none", "eq")] {
+        assert!(plugins.editor(strip, device).is_none());
+    }
+    let eq = plugins.editor("voice", "eq").unwrap();
+    // The plug-in for tests has none as it is here, and to close none is no mistake.
+    let why = eq.show(true).err().unwrap().to_string();
+    assert!(!why.contains("do not run"), "{why}");
+    assert_eq!(eq.show(false).unwrap(), None);
+    drop(plugins);
+    let why = eq.show(true).err().unwrap().to_string();
+    assert_eq!(why, "the plug-ins do not run just now");
 }
 
 fn what_is_not_there_is_told() {

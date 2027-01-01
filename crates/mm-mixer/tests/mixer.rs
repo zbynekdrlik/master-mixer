@@ -954,6 +954,11 @@ fn what_is_missing_is_told() {
         told.ends_with("on.json says neither true nor false"),
         "{told}"
     );
+    // One that is there and cannot be read is not one that nobody has switched on.
+    std::fs::remove_file(stage.path(ON)).unwrap();
+    std::fs::create_dir(stage.path(ON)).unwrap();
+    let told = why(&stage);
+    assert!(told.contains("on.json: "), "{told}");
     std::fs::remove_file(stage.path(HALL_FILE)).unwrap();
     let told = why(&stage);
     assert!(told.contains("hall.toml: "), "{told}");
@@ -1012,8 +1017,10 @@ async fn it_has_nothing_until_it_is_switched_on() {
     });
     assert_eq!(status, wanted);
     // Once more changes nothing.
+    let plays = hall.mixer.child();
     assert_eq!(ask(&hall.address, "POST /api/on", "").await.0, 200);
-    assert_eq!(hall.mixer.child().starts, 1);
+    assert!(plays.starts == 1 && plays.process.is_some());
+    assert_eq!(hall.mixer.child(), plays);
     hall.end().await;
 
     // It stays so, and off too.
@@ -1021,6 +1028,8 @@ async fn it_has_nothing_until_it_is_switched_on() {
     hall.hand.until_heard(BAND, SILENCE).await;
     assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
     assert_eq!(hall.mixer.child().process, None);
+    // Once more changes nothing here either.
+    assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
     let status = hall.mixer.status();
     assert!(!status.on && !status.plays && status.because == because());
     let state = hall.hand.until("it is told", |state| !state.mixer.ready);
