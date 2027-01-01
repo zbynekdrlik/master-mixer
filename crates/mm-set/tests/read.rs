@@ -256,6 +256,15 @@ fn what_a_macro_moves_is_told() {
     let pan = r#"<Panorama><Manual Value="1" />"#;
     let set = with(pan, &format!("<Panorama>{macro_}<Manual Value=\"1\" />"));
     assert_eq!(chains(&set)[0].besides, ["Panorama is moved by a macro"]);
+    // Also what lies deeper in a device, and it is told there and not at the rack.
+    let freq = r#"<Freq><LomId Value="0" />"#;
+    let set = with(freq, &format!("{freq}{macro_}"));
+    assert_eq!(
+        chains(&set)[0].devices[0].besides,
+        ["Freq is moved by a macro"]
+    );
+    assert_eq!(set.tracks[0].devices[2].besides, [""; 0]);
+    let set = with(pan, &format!("<Panorama>{macro_}<Manual Value=\"1\" />"));
     // The macros of the rack are in its chains, and not in the rack itself.
     assert_eq!(set.tracks[0].devices[2].besides, [""; 0]);
 }

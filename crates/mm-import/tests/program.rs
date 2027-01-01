@@ -76,18 +76,20 @@ fn it_tells_every_problem_and_prints_no_settings() {
     assert!(text(&told.stderr).contains("counted from 1"), "{told:?}");
 }
 
-/// Two chains beside each other that only change the level, to a quarter each.
-fn two_chains(solo: &str) -> String {
-    let chain = |name: &str, soloed: &str| {
-        format!(
-            "<AudioEffectBranch><Name><EffectiveName Value=\"{name}\" /></Name>\
+/// A chain of a rack that only changes the level, to a quarter.
+fn chain(name: &str, soloed: &str) -> String {
+    format!(
+        "<AudioEffectBranch><Name><EffectiveName Value=\"{name}\" /></Name>\
              <IsSoloed Value=\"{soloed}\" />\
              <DeviceChain><AudioToAudioDeviceChain><Devices /></AudioToAudioDeviceChain></DeviceChain>\
              <MixerDevice><Speaker><Manual Value=\"true\" /></Speaker>\
              <Volume><Manual Value=\"0.25\" /></Volume>\
              <Panorama><Manual Value=\"0\" /></Panorama></MixerDevice></AudioEffectBranch>"
-        )
-    };
+    )
+}
+
+/// Two chains beside each other.
+fn two_chains(solo: &str) -> String {
     let rack = format!(
         "<Devices><AudioEffectGroupDevice><On><Manual Value=\"true\" /></On>\
          <Branches>{}{}</Branches></AudioEffectGroupDevice></Devices>",
@@ -161,6 +163,30 @@ fn what_would_sound_different_is_refused() {
             "strip voice: something in its track moves by itself",
         ),
         (
+            "modulated",
+            "<Mixer>",
+            r#"<Mixer><ModulationSourceCount Value="1" />"#,
+            "strip voice: ModulationSourceCount of Mixer is 1",
+        ),
+        (
+            "modulation",
+            "<LiveSet>",
+            r"<LiveSet><SignalModulations><One /></SignalModulations>",
+            "SignalModulations is there",
+        ),
+        (
+            "routing",
+            r#"<Target Value="AudioIn/External/M0" />"#,
+            r#"<Target Value="AudioIn/External/M0" /><Gain Value="2" />"#,
+            "strip voice: Gain is 2",
+        ),
+        (
+            "devices",
+            "<Devices />",
+            "",
+            "the set has no devices of a track",
+        ),
+        (
             "output",
             r#"<AudioOutputRouting><Target Value="AudioOut/None" /></AudioOutputRouting>"#,
             "",
@@ -170,6 +196,86 @@ fn what_would_sound_different_is_refused() {
         let output = call_with(name, &SET.replacen(from, to, 1), SITE, LATER);
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         assert!(text(&output.stderr).contains(told), "{name}: {output:?}");
+    }
+}
+
+/// One chain or device with what it says itself, and the macro that moves it.
+#[test]
+fn what_a_macro_moves_is_told_also_when_it_says_it_is_off() {
+    let moved = r#"<KeyMidi><Channel Value="16" /></KeyMidi>"#;
+    let on = |value: &str, by: &str| format!("<On>{by}<Manual Value=\"{value}\" /></On>");
+    let chain = |speaker: &str, volume: &str| {
+        format!(
+            "<AudioEffectBranch><Name><EffectiveName Value=\"Moved\" /></Name>\
+             <DeviceChain><AudioToAudioDeviceChain><Devices /></AudioToAudioDeviceChain></DeviceChain>\
+             <MixerDevice><Speaker>{speaker}</Speaker><Volume>{volume}</Volume>\
+             <Panorama><Manual Value=\"0\" /></Panorama></MixerDevice></AudioEffectBranch>"
+        )
+    };
+    let (yes, no) = (r#"<Manual Value="true" />"#, r#"<Manual Value="false" />"#);
+    let (full, silence) = (r#"<Manual Value="1" />"#, r#"<Manual Value="0.0003" />"#);
+    let rack = |on: String, chain: String| {
+        format!(
+            "<AudioEffectGroupDevice>{on}<Branches>{chain}{}</Branches></AudioEffectGroupDevice>",
+            self::chain("Beside", "false")
+        )
+    };
+    for (name, device, told) in [
+        (
+            "utility",
+            format!(
+                "<StereoGain>{}<Gain><Manual Value=\"0.5\" /></Gain></StereoGain>",
+                on("false", moved)
+            ),
+            "strip voice: On is moved by a macro",
+        ),
+        (
+            "rack",
+            rack(on("false", moved), chain(yes, full)),
+            "strip voice: On is moved by a macro",
+        ),
+        (
+            "device",
+            format!("<Limiter>{}</Limiter>", on("false", moved)),
+            "strip voice: the set has Limiter behind its last device",
+        ),
+        (
+            "speaker",
+            rack(on("true", ""), chain(&format!("{moved}{no}"), full)),
+            "strip voice: chain \"Moved\": Speaker is moved by a macro",
+        ),
+        (
+            "volume",
+            rack(on("true", ""), chain(yes, &format!("{moved}{silence}"))),
+            "strip voice: chain \"Moved\": Volume is moved by a macro",
+        ),
+    ] {
+        let set = SET.replacen("<Devices />", &format!("<Devices>{device}</Devices>"), 1);
+        let output = call_with(name, &set, SITE, LATER);
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        assert!(text(&output.stderr).contains(told), "{name}: {output:?}");
+    }
+}
+
+#[test]
+fn a_track_that_is_left_out_and_open_is_told() {
+    let (one, two) = SET.split_at(SET.find("<AudioTrack Id=\"6\">").unwrap());
+    let open = two.replace(
+        r#"<Speaker><Manual Value="false" />"#,
+        r#"<Speaker><Manual Value="true" />"#,
+    );
+    let plays = open.replace("AudioOut/None", "AudioOut/External/S0");
+    for (name, two, told) in [
+        ("silent", open, "left out: tracks 1: comes later"),
+        (
+            "open",
+            plays,
+            "left out, and it is open in this copy: tracks 1: comes later",
+        ),
+    ] {
+        let output = call_with(name, &format!("{one}{two}"), SITE, LATER);
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert_eq!(text(&output.stderr).trim_end(), told);
     }
 }
 
