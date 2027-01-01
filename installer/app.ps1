@@ -1,0 +1,46 @@
+# What wstack-install installs of the mixer. Plain ASCII, as Windows PowerShell 5.1 reads it.
+#   app\<version>  the program, which only administrators may change
+#   site           this computer (computer.toml), the set-up file (hall.toml) and the keys (keys.json)
+#   data           the settings, and whether the mixer is switched on
+#   logs           what the program says, and the installation
+# A new one is switched off: it is installed beside the program that plays in the hall until then.
+@{
+    Name = 'master-mixer'
+    Programs = @(
+        # The sound and the plug-ins are further processes of it, and end with it. It closes the
+        # outputs, releases the card and writes the settings before it ends.
+        @{
+            Task = 'server'; Exe = 'mm-mixer.exe'; Listens = 'LocalSubnet'; GraceS = 15
+            Arguments = '--root "{root}"'
+        }
+    )
+    Port = @{ File = 'site\computer.toml'; Key = 'port'; Default = 8500 }
+    Folders = @{ 'site' = 'User'; 'data' = 'User'; 'logs' = 'User' }
+    Prepare = {
+        param($App)
+        foreach ($name in 'computer.toml', 'hall.toml', 'keys.json') {
+            $file = Join-Path $App.Root "site\$name"
+            if (-not (Test-Path $file)) { throw "there is no $file" }
+        }
+    }
+    # A version that is not heard where the one before was does not work. One that was not heard before
+    # either, because it is off or has no card, is no worse.
+    BeforeStop = {
+        param($App)
+        $status = Invoke-RestMethod (Get-Address $App '/api/status') -TimeoutSec 3
+        $App | Add-Member Played ([bool]$status.plays) -Force
+        Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
+    }
+    Works = {
+        param($App, $Status)
+        $played = $App.PSObject.Properties['Played']
+        if ($played -and $played.Value -and -not $Status.plays) { "it played before, and now: $($Status.because)" }
+    }
+    # Opening all plug-ins takes a while.
+    WaitS = 120
+    Update = @{
+        Release = 'https://api.github.com/repos/zbynekdrlik/master-mixer/releases/latest'
+        File = 'master-mixer-windows-{version}.zip'
+        Hours = 3, 5
+    }
+}

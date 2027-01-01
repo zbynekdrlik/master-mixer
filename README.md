@@ -1,2 +1,33 @@
 # master-mixer
-master-mixer: our own mixer for the sound of the hall, in place of Ableton Live
+
+Our own mixer for the sound of the hall, in place of Ableton Live.
+
+What it is and why: [docs/design.md](docs/design.md). How its parts belong together: `crates/mm-mixer/src/lib.rs`.
+
+## Installed on Windows
+
+A release is a zip with the program and the scripts of [`wstack-install`](https://github.com/zbynekdrlik/wstack). Before the first installation there has to be in `C:\ProgramData\master-mixer`:
+
+- `site\computer.toml`, what is so on this computer:
+
+  ```toml
+  port = 8500
+  card = { asio = "the name of its driver" }
+  [plugins]
+  "a name in the set-up file" = 'C:\where\it\is.vst3'
+  ```
+
+- `site\hall.toml`, the set-up file, and `data\settings.json`, the settings: `mm-import` makes both out of a copy of the set;
+- `site\keys.json`, who is let in: `{"write": "…", "read": "…"}`.
+
+Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer release at night and goes back to the version before when the new one does not answer, or is not heard where the one before was.
+
+**A new one is switched off**, as another program plays in the hall until then. On the computer itself:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays
+Invoke-RestMethod http://127.0.0.1:8500/api/off -Method Post     # answered when the card is free again
+Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays, and why not
+```
+
+It stays on or off over every end and every update.
