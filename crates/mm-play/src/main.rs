@@ -13,6 +13,7 @@
 
 mod files;
 mod hosted;
+mod pace;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use mm_site::{Site, Source, Tap};
 
 use files::{Recorded, Written};
 use hosted::Plugins;
+use pace::Pace;
 
 /// A block that is not there by then never comes.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -122,7 +124,8 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let blocks = |frames: u64| frames.div_ceil(site.block as u64);
     let silence = blocks(u64::from(site.rate) * SILENCE_MS / 1000);
     let sound = blocks(longest + u64::from(args.tail) * u64::from(site.rate));
-    let mut pace = Pace::new(&site, args.fast);
+    let heard = Duration::from_secs_f64(site.block as f64 / f64::from(site.rate));
+    let mut pace = Pace::new(if args.fast { Duration::ZERO } else { heard });
     for block in 0..silence + sound {
         pace.wait();
         let is_sound = block >= silence;
@@ -141,46 +144,8 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     written.finish()?;
     check(&mixer, &plugins, silence + sound)?;
     std::fs::rename(&part, &args.to)?;
-    println!("{sound} blocks, and every one went through all plug-ins{pace}");
+    println!("{sound} blocks, and every one went through all plug-ins");
     Ok(())
-}
-
-/// Hands out the blocks no faster than they are heard.
-struct Pace {
-    /// A block's own time; none when nobody waits for it.
-    block: Duration,
-    due: Instant,
-    /// How long after its time a block was begun at most.
-    behind: Duration,
-}
-
-impl Pace {
-    fn new(site: &Site, is_fast: bool) -> Self {
-        let block = Duration::from_secs_f64(site.block as f64 / f64::from(site.rate));
-        Self {
-            block: if is_fast { Duration::ZERO } else { block },
-            due: Instant::now(),
-            behind: Duration::ZERO,
-        }
-    }
-
-    fn wait(&mut self) {
-        if self.block.is_zero() {
-            return;
-        }
-        std::thread::sleep(self.due.saturating_duration_since(Instant::now()));
-        self.behind = self.behind.max(self.due.elapsed());
-        self.due += self.block;
-    }
-}
-
-impl std::fmt::Display for Pace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.block.is_zero() {
-            return f.write_str(", faster than it is heard");
-        }
-        write!(f, ", begun {} ms late at most", self.behind.as_millis())
-    }
 }
 
 /// Whether what was written is what the mixer makes of the files.

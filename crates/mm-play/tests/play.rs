@@ -102,10 +102,14 @@ impl Stage {
     }
 
     fn wav(&self, name: &str, rate: u32, channels: u16, samples: &[i32]) {
+        self.wav_with(name, (rate, channels, 24), samples);
+    }
+
+    fn wav_with(&self, name: &str, (rate, channels, bits): (u32, u16, u16), samples: &[i32]) {
         let spec = WavSpec {
             channels,
             sample_rate: rate,
-            bits_per_sample: 24,
+            bits_per_sample: bits,
             sample_format: SampleFormat::Int,
         };
         let mut file = WavWriter::create(self.path(name), spec).unwrap();
@@ -150,7 +154,11 @@ impl Stage {
 
     /// The samples of a file that was written.
     fn heard(&self, name: &str) -> Vec<f32> {
-        let mut file = WavReader::open(self.path("out").join(name)).unwrap();
+        self.heard_in("out", name)
+    }
+
+    fn heard_in(&self, folder: &str, name: &str) -> Vec<f32> {
+        let mut file = WavReader::open(self.path(folder).join(name)).unwrap();
         assert_eq!((file.spec().channels, file.spec().sample_rate), (1, RATE));
         file.samples().map(Result::unwrap).collect()
     }
@@ -258,7 +266,7 @@ fn a_file_goes_on_for_its_tail() {
     let output = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(output.contains("voice: astack-testplug"), "{output}");
     assert!(
-        output.contains("753 blocks, and every one went through all plug-ins"),
+        output.contains("753 blocks in ") && output.contains(" s, and every one went through all"),
         "{output}"
     );
     assert!(output.contains("no sound was given for band"), "{output}");
@@ -338,10 +346,42 @@ fn it_takes_as_long_as_the_sound() {
     let stage = Stage::new(0.5, 1.0);
     stage.wav("voice.wav", RATE, 1, &[0; 9600]);
     let more = ["--in", "voice=voice.wav", "out"];
-    let began = std::time::Instant::now();
     let output = stage.play_with(&stage.plugin, "astack-testplug", &more);
     assert!(output.status.success(), "{output:?}");
-    assert!(began.elapsed() >= std::time::Duration::from_millis(1100));
+    let output = String::from_utf8(output.stdout).unwrap();
+    // 1.1 s of sound, without the time that the plug-ins take to start.
+    let took = output.split_once("825 blocks in ").unwrap().1;
+    let took: f64 = took.split_once(" s").unwrap().0.parse().unwrap();
+    assert!(took >= 1.1, "{output}");
+}
+
+#[test]
+fn a_file_of_16_bits_is_as_loud_as_one_of_24() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav_with("fine.wav", (RATE, 1, 24), &[bits(0.25); 256]);
+    stage.wav_with("coarse.wav", (RATE, 1, 16), &[1 << 13; 256]);
+    for name in ["fine", "coarse"] {
+        let input = format!("voice={name}.wav");
+        let output = stage.play(&["--in", &input, "--tail", "0", name]);
+        assert!(output.status.success(), "{output:?}");
+    }
+    let sound = |name| stage.heard_in(name, "out-05.wav");
+    assert!(sound("fine")[0] > 0.0);
+    assert_eq!(sound("fine"), sound("coarse"));
+}
+
+#[test]
+fn what_a_failed_run_left_is_told() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 128]);
+    std::fs::create_dir(stage.path("out.part")).unwrap();
+    let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
+    assert_eq!(error, "out.part: it is there already");
+    std::fs::remove_dir(stage.path("out.part")).unwrap();
+    // A folder may be written with a slash behind it.
+    let output = stage.play(&["--in", "voice=voice.wav", "out/"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stage.path("out/out-05.wav").exists());
 }
 
 #[test]
