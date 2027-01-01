@@ -1090,7 +1090,7 @@ async fn what_cannot_be_written_is_told_and_tried_again() {
     };
     until(&|now| {
         let now = now.as_str().unwrap();
-        now.contains("settings.json") && now.contains("on.json")
+        now.contains("the settings: ") && now.contains("on.json")
     })
     .await;
     std::fs::rename(&away, &data).unwrap();
@@ -1138,7 +1138,7 @@ async fn whoever_switches_it_is_told_in_the_log() {
     assert!(says(&stage, "asked what=/api/off ").starts_with("from=127.0.0.1:"));
     assert_eq!(ask(&address, "POST /api/stop", &key).await.0, 200);
     let who = says(&stage, "asked what=/api/stop ");
-    assert!(who.contains("has_key=true"), "{who}");
+    assert!(who.contains("key=Some(Write)"), "{who}");
 }
 
 #[tokio::test]

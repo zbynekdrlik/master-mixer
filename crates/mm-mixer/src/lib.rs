@@ -82,8 +82,6 @@ pub enum MixerError {
     File(PathBuf, std::io::Error),
     #[error("{0}: {1}")]
     Computer(PathBuf, toml::de::Error),
-    #[error("{0} says neither true nor false")]
-    NoSwitch(PathBuf),
     #[error(transparent)]
     Site(#[from] SiteError),
     #[error("{0}: there are no settings. mm-import makes them out of a copy of the set")]
@@ -122,8 +120,8 @@ pub struct Status {
     /// The strips with plug-ins that are not heard just now, each at the level that the
     /// set-up file has for that. What happened is told with the plug-ins.
     pub passed_by: BTreeSet<String>,
-    /// Why the settings are not in their file. After a restart the hall would sound as it
-    /// did before.
+    /// Why the settings, or whether it is on, are not in their files. After a restart the
+    /// hall would sound as it did before.
     pub unsaved: Option<String>,
 }
 

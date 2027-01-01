@@ -21,6 +21,8 @@ A release is a zip with the program and the scripts of [`wstack-install`](https:
 - `data\settings.json`, the settings: `mm-import` takes them out of a copy of the set;
 - `site\keys.json`, who is let in: `{"write": "…", "read": "…"}`.
 
+It runs as the desktop's user, as plug-ins have windows, so it is silent after a restart until that user is logged on: Windows has to do that by itself (`AutoAdminLogon`).
+
 Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer release at night and goes back to the version before when the new one does not answer, or is not heard where the one before was.
 
 **A new one is switched off**, as another program plays in the hall until then. On the computer itself, or from elsewhere with the key that may write (`Authorization: Bearer …`):
@@ -28,7 +30,7 @@ Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer r
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays
 Invoke-RestMethod http://127.0.0.1:8500/api/off -Method Post     # answered when the card is free again
-Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, and why the settings are not on the disk
+Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, and why what was set last is not on the disk
 ```
 
 It stays on or off over every end and every update.

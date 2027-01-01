@@ -18,6 +18,8 @@ pub const ROLE: &str = "sound";
 /// not open again.
 pub(crate) const ENDS: Duration = Duration::from_secs(3);
 const LOOKS: u32 = 300;
+/// A driver holds it, and with it the card.
+pub(crate) const STAYS: &str = "the sound was killed and is still there";
 
 pub(crate) struct Sound {
     child: Child,
@@ -74,24 +76,25 @@ impl Sound {
         }
     }
 
-    /// Ends it beside, as that may take its time, and tells then how it ended.
-    pub fn gone(mut self, number: u64, events: Sender<Event>) -> JoinHandle<()> {
+    /// Ends it beside, as that may take its time, and tells then how it ended. What comes
+    /// out of the thread is still there.
+    pub fn gone(mut self, number: u64, events: Sender<Event>) -> JoinHandle<Option<Self>> {
         std::thread::spawn(move || {
             let how = self.end();
-            drop(events.send(Event::Gone(number, how)));
+            let stays = how.is_none().then_some(self);
+            drop(events.send(Event::Gone(number, how.unwrap_or_else(|| STAYS.into()))));
+            stays
         })
     }
 
-    /// Ends it, and says how it ended.
-    pub fn end(&mut self) -> String {
+    /// Ends it, and says how it ended. None: a driver holds it, and it is still there,
+    /// though it was killed.
+    pub fn end(&mut self) -> Option<String> {
         self.words = None;
-        if let Some(how) = self.ended() {
-            return how;
-        }
-        self.kill();
-        // One that is held in a driver does not end that way either.
-        let how = self.ended();
-        how.unwrap_or_else(|| "it was killed and is still there".into())
+        self.ended().or_else(|| {
+            self.kill();
+            self.ended()
+        })
     }
 
     /// Ends it at once, as one that hangs does not end by itself.
@@ -119,8 +122,10 @@ impl Drop for Sound {
         if self.words.is_none() {
             return;
         }
-        let how = self.end();
-        tracing::debug!(how, "the sound ended");
+        match self.end() {
+            Some(how) => tracing::debug!(how, "the sound ended"),
+            None => tracing::error!(STAYS),
+        }
     }
 }
 

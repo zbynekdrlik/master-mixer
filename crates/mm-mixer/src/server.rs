@@ -2,8 +2,6 @@
 //! and the faders on their way.
 
 use std::collections::BTreeSet;
-use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -17,16 +15,15 @@ use mm_site::{Site, Sort, Tap};
 use mm_sound::{FromSound, Start, ToSound};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
-use wstack_keep::{For, replace};
 use wstack_mixer::serve::{Block, Desk, Job, No, PlayStep, RampStep, Step};
 use wstack_mixer::{DeviceState, End, Reason, Value, Write};
 
 use crate::due::{after, is_due};
 use crate::editor::{NoWindow, Which};
-use crate::kept::Kept;
+use crate::kept::{Kept, Switch};
 use crate::plays::Plays;
 use crate::ramp::{ForSound, Ramps};
-use crate::sound::Sound;
+use crate::sound::{STAYS, Sound};
 use crate::{MixerError, Setup, Status, desk, lock};
 
 /// The sound tells levels 30 times a second. After so long without a word it hangs.
@@ -107,7 +104,7 @@ enum Child {
     },
     /// It was started then, and this thread ends it. Until it is gone the card may be in
     /// use.
-    Ends(Instant, JoinHandle<()>),
+    Ends(Instant, JoinHandle<Option<Sound>>),
     Comes(Instant),
     /// It is off.
     Waits,
@@ -124,11 +121,15 @@ impl Child {
         }
     }
 
-    /// Waits until it is gone, and ends it if nobody does yet.
-    fn finish(self) {
-        if let Self::Ends(_, thread) = self {
-            // How it ended is in the log.
-            drop(thread.join());
+    /// Waits until it is gone, and ends it if nobody does yet. What comes back is still
+    /// there.
+    fn finish(self) -> Option<Sound> {
+        match self {
+            Self::Runs { mut sound, .. } | Self::Stays(mut sound) => {
+                sound.end().is_none().then_some(sound)
+            }
+            Self::Ends(_, thread) => thread.join().ok().flatten(),
+            Self::Comes(_) | Self::Waits => None,
         }
     }
 }
@@ -144,15 +145,16 @@ impl Server {
             .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
         let site = Site::parse(&set_up)?;
         let (keep, settings) = crate::open(&setup.settings)?;
+        let (switch, on) = Switch::open(setup.on.clone());
         // What does not fit is told now, and not when somebody switches it on.
         Plan::new(&site, &settings, &[])?;
         let status = Status {
             version: env!("CARGO_PKG_VERSION"),
-            on: is_on(&setup.on)?,
+            on,
             plays: false,
             because: None,
             passed_by: BTreeSet::new(),
-            unsaved: None,
+            unsaved: switch.why().map(str::to_owned),
         };
         let status = watch::Sender::new(status);
         let tells = status.clone();
@@ -164,7 +166,7 @@ impl Server {
             set_up,
             site,
             settings,
-            kept: Kept::new(keep, tell)?,
+            kept: Kept::new(keep, switch, tell)?,
             plugins: None,
             patience: Instant::now(),
             desk,
@@ -231,7 +233,9 @@ impl Server {
         // First the settings: the sound may take its time to end, and whoever waits for
         // this may not.
         drop(self.kept);
-        child.finish();
+        if child.finish().is_some() {
+            tracing::error!(STAYS);
+        }
     }
 
     /// Does what is due, and the next thing that somebody wants or says. At the end it
@@ -306,32 +310,37 @@ impl Server {
         editor.ok_or(NoWindow::Unknown(which))
     }
 
-    /// Says why it will be otherwise after a restart.
+    /// Says why it is not so. Whether it stays so over a restart is in the status.
     fn switch(&mut self, on: bool, child: &mut Child) -> Result<(), String> {
         let was = self.status.borrow().on;
         tracing::info!(on, was, "switched");
+        // First: the sound takes its time to end, and whoever ends the mixer meanwhile
+        // wants it off all the same.
+        self.kept.switch(on);
         self.status.send_modify(|status| status.on = on);
         if on && !was {
             self.tell(Err("the sound is started".into()));
             self.tell_plugins(&DeviceState::Starts);
             *child = Child::Comes(Instant::now());
-        } else if was && !on {
+        } else if !on && (was || matches!(child, Child::Stays(_))) {
             // The sound closes the outputs and releases the card, and then the plug-ins
             // end. Those whose window is opened just now end when that is over.
-            std::mem::replace(child, Child::Waits).finish();
+            let stays = std::mem::replace(child, Child::Waits).finish();
             self.plugins = None;
             self.look_at_plugins();
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
-            self.tell(Err(OFF.into()));
             self.tell_plugins(&off());
+            if let Some(sound) = stays {
+                *child = Child::Stays(sound);
+                let why = format!("{STAYS}, so the card may not be free");
+                tracing::error!(why, "it is switched off");
+                self.tell(Err(why.clone()));
+                return Err(why);
+            }
+            self.tell(Err(OFF.into()));
         }
-        let text = if on { "true" } else { "false" };
-        replace(&self.setup.on, text.as_bytes(), For::Everybody).map_err(|error| {
-            let why = format!("{}: {error}", self.setup.on.display());
-            tracing::error!(why, "the switch is not kept");
-            why
-        })
+        Ok(())
     }
 
     /// The way to the plug-ins, when the sound may begin: when every chain runs or is known
@@ -613,15 +622,6 @@ fn off() -> DeviceState {
     DeviceState::PassedBy(OFF.into())
 }
 
-/// Nobody has switched a new one on.
-fn is_on(file: &Path) -> Result<bool, MixerError> {
-    let text = match std::fs::read_to_string(file) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        text => text.map_err(|error| MixerError::File(file.to_owned(), error))?,
-    };
-    (text.trim().parse()).map_err(|_| MixerError::NoSwitch(file.to_owned()))
-}
-
 /// When it is started again, if it was started then.
 fn comes(since: Instant) -> Child {
     let wait = if is_due(since + LIVED) {
@@ -636,6 +636,7 @@ fn comes(since: Instant) -> Child {
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
     use std::net::SocketAddr;
+    use std::path::Path;
 
     use tokio::time::timeout;
     use wstack_mixer::follow::Surface;
@@ -905,14 +906,14 @@ mod tests {
 
     /// One that says nothing any more and does not end either.
     #[cfg(unix)]
-    const STAYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/stays.sh");
+    const HANGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/stays.sh");
 
     #[cfg(unix)]
     #[test]
     fn whoever_ends_it_or_switches_it_off_leaves_no_sound_behind() {
         for is_switched in [false, true] {
             let folder = tempfile::tempdir().unwrap();
-            let setup = setup(folder.path(), Path::new(STAYS));
+            let setup = setup(folder.path(), Path::new(HANGS));
             let (server, _jobs, queue) = Server::new(setup).unwrap();
             let (events, child) = (server.events.clone(), Arc::clone(&server.child));
             let thread = std::thread::spawn(move || server.run(&queue));
@@ -943,7 +944,7 @@ mod tests {
     #[test]
     fn it_is_not_off_as_long_as_the_sound_is_there() {
         let folder = tempfile::tempdir().unwrap();
-        let setup = setup(folder.path(), Path::new(STAYS));
+        let setup = setup(folder.path(), Path::new(HANGS));
         let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
         let mut child = server.begin();
         let Child::Runs { sound, .. } = &mut child else {
@@ -968,7 +969,7 @@ mod tests {
     #[test]
     fn nobody_waits_for_a_sound_that_does_not_end() {
         let folder = tempfile::tempdir().unwrap();
-        let setup = setup(folder.path(), Path::new(STAYS));
+        let setup = setup(folder.path(), Path::new(HANGS));
         let (mut server, _jobs, queue) = Server::new(setup).unwrap();
         let mut child = Child::Comes(Instant::now());
         let (began, mut longest) = (Instant::now(), Duration::ZERO);

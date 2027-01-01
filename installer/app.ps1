@@ -18,8 +18,8 @@
     Folders = @{ 'site' = 'User'; 'data' = 'User'; 'logs' = 'User' }
     Prepare = {
         param($App)
-        foreach ($name in 'computer.toml', 'hall.toml', 'keys.json') {
-            $file = Join-Path $App.Root "site\$name"
+        foreach ($name in 'site\computer.toml', 'site\hall.toml', 'site\keys.json', 'data\settings.json') {
+            $file = Join-Path $App.Root $name
             if (-not (Test-Path $file)) { throw "there is no $file" }
         }
     }
@@ -27,8 +27,8 @@
     # were heard. One that was not heard before either, because it is off or has no card, is no worse.
     BeforeStop = {
         param($App)
-        $status = Invoke-RestMethod (Get-Address $App '/api/status') -TimeoutSec 3
-        Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10 | Out-Null
+        # It says how it was until now.
+        $status = Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
         @{ plays = [bool]$status.plays; passed_by = @($status.passed_by) }
     }
     Works = {
@@ -44,8 +44,9 @@
         if ($worse) { return $worse }
         if ((Get-Date) -lt $App.WellSince.AddSeconds(5)) { 'it has not played for 5 s yet' }
     }
-    # Opening all plug-ins takes a while.
-    WaitS = 120
+    # The plug-ins get 20 s. A card that does not open is tried again after 2, 10, 30 and 60 s, and a
+    # new version must not be blamed for a driver that was not ready yet.
+    WaitS = 150
     Update = @{
         Release = 'https://api.github.com/repos/zbynekdrlik/master-mixer/releases/latest'
         File = 'master-mixer-windows-{version}.zip'

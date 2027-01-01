@@ -1,42 +1,112 @@
-//! The file with the settings. A thread of its own writes it: a disk may take its time,
-//! and neither a fader on its way nor a surface waits for that.
+//! The files with the settings and with the switch. A thread of its own writes them: a disk
+//! may take its time, and neither a fader on its way nor a surface waits for that.
 
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mm_settings::Settings;
-use wstack_keep::Keep;
+use wstack_keep::{For, Keep, replace};
 
 /// How long it waits for a change when nothing is to be written.
 const QUIET: Duration = Duration::from_secs(3600);
+/// When a switch that could not be written is tried again.
+const AGAIN: Duration = Duration::from_millis(500);
 
-/// The last settings are in the file when this is dropped.
+/// Whether the mixer is on, in its file: `true` or `false`.
+pub(crate) struct Switch {
+    file: PathBuf,
+    /// What is not in the file yet.
+    wanted: Option<bool>,
+    /// Why it is not, or why the file does not read.
+    why: Option<String>,
+}
+
+impl Switch {
+    /// Whether it is on. Without a file it is off, as nobody has switched a new one on. So
+    /// is one that does not read: whoever is asked can switch it then, and is told.
+    pub fn open(file: PathBuf) -> (Self, bool) {
+        let (on, why) = match std::fs::read_to_string(&file) {
+            Ok(text) => match text.trim().parse() {
+                Ok(on) => (on, None),
+                Err(_) => (false, Some("it says neither true nor false".to_owned())),
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => (false, None),
+            Err(error) => (false, Some(error.to_string())),
+        };
+        let why = why.map(|why| format!("{}: {why}", file.display()));
+        if let Some(why) = &why {
+            tracing::error!(why, "the switch does not read, so the mixer is off");
+        }
+        let wanted = None;
+        (Self { file, wanted, why }, on)
+    }
+
+    /// Why it will be otherwise after a restart.
+    pub fn why(&self) -> Option<&str> {
+        self.why.as_deref()
+    }
+
+    fn write(&mut self) {
+        let Some(on) = self.wanted else { return };
+        let text = if on { "true" } else { "false" };
+        match replace(&self.file, text.as_bytes(), For::Everybody) {
+            Ok(()) => (self.wanted, self.why) = (None, None),
+            Err(error) => {
+                let why = format!("{}: {error}", self.file.display());
+                tracing::error!(why, "the switch was not written");
+                self.why = Some(why);
+            }
+        }
+    }
+}
+
+enum Change {
+    Settings(Settings),
+    /// It is answered when it was written, or could not be.
+    Switch(bool, Sender<()>),
+}
+
+/// What was set last is in the files when this is dropped.
 pub(crate) struct Kept {
     /// The thread ends with this.
-    changes: Option<Sender<Settings>>,
+    changes: Option<Sender<Change>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Kept {
-    /// `tell` is told why the settings cannot be written, and nothing when they are in
-    /// the file again.
+    /// `tell` is told why something cannot be written, and nothing when all is in the files
+    /// again.
     pub fn new(
         keep: Keep,
+        switch: Switch,
         tell: impl Fn(Option<String>) + Send + 'static,
     ) -> std::io::Result<Self> {
         let (changes, changed) = mpsc::channel();
         let thread = std::thread::Builder::new().name("settings".into());
         Ok(Self {
             changes: Some(changes),
-            thread: Some(thread.spawn(move || write(keep, &changed, tell))?),
+            thread: Some(thread.spawn(move || write(keep, switch, &changed, tell))?),
         })
     }
 
     pub fn changed(&self, settings: &Settings) {
+        self.say(Change::Settings(settings.clone()));
+    }
+
+    /// Waits until it was written, or could not be.
+    pub fn switch(&self, on: bool) {
+        let (done, is_done) = mpsc::channel();
+        self.say(Change::Switch(on, done));
+        let _ = is_done.recv();
+    }
+
+    fn say(&self, change: Change) {
         if let Some(changes) = &self.changes {
             // The thread is there as long as this.
-            let _ = changes.send(settings.clone());
+            let _ = changes.send(change);
         }
     }
 }
@@ -50,26 +120,42 @@ impl Drop for Kept {
     }
 }
 
-fn write(mut keep: Keep, changed: &Receiver<Settings>, tell: impl Fn(Option<String>)) {
+fn write(
+    mut keep: Keep,
+    mut switch: Switch,
+    changed: &Receiver<Change>,
+    tell: impl Fn(Option<String>),
+) {
     let mut last = None;
+    let mut unsaved = None;
     loop {
         let now = Instant::now();
         let wait = (keep.due()).map_or(QUIET, |due| due.saturating_duration_since(now));
-        let is_end = match changed.recv_timeout(wait) {
-            Ok(settings) => {
+        let wait = switch.wanted.map_or(wait, |_| wait.min(AGAIN));
+        let (mut is_end, mut switched) = (false, None);
+        match changed.recv_timeout(wait) {
+            Ok(Change::Settings(settings)) => {
                 keep.changed(Instant::now());
                 last = Some(settings);
                 continue;
             }
-            Err(ended) => ended == RecvTimeoutError::Disconnected,
-        };
-        if let Some(last) = &last {
-            let written = keep.write(last, Instant::now());
-            if let Err(error) = &written {
-                tracing::error!(%error, "the settings were not written");
-            }
-            tell(written.err().map(|error| error.to_string()));
+            Ok(Change::Switch(on, done)) => (switch.wanted, switched) = (Some(on), Some(done)),
+            Err(ended) => is_end = ended == RecvTimeoutError::Disconnected,
         }
+        switch.write();
+        if let Some(last) = &last
+            && (is_end || keep.is_due(Instant::now()))
+        {
+            let written = keep.write(last, Instant::now());
+            unsaved = (written.err()).map(|error| format!("the settings: {error}"));
+            if let Some(why) = &unsaved {
+                tracing::error!(why, "they were not written");
+            }
+        }
+        let why: Vec<&str> = unsaved.as_deref().into_iter().chain(switch.why()).collect();
+        tell((!why.is_empty()).then(|| why.join("; ")));
+        // Whoever waits for it asks then how it stands.
+        drop(switched);
         if is_end {
             return;
         }
@@ -92,9 +178,15 @@ mod tests {
             most: QUIET,
         };
         let (keep, _) = Keep::open::<Settings>(file.clone(), pace).unwrap();
-        let kept = Kept::new(keep, |_| {}).unwrap();
+        let (switch, on) = Switch::open(folder.path().join("on.json"));
+        assert!(!on && switch.why().is_none());
+        let kept = Kept::new(keep, switch, |_| {}).unwrap();
         let settings = Settings::default();
         kept.changed(&settings);
+        // It does not wait, and brings nothing else to the disk.
+        kept.switch(true);
+        assert!(Switch::open(folder.path().join("on.json")).1);
+        assert!(!file.exists());
         drop(kept);
         let written = std::fs::read(file).unwrap();
         let written: Settings = serde_json::from_slice(&written).unwrap();
@@ -112,7 +204,8 @@ mod tests {
         };
         let (keep, _) = Keep::open::<Settings>(folder.join("settings.json"), pace).unwrap();
         let (tell, told) = mpsc::channel();
-        let kept = Kept::new(keep, move |why| drop(tell.send(why))).unwrap();
+        let (switch, _) = Switch::open(folder.join("on.json"));
+        let kept = Kept::new(keep, switch, move |why| drop(tell.send(why))).unwrap();
         let next = || told.recv_timeout(Duration::from_secs(10)).unwrap();
         std::fs::remove_dir(&folder).unwrap();
         kept.changed(&Settings::default());

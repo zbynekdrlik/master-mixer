@@ -146,11 +146,14 @@ async fn only_some(
     next: Next,
 ) -> Response {
     let is_page = request.headers().contains_key(ORIGIN);
-    if !may_switch(keys.may(&request), from.ip(), is_page) {
-        tracing::warn!(%from, is_page, asked = %request.uri(), "refused");
+    let key = keys.may(&request);
+    let what = request.uri().path();
+    if !may_switch(key, from.ip(), is_page) {
+        tracing::warn!(%what, %from, ?key, is_page, "refused");
         let why = "this needs the key that may write, or a program on the mixer's own computer";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
+    tracing::info!(%what, %from, ?key, "asked");
     next.run(request).await
 }
 
