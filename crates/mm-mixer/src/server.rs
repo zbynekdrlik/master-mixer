@@ -836,37 +836,24 @@ mod tests {
         let setup = with_eq(folder.path(), Path::new(hangs));
         let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
         for _ in 0..2 {
-            let at = server.plugins().err();
-            if at.is_none() {
-                let now = server.plugins.as_mut().map(|p| {
-                    p.look()
-                        .map(|l| format!("{:?} {:?}", l.state, l.events))
-                        .collect::<Vec<_>>()
-                });
-                panic!("WHY {now:?}");
-            }
-            let at = at.unwrap();
+            let at = server.plugins().err().unwrap();
             assert!(at <= after(SOON));
             assert!(!is_due(server.patience) && server.patience <= after(PATIENCE));
         }
-        let because = server.status.borrow().because.clone();
-        assert_eq!(because.unwrap(), "the plug-ins are loaded");
+        let now = server.status.borrow().clone();
+        assert_eq!(now.because.unwrap(), "the plug-ins are loaded");
+        assert_eq!(now.passed_by, ["voice".into()].into());
         server.patience = Instant::now();
         let plugins = server.plugins().unwrap();
         assert!(!plugins.are_known());
-        let mut status = server.status.subscribe();
-        server.look_at_plugins();
-        assert_eq!(
-            status.borrow_and_update().passed_by,
-            ["voice".into()].into()
-        );
         // Whoever follows it hears of what is new only.
+        let status = server.status.subscribe();
         server.look_at_plugins();
         assert!(!status.has_changed().unwrap());
-        server.plugins = None;
-        server.look_at_plugins();
-        assert!(status.has_changed().unwrap());
+        server.switch(false, &mut Child::Waits).unwrap();
         assert!(status.borrow().passed_by.is_empty());
+        // The next time they have as long again.
+        assert!(server.plugins().is_err() && !is_due(server.patience));
     }
 
     #[cfg(unix)]

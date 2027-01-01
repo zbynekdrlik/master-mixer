@@ -395,6 +395,10 @@ mod tests {
             again_in: Duration::ZERO,
         };
         let back = || Event::Back { process: 2 };
+        let started = || Event::Started {
+            process: 1,
+            latency: 0,
+        };
         let again = Some(AGAIN);
         let rest = Some("they did not keep up and rest");
         for (process, resting, events, wanted) in [
@@ -402,6 +406,14 @@ mod tests {
             (Some(1), false, vec![Event::Missed { quanta: 1 }], None),
             (None, true, vec![], again),
             (Some(1), true, vec![], rest),
+            // Its keeper says that before it says which process it is.
+            (None, false, vec![started()], None),
+            (
+                None,
+                false,
+                vec![started(), failed(Failure::Crashed)],
+                again,
+            ),
             // It is over already.
             (Some(2), false, vec![failed(Failure::Hung), back()], again),
             (Some(1), false, vec![failed(Failure::TooSlow)], rest),
