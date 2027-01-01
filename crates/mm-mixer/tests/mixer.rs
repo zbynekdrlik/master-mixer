@@ -885,6 +885,65 @@ async fn no_page_in_a_browser_switches_it_without_the_key() {
     assert!(!hall.mixer.status().on);
 }
 
+/// Opens the window of a device, or closes it.
+async fn window(address: &str, what: &str, device: &str) -> (u16, String) {
+    let words = format!(r#"{{"strip": "voice", "device": "{device}"}}"#);
+    let what = format!("POST /api/window/{what}");
+    say(address, &what, "Content-Type: application/json\r\n", &words).await
+}
+
+#[tokio::test]
+async fn whoever_wants_a_window_that_is_not_there_is_told() {
+    let stage = Stage::new();
+    let hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    for what in ["open", "close"] {
+        // One that is no plug-in.
+        for device in ["gate", "nothing"] {
+            let wanted = (404, format!("strip voice has no plug-in {device}"));
+            assert_eq!(window(&hall.address, what, device).await, wanted);
+        }
+    }
+    assert_eq!(window(&hall.address, "close", "eq").await.0, 200);
+    // The plug-in for tests has none as it is here.
+    let answer = window(&hall.address, "open", "eq").await;
+    assert!(answer.0 == 503 && !answer.1.is_empty(), "{answer:?}");
+    assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+    let wanted = (503, "the plug-ins are not loaded".to_owned());
+    assert_eq!(window(&hall.address, "open", "eq").await, wanted);
+}
+
+/// With the desktop of the computer that tests it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_surface_is_told_which_window_was_opened() {
+    let stage = Stage::new();
+    let mut program = program(&stage);
+    program.env(astack_testplug::WINDOW, "");
+    let _child = Program(program.spawn().unwrap());
+    let address = says(&stage, "surfaces are answered address=");
+    Hand::new(&address).await.until_ready().await;
+    let (number, opened) = window(&address, "open", "eq").await;
+    assert_eq!(number, 200, "{opened}");
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    let handle = opened["handle"].as_u64().unwrap();
+    // It is there, and of the process that it is said to be of.
+    let of = |handle: u64| {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let mut process = 0;
+        // SAFETY: a handle that is none gives no process.
+        #[allow(unsafe_code, reason = "Windows has no other way to ask")]
+        unsafe {
+            GetWindowThreadProcessId(handle as usize as _, &raw mut process);
+        }
+        process
+    };
+    assert_eq!(opened["process"], of(handle));
+    assert_ne!(of(handle), 0);
+    assert_eq!(window(&address, "close", "eq").await, (200, "null".into()));
+    assert_eq!(of(handle), 0);
+}
+
 #[tokio::test]
 async fn the_installer_ends_the_program_as_it_should() {
     let stage = Stage::new();
@@ -945,10 +1004,16 @@ fn address(stage: &Stage) -> String {
 
 /// What a program gets that has no key: the number of the answer and what it says.
 async fn ask(address: &str, what: &str, more: &str) -> (u16, String) {
+    say(address, what, more, "").await
+}
+
+/// The same with something in it.
+async fn say(address: &str, what: &str, more: &str, words: &str) -> (u16, String) {
     let mut door = TcpStream::connect(address).await.unwrap();
     let asked = format!(
         "{what} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\
-         Content-Length: 0\r\n{more}\r\n"
+         Content-Length: {}\r\n{more}\r\n{words}",
+        words.len()
     );
     door.write_all(asked.as_bytes()).await.unwrap();
     let mut answer = String::new();

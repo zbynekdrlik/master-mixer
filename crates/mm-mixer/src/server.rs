@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mm_mix::Plan;
-use mm_plugins::Plugins;
+use mm_plugins::{Editor, Plugins};
 use mm_settings::{Change, Settings, What};
 use mm_site::{Site, Sort, Tap};
 use mm_sound::{FromSound, Start, ToSound};
@@ -20,6 +20,7 @@ use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
 use wstack_mixer::{DeviceState, End, Reason, Value, Write};
 
 use crate::due::{after, is_due};
+use crate::editor::{NoWindow, Which};
 use crate::kept::Kept;
 use crate::ramp::{ForSound, Ramps};
 use crate::sound::Sound;
@@ -56,6 +57,8 @@ pub(crate) enum Event {
     /// It is to play or not. It is answered when that is so; the sound may take a while
     /// to begin.
     Switch(bool, oneshot::Sender<Result<(), String>>),
+    /// Somebody wants the window of a plug-in.
+    Editor(Which, oneshot::Sender<Result<Editor, NoWindow>>),
     End,
 }
 
@@ -248,6 +251,7 @@ impl Server {
                 // Who asked may be gone.
                 let _ = done.send(self.switch(on, child));
             }
+            Ok(Event::Editor(which, to)) => drop(to.send(self.editor(which))),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
                 if let Child::Runs {
@@ -280,6 +284,12 @@ impl Server {
             Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return false,
         }
         true
+    }
+
+    fn editor(&self, which: Which) -> Result<Editor, NoWindow> {
+        let plugins = self.plugins.as_ref().ok_or(NoWindow::NotLoaded)?;
+        let editor = plugins.editor(&which.strip, &which.device);
+        editor.ok_or(NoWindow::Unknown(which))
     }
 
     /// Says why it will be otherwise after a restart.

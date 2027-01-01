@@ -32,3 +32,7 @@ Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, 
 ```
 
 It stays on or off over every end and every update.
+
+The same callers open the window of a plug-in, to show and work it elsewhere, and close it:
+`POST /api/window/open` and `/api/window/close` with `{"strip": "…", "device": "…"}` as JSON. Opening
+answers with `{"handle": …, "process": …}`, the window and the process that it belongs to.

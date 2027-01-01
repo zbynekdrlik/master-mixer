@@ -14,6 +14,7 @@ use astack_host::{
 };
 use mm_mix::Chain;
 use mm_site::Site;
+use serde::Serialize;
 use switch::Switches;
 
 /// A chain counts beside the sound, a little later.
@@ -54,6 +55,44 @@ struct Kept {
     door: Door,
     keeper: Arc<Keeper>,
     switches: Switches,
+}
+
+/// A window on the desktop of this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Window {
+    /// Windows gives that of a closed one to another, so the process counts too.
+    pub handle: u64,
+    pub process: u32,
+}
+
+/// A plug-in whose window somebody wants. As long as there is this, its process is there.
+pub struct Editor {
+    keeper: Arc<Keeper>,
+    place: usize,
+}
+
+impl Editor {
+    /// Opens its window, or finds the one that is open, and closes those of the other
+    /// plug-ins of its chain. Making one takes seconds.
+    ///
+    /// # Errors
+    ///
+    /// Fails while the plug-ins do not run, for one without a window, and where there is
+    /// no desktop.
+    pub fn open(&self) -> Result<Window, HostError> {
+        let opened = self.keeper.open_window(self.place)?;
+        Ok(Window {
+            handle: opened.handle,
+            process: opened.process,
+        })
+    }
+
+    /// # Errors
+    ///
+    /// Fails while the plug-ins do not run.
+    pub fn close(&self) -> Result<(), HostError> {
+        self.keeper.close_window(self.place)
+    }
 }
 
 /// How a chain is.
@@ -169,12 +208,25 @@ impl Plugins {
     /// Whether a plug-in is heard from now on. It goes on working while it is not.
     /// `false` when there is none with this id.
     pub fn switch(&self, strip: &str, device: &str, on: bool) -> bool {
+        let found = self.find(strip, device);
+        found.is_some_and(|(kept, place)| kept.switches.switch(place, on))
+    }
+
+    /// `None` when there is none with this id.
+    #[must_use]
+    pub fn editor(&self, strip: &str, device: &str) -> Option<Editor> {
+        let (kept, place) = self.find(strip, device)?;
+        let keeper = Arc::clone(&kept.keeper);
+        Some(Editor { keeper, place })
+    }
+
+    /// The chain with this plug-in, and which one of it that is.
+    fn find(&self, strip: &str, device: &str) -> Option<(&Kept, usize)> {
         let mut of = self.0.iter().filter(|kept| kept.strip == strip);
-        let found = of.find_map(|kept| {
+        of.find_map(|kept| {
             let place = kept.devices.iter().position(|id| id == device)?;
             Some((kept, place))
-        });
-        found.is_some_and(|(kept, place)| kept.switches.switch(place, on))
+        })
     }
 
     /// What became of each chain since the last call.

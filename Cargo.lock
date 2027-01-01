@@ -1585,6 +1585,7 @@ dependencies = [
  "mm-mix",
  "mm-settings",
  "mm-site",
+ "serde",
  "tempfile",
  "thiserror",
  "tracing",

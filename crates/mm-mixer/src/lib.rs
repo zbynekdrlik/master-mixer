@@ -11,6 +11,7 @@
 mod computer;
 mod desk;
 mod due;
+mod editor;
 mod kept;
 mod ramp;
 mod serve;

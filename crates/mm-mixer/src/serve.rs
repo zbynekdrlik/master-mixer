@@ -19,7 +19,7 @@ use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Keys, May, WeakKey};
 
 use crate::server::Event;
-use crate::{Mixer, Status};
+use crate::{Mixer, Status, editor};
 
 /// What was answered when the mixer ends is sent in this time.
 const SENT: Duration = Duration::from_millis(100);
@@ -90,6 +90,18 @@ impl Beside {
                 post(async |State(to): State<Self>| to.switch(false).await),
             )
             .route("/api/stop", post(async |State(to): State<Self>| to.stop()))
+            .route(
+                "/api/window/open",
+                post(async |State(to): State<Self>, Json(which)| {
+                    editor::work(&to.events, which, true).await
+                }),
+            )
+            .route(
+                "/api/window/close",
+                post(async |State(to): State<Self>, Json(which)| {
+                    editor::work(&to.events, which, false).await
+                }),
+            )
             .layer(middleware::from_fn_with_state(self.keys.clone(), only_some))
             .route(
                 "/api/status",
@@ -123,7 +135,7 @@ impl Beside {
     }
 }
 
-fn gone() -> Response {
+pub(crate) fn gone() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, "the mixer ends").into_response()
 }
 

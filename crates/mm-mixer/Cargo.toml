@@ -45,4 +45,4 @@ wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.34.0
 wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.34.0", features = ["follow", "serve"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
