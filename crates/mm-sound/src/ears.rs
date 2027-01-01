@@ -110,7 +110,7 @@ impl Listening {
     }
 
     /// Listens to these places and to no other. One that is heard already goes on
-    /// without a hole.
+    /// without a hole, and begins anew when its wish has another number.
     pub fn want(&mut self, controls: &mut Controls, wanted: &[Wanted]) {
         for Wanted { at, .. } in wanted {
             if self.sounds.iter().all(|sound| sound.at != *at) {
@@ -119,17 +119,18 @@ impl Listening {
         }
         for (nth, sound) in self.sounds.iter_mut().enumerate() {
             let wanted = wanted.iter().find(|wanted| wanted.at == sound.at);
-            if wanted.is_some() == sound.count.is_some() {
+            let wish = wanted.map(|wanted| wanted.wish);
+            if wish == sound.count.as_ref().map(|count| count.wish) {
                 continue;
             }
             // What waits is from before.
             sound.ears.take(&mut self.room);
-            if let Err(error) = controls.listen(nth, wanted.is_some()) {
+            if let Err(error) = controls.listen(nth, wish.is_some()) {
                 tracing::error!(%error, "a listener does not take that");
                 continue;
             }
-            sound.count = wanted.map(|wanted| Count {
-                wish: wanted.wish,
+            sound.count = wish.map(|wish| Count {
+                wish,
                 lost: controls.unheard(nth),
                 ..Count::default()
             });
