@@ -412,23 +412,28 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_command_nobody_waits_for_any_more_is_not_done() {
-        let folder = tempfile::tempdir().unwrap();
-        let (mut server, mut jobs, _queue) =
-            Server::new(setup(folder.path(), Path::new(""))).unwrap();
+    /// A surface that sees the mixer already.
+    async fn surface(desk: &Desk) -> Surface {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let key = "a-key-that-may-do-everything";
         let keys = Keys::new(key.into(), None).unwrap();
-        let router = server.desk.router(keys, &[], axum::Router::new());
+        let router = desk.router(keys, &[], axum::Router::new());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, service).await });
         let (surface, _live) = Surface::open(&address, key, "test").unwrap();
         let mut seen = surface.seen();
         let there = seen.wait_for(|seen| seen.state.is_some());
         drop(timeout(LONG, there).await.unwrap().unwrap());
+        surface
+    }
 
+    #[tokio::test]
+    async fn a_command_nobody_waits_for_any_more_is_not_done() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, mut jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new(""))).unwrap();
+        let surface = surface(&server.desk).await;
         let list = server.list;
         let set = |is_muted| {
             let write = Write {
@@ -453,8 +458,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn a_word_of_one_that_was_ended_already_ends_nobody() {
+    #[tokio::test]
+    async fn what_one_says_that_was_ended_already_counts_no_more() {
         use std::os::unix::fs::PermissionsExt;
 
         let folder = tempfile::tempdir().unwrap();
@@ -465,6 +470,7 @@ mod tests {
         std::fs::set_permissions(&program, may_run).unwrap();
         let (server, _jobs, queue) = Server::new(setup(folder.path(), &program)).unwrap();
         let (events, child) = (server.events.clone(), Arc::clone(&server.child));
+        let mut seen = surface(&server.desk).await.seen();
         let thread = std::thread::spawn(move || server.run(&queue));
         let until = |process: bool, starts| {
             let end = Instant::now() + LONG;
@@ -484,6 +490,13 @@ mod tests {
         // One that ended soon after its start comes again only after a while.
         events.send(Event::Ended(1)).unwrap();
         until(false, 1);
+        let plays = FromSound::Now(mm_sound::Now {
+            plays: true,
+            ..mm_sound::Now::default()
+        });
+        events.send(Event::Said(1, plays)).unwrap();
+        let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
+        assert!(timeout(Duration::from_millis(300), ready).await.is_err());
         until(true, 2);
         events.send(Event::End).unwrap();
         thread.join().unwrap();

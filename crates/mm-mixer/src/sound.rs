@@ -112,3 +112,39 @@ fn write(mut to: ChildStdin, words: &Receiver<ToSound>) {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use mm_sound::{Card, FromSound};
+
+    use super::*;
+
+    #[test]
+    fn what_a_driver_prints_ends_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("sound");
+        // No UTF-8, as of a driver that prints in the letters of its country.
+        let says = r#"printf '\363\377\n{"levels":[]}\n'"#;
+        std::fs::write(&program, format!("#!/bin/sh\n{says}\ncat > /dev/null\n")).unwrap();
+        let may_run = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&program, may_run).unwrap();
+        let setup = Setup {
+            program,
+            set_up: folder.path().into(),
+            settings: folder.path().into(),
+            plugins: Vec::new(),
+            card: Card::Clock { hears: 0.0 },
+            log: None,
+        };
+        let (events, said) = mpsc::channel();
+        let sound = Sound::start(&setup, 7, events).unwrap();
+        let next = || said.recv_timeout(Duration::from_secs(20)).unwrap();
+        let word = next();
+        assert!(matches!(word, Event::Said(7, FromSound::Levels(_))));
+        sound.end();
+        assert!(matches!(next(), Event::Ended(7)));
+    }
+}

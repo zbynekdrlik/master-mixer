@@ -214,6 +214,11 @@ mod tests {
             broken,
         };
         assert_eq!(now, Some(wanted));
+        let parked = Status {
+            reason: Some(dstack_asio::Reason::Parked),
+            ..Status::default()
+        };
+        assert!(stands(&parked, Vec::new()).is_err());
         status.faults = 1;
         assert!(matches!(
             stands(&status, Vec::new()),

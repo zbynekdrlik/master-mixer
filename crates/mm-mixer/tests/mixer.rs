@@ -637,9 +637,8 @@ fn a_file_without_keys_is_told_and_never_shown() {
     assert!(matches!(why(), KeyError::File(..)));
 }
 
-#[tokio::test]
-async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
-    let stage = Stage::new();
+/// How the program is started, but for where the plug-in is.
+fn program(stage: &Stage) -> Command {
     let setup = stage.setup();
     let mut program = Command::new(PROGRAM);
     program.arg("--set-up").arg(&setup.set_up);
@@ -647,6 +646,36 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     program.arg("--keys").arg(stage.path("keys.json"));
     program.arg("--log").arg(stage.path("logs"));
     program.args(["--hears", "0.5", "--listen", "127.0.0.1:0"]);
+    program
+}
+
+/// Nothing of it is left behind when a test fails.
+struct Program(std::process::Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// What stands behind `words` in the logs, as soon as they are there.
+fn says(stage: &Stage, words: &str) -> String {
+    let end = Instant::now() + LONG;
+    loop {
+        let log = stage.log("mixer") + &stage.log("sound");
+        if let Some((_, behind)) = log.split_once(words) {
+            return behind.lines().next().unwrap().to_owned();
+        }
+        assert!(Instant::now() < end, "{words}: {log}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[tokio::test]
+async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
+    let stage = Stage::new();
+    let mut program = program(&stage);
     let without = program.stderr(Stdio::piped()).output().unwrap();
     let said = String::from_utf8_lossy(&without.stderr).into_owned();
     assert!(
@@ -656,22 +685,14 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
 
     program.arg("--plugin");
     program.arg(format!("astack-testplug={}", stage.plugin.display()));
-    let mut child = program.spawn().unwrap();
-    let end = Instant::now() + LONG;
-    let says = |words: &str| loop {
-        let log = stage.log("mixer") + &stage.log("sound");
-        if let Some((_, behind)) = log.split_once(words) {
-            return behind.lines().next().unwrap().to_owned();
-        }
-        assert!(Instant::now() < end, "{words}: {log}");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let mut child = Program(program.spawn().unwrap());
+    let says = |words: &str| says(&stage, words);
     let address = says("surfaces are answered address=");
     let mut hand = Hand::new(&address).await;
     hand.until_heard(VOICE, BAND).await;
     hand.all(vec![("band", What::Mute(true))]).await;
     says(r#"set by="test" strip="band" what=Muted(true)"#);
-    assert!(child.try_wait().unwrap().is_none());
+    assert!(child.0.try_wait().unwrap().is_none());
 
     // The sound is killed, and it is told how it ended.
     let number = |words: &str| -> u32 { words.split(' ').next().unwrap().parse().unwrap() };
@@ -690,9 +711,10 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     {
         let state = |state: &State| state.at["voice"].devices["eq"].state.clone();
         assert_eq!(state(&hand.state()), DeviceState::Runs);
+        let end = Instant::now() + LONG;
         while state(&hand.state()) == DeviceState::Runs {
             assert!(Instant::now() < end, "it is not told");
-            let mixer = child.id().to_string();
+            let mixer = child.0.id().to_string();
             let hosts = Command::new("pgrep")
                 .args(["-P", &mixer, "-f", " host "])
                 .output();
@@ -705,8 +727,37 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
         let why = "their process is started again".to_owned();
         assert_eq!(state(&hand.state()), DeviceState::PassedBy(why));
         hand.until_heard(VOICE - 7.96, SILENCE).await;
+        assert!(says(r#"the plug-ins strip="voice" "#).contains("crashed"));
     }
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
     says("the server is gone, and the sound ends");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_stands_still_ends_no_sound_and_writes_what_was_set_before_it_ends() {
+    let stage = Stage::new();
+    let mut program = program(&stage);
+    program.arg("--plugin");
+    program.arg(format!("astack-testplug={}", stage.plugin.display()));
+    let mut child = Program(program.spawn().unwrap());
+    let mut hand = Hand::new(&says(&stage, "surfaces are answered address=")).await;
+    hand.until_heard(VOICE, BAND).await;
+    signal(child.0.id(), "-STOP");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut seen = hand.surface.seen();
+    assert!(seen.borrow().away.is_some());
+    signal(child.0.id(), "-CONT");
+    let back = timeout(LONG, seen.wait_for(|seen| seen.away.is_none())).await;
+    drop(back.unwrap().unwrap());
+    hand.all(vec![("band", What::Mute(true))]).await;
+    hand.until_heard(VOICE, SILENCE).await;
+    assert!(!stage.log("mixer").contains("starts=2"));
+
+    hand.all(vec![("voice", What::Mute(true))]).await;
+    signal(child.0.id(), "-TERM");
+    child.0.wait().unwrap();
+    assert!(stage.settings().strips["voice"].muted);
+    says(&stage, "the server is gone, and the sound ends");
 }
