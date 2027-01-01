@@ -106,7 +106,8 @@ pub struct Loud {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wanted {
     pub at: Tap,
-    /// Another one whenever it is listened to again.
+    /// The number that the surfaces' side gave it: another one whenever it is listened to
+    /// again.
     pub wish: u64,
 }
 

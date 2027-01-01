@@ -11,7 +11,7 @@ use astack_host::{Door, HostError};
 use mm_mix::Plan;
 use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, PluginState, Settings, Values, What};
-use mm_site::{Site, Sort, Tap};
+use mm_site::{Site, Sort};
 use mm_sound::{FromSound, Heard, Start, ToSound, Wanted};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
@@ -94,8 +94,6 @@ pub(crate) struct Server {
     plays: Plays,
     /// The places whose sound somebody wants.
     wanted: Vec<Wanted>,
-    /// How often others were wanted.
-    wishes: u64,
     pub events: Sender<Event>,
     pub child: Arc<Mutex<crate::Child>>,
     /// Those that were killed and are still there: a driver holds them, and they the card.
@@ -189,7 +187,6 @@ impl Server {
             ramps: Ramps::default(),
             plays: Plays::default(),
             wanted: Vec::new(),
-            wishes: 0,
             events,
             child: Arc::default(),
             stuck: Vec::new(),
@@ -447,15 +444,11 @@ impl Server {
             Job::Step(step) => self.step(step, child),
             Job::Ramp(ramp) => self.ramp(ramp),
             Job::Wanted(wanted) => {
-                let places = wanted.sound.iter();
                 // The list has no other places than those that can be read.
-                let places =
-                    places.filter_map(|(strip, place)| format!("{strip}@{place}").parse().ok());
-                self.wishes += 1;
-                let before = std::mem::take(&mut self.wanted);
-                let same = |at: &Tap| before.iter().find(|wanted| wanted.at == *at).cloned();
-                let wish = self.wishes;
-                let places = places.map(|at| same(&at).unwrap_or(Wanted { at, wish }));
+                let places = wanted.sound.iter().filter_map(|((strip, place), &wish)| {
+                    let at = format!("{strip}@{place}").parse().ok()?;
+                    Some(Wanted { at, wish })
+                });
                 self.wanted = places.collect();
                 tracing::info!(places = ?wanted.sound, "what is listened to");
                 child.say(ToSound::Listen(self.wanted.clone()));
@@ -663,15 +656,11 @@ impl Server {
         }
     }
 
-    /// Whether somebody wants it. One who came back meanwhile does not want what was on its way
-    /// before: the sound for them is counted anew.
+    /// Whether somebody wants it.
     fn sound(&mut self, heard: &Heard) -> bool {
-        let is_for = |wanted: &Wanted| wanted.at == heard.at && wanted.wish == heard.wish;
-        if !self.wanted.iter().any(is_for) {
-            return false;
-        }
         let first = Duration::from_secs_f64(heard.first as f64 / f64::from(self.site.rate));
         let block = Block {
+            wish: heard.wish,
             first: heard.first,
             at: UNIX_EPOCH + Duration::from_micros(heard.began_us) + first,
             rate: self.site.rate,
@@ -1264,7 +1253,19 @@ mod tests {
         let (surface, _live) = listener(&server.desk).await;
         let listed = timeout(LONG, jobs.recv()).await.unwrap();
         assert!(matches!(listed, Some(Job::List(_))), "{listed:?}");
-        let mut wished = Vec::new();
+        // What the sound makes for a place that is wanted, when it is here.
+        let heard = |wanted: &[Wanted], strip: &str| {
+            let wanted = wanted.iter().find(|wanted| wanted.at.strip == strip);
+            let wanted = wanted.unwrap().clone();
+            Heard {
+                at: wanted.at,
+                wish: wanted.wish,
+                first: 0,
+                began_us: 0,
+                samples: vec![0.0; 2],
+            }
+        };
+        let mut first = Vec::new();
         for strips in [vec!["voice", "band"], vec!["band"], vec!["voice", "band"]] {
             let sound = strips.into_iter().map(|strip| Wish {
                 strip: strip.into(),
@@ -1277,33 +1278,21 @@ mod tests {
             });
             let job = timeout(LONG, jobs.recv()).await.unwrap().unwrap();
             assert!(matches!(job, Job::Wanted(_)), "{job:?}");
+            // The voice is wanted again, and the sound does not know it yet.
+            if !first.is_empty() {
+                assert!(!server.sound(&heard(&first, "voice")));
+            }
             server.work(job, &Child::Waits);
-            wished.push(server.wanted.clone());
+            if first.is_empty() {
+                first.clone_from(&server.wanted);
+                assert!(server.sound(&heard(&first, "voice")));
+            }
+            // Nobody stopped listening to it.
+            assert!(server.sound(&heard(&first, "band")));
         }
-        // So much was on its way each time.
-        let mut is_heard = |wanted: &Wanted| {
-            server.sound(&Heard {
-                at: wanted.at.clone(),
-                wish: wanted.wish,
-                first: 0,
-                began_us: 0,
-                samples: vec![0.0; 2],
-            })
-        };
-        let heard = wished.iter().map(|wanted| {
-            let heard = wanted.iter().map(|wanted| {
-                let strip = wanted.at.strip.clone();
-                (strip, is_heard(wanted))
-            });
-            heard.collect::<BTreeMap<_, _>>()
-        });
-        let heard: Vec<_> = heard.collect();
-        // Nobody stopped listening to the band.
-        assert!(heard.iter().all(|heard| heard["band"]), "{heard:?}");
-        assert_eq!(
-            [&heard[0], &heard[2]].map(|heard| heard["voice"]),
-            [false, true]
-        );
+        assert!(!server.sound(&heard(&first, "voice")));
+        let now = server.wanted.clone();
+        assert!(server.sound(&heard(&now, "voice")));
     }
 
     /// With its plug-ins, which never run.
