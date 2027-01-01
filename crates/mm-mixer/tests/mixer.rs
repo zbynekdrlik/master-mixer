@@ -828,7 +828,8 @@ async fn a_server_that_stands_still_ends_no_sound_and_writes_what_was_set_before
     signal(child.0.id(), "-STOP");
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut seen = hand.surface.seen();
-    assert!(seen.borrow().away.is_some());
+    let gone = timeout(LONG, seen.wait_for(|seen| seen.away.is_some())).await;
+    drop(gone.unwrap().unwrap());
     signal(child.0.id(), "-CONT");
     let back = timeout(LONG, seen.wait_for(|seen| seen.away.is_none())).await;
     drop(back.unwrap().unwrap());
