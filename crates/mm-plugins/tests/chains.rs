@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use astack_host::DirectChain;
 #[cfg(unix)]
 use astack_host::HostError;
+use astack_host::{DirectChain, Event};
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
 use mm_plugins::{Look, PluginError, Plugins, State, enter, open};
@@ -364,7 +364,7 @@ fn library(plugin: &Path) -> std::path::PathBuf {
 
 fn a_window_is_opened_and_closed() {
     let folder = tempfile::tempdir().unwrap();
-    let plugins = opened(folder.path(), "astack-testplug").unwrap();
+    let mut plugins = opened(folder.path(), "astack-testplug").unwrap();
     for (strip, device) in [("voice", "none"), ("none", "eq")] {
         assert!(plugins.editor(strip, device).is_none());
     }
@@ -376,8 +376,16 @@ fn a_window_is_opened_and_closed() {
     assert_eq!(eq.to_string(), "voice: eq");
     // Its own, and not those of the other one in the chain.
     let wanted = chain("").plugins.remove(1).state.0;
-    let saved = eq.save().unwrap().unwrap().0;
+    let events: Vec<Event> = plugins.look().flat_map(|look| look.events).collect();
+    let started = events.iter().find_map(|event| match event {
+        Event::Started { process, .. } => Some(*process),
+        _ => None,
+    });
+    let process = started.unwrap();
+    let saved = eq.save(process).unwrap().unwrap().0;
     assert!(saved.starts_with(&wanted), "{saved:?}");
+    // What was turned was turned in another one, which crashed.
+    assert!(eq.save(process + 1).is_err());
     // Only the one of these plug-ins is this one.
     assert!(eq == plugins.editor("voice", "eq").unwrap());
     let others = tempfile::tempdir().unwrap();
@@ -387,7 +395,7 @@ fn a_window_is_opened_and_closed() {
     let down = "the plug-ins do not run just now";
     assert_eq!(eq.open().err().unwrap().to_string(), down);
     assert_eq!(eq.close().err().unwrap().to_string(), down);
-    assert_eq!(eq.save().err().unwrap().to_string(), down);
+    assert_eq!(eq.save(1).err().unwrap().to_string(), down);
 }
 
 fn one_that_cannot_be_loaded_is_passed_by() {

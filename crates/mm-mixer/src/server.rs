@@ -65,8 +65,8 @@ pub(crate) enum Event {
     Switch(bool, oneshot::Sender<Result<(), String>>),
     /// Somebody wants the window of a plug-in.
     Editor(Which, oneshot::Sender<Result<Editor, NoWindow>>),
-    /// The window of this plug-in is open. Only one is.
-    Opened(Editor),
+    /// The window of this plug-in is open, in this process. Only one is.
+    Opened(Editor, u32),
     /// It is there no more, and the plug-in is set like this.
     Turned(Editor, Result<Option<PluginState>, HostError>),
     End,
@@ -81,8 +81,8 @@ pub(crate) struct Server {
     kept: Kept,
     /// None while it is off.
     plugins: Option<Plugins>,
-    /// The one whose window is open, until it said how it is set.
-    opened: Option<Editor>,
+    /// The one whose window is open, and its process, until it said how it is set.
+    opened: Option<(Editor, u32)>,
     /// The sound begins then, also without them.
     patience: Instant,
     pub desk: Desk,
@@ -285,7 +285,11 @@ impl Server {
                 let _ = done.send(self.switch(on, child));
             }
             Ok(Event::Editor(which, to)) => drop(to.send(self.editor(which))),
-            Ok(Event::Opened(of)) => self.opened = Some(of),
+            // That of one that is ended already says nothing any more.
+            Ok(Event::Opened(of, process)) if self.is_loaded(&of) => {
+                self.opened = Some((of, process));
+            }
+            Ok(Event::Opened(..)) => {}
             Ok(Event::Turned(of, saved)) => self.turned(&of, saved),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
@@ -327,7 +331,7 @@ impl Server {
     /// asked before the plug-ins were ended is told by its window too, and that counts no
     /// more: others may be loaded by then.
     fn turned(&mut self, of: &Editor, saved: Result<Option<PluginState>, HostError>) {
-        if self.opened.take_if(|is| is == of).is_none() {
+        if self.opened.take_if(|(is, _)| is == of).is_none() {
             return;
         }
         let strip = self.settings.strips.get_mut(&of.strip);
@@ -351,14 +355,17 @@ impl Server {
 
     /// The last that can be known of it: the plug-ins are ended.
     fn ask_opened(&mut self) {
-        let Some(of) = self.opened.clone() else {
-            return;
-        };
-        let (to, said) = mpsc::channel();
-        let asked = of.clone();
-        std::thread::spawn(move || drop(to.send(asked.save())));
-        let saved = said.recv_timeout(ASKS);
-        self.turned(&of, saved.unwrap_or(Err(HostError::Down)));
+        if let Some((of, process)) = self.opened.clone() {
+            let asked = of.clone();
+            let saved = in_time(move || asked.save(process));
+            self.turned(&of, saved.unwrap_or(Err(HostError::Down)));
+        }
+    }
+
+    fn is_loaded(&self, of: &Editor) -> bool {
+        let plugins = self.plugins.as_ref();
+        let is = plugins.and_then(|plugins| plugins.editor(&of.strip, &of.device));
+        is.is_some_and(|is| is == *of)
     }
 
     fn editor(&self, which: Which) -> Result<Editor, NoWindow> {
@@ -705,6 +712,13 @@ impl Server {
             });
         }
     }
+}
+
+/// What a plug-in says, if it does so within [`ASKS`]. One that hangs is left alone.
+fn in_time<T: Send + 'static>(asks: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (to, said) = mpsc::channel();
+    std::thread::spawn(move || drop(to.send(asks())));
+    said.recv_timeout(ASKS).ok()
 }
 
 /// Two chains of a strip may have the same name.
@@ -1298,7 +1312,8 @@ mod tests {
     /// With its plug-ins, which never run.
     fn loaded(setup: &Setup) -> (Server, Editor) {
         let (mut server, _jobs, _queue) = Server::new(setup.clone()).unwrap();
-        assert!(server.doors().is_err());
+        // That they cannot run may be known already, or not yet.
+        drop(server.doors());
         let eq = editor(&server);
         (server, eq)
     }
@@ -1321,7 +1336,7 @@ mod tests {
         // Nobody opened it, and it has nothing to say.
         server.turned(&eq, state(b"turned"));
         for saved in [Ok(None), state(&[0; 3])] {
-            server.opened = Some(eq.clone());
+            server.opened = Some((eq.clone(), 1));
             server.turned(&eq, saved);
             assert!(server.opened.is_none());
         }
@@ -1331,7 +1346,7 @@ mod tests {
         assert_eq!(text(), written);
 
         let (mut server, eq) = loaded(&setup);
-        server.opened = Some(eq.clone());
+        server.opened = Some((eq.clone(), 1));
         server.turned(&eq, state(b"turned"));
         let after = server.settings.clone();
         let eq = &after.strips["voice"].devices["eq"];
@@ -1348,12 +1363,20 @@ mod tests {
         let (mut server, old) = loaded(&setup);
         let before = server.settings.clone();
         server.plugins = None;
-        assert!(server.doors().is_err());
+        drop(server.doors());
         let new = editor(&server);
-        server.opened = Some(new.clone());
+        server.opened = Some((new.clone(), 1));
         server.turned(&old, Ok(Some(PluginState(b"old".to_vec()))));
         assert_eq!(server.settings, before);
-        assert!(server.opened.is_some_and(|is| is == new));
+        assert!(server.opened.as_ref().is_some_and(|(is, _)| *is == new));
+        // Nor is one open that came up while they were ended.
+        let (events, queue) = mpsc::channel();
+        for (of, process) in [(new.clone(), Some(7)), (old, None)] {
+            server.opened = None;
+            events.send(Event::Opened(of, 7)).unwrap();
+            assert!(server.turn(&mut Child::Waits, &queue));
+            assert_eq!(server.opened.as_ref().map(|(_, is)| *is), process);
+        }
     }
 
     #[test]
@@ -1367,21 +1390,32 @@ mod tests {
         assert!(unasked(&server).is_empty());
         // This one does not run, so whoever looks is told that.
         server.switch(true, &mut Child::Waits).unwrap();
-        server.opened = Some(eq.clone());
+        server.opened = Some((eq.clone(), 1));
         server.switch(false, &mut Child::Waits).unwrap();
         assert!(server.opened.is_none());
         assert_eq!(unasked(&server), ["voice: eq".to_owned()].into());
         // Until it is known again.
-        server.opened = Some(eq.clone());
+        server.opened = Some((eq.clone(), 1));
         server.turned(&eq, Ok(Some(PluginState(vec![1]))));
         assert!(unasked(&server).is_empty());
 
         let status = server.status.subscribe();
         // Nobody can want anything any more.
         let (_, queue) = mpsc::channel();
-        server.opened = Some(eq);
+        server.opened = Some((eq, 1));
         server.run(&queue);
         assert_eq!(status.borrow().unasked.len(), 1);
+    }
+
+    /// Whoever ends the mixer may have 5 seconds.
+    #[test]
+    fn a_plug_in_that_says_nothing_is_not_waited_for_long() {
+        assert_eq!(in_time(|| 7), Some(7));
+        let (until, over) = mpsc::channel::<()>();
+        let asked = Instant::now();
+        assert!(in_time(move || over.recv().is_ok()).is_none());
+        assert!(asked.elapsed() < Duration::from_secs(4));
+        drop(until);
     }
 
     #[test]

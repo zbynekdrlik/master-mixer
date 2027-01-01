@@ -139,7 +139,7 @@ fn the_files_are_as_they_were_written() {
             "below_ratio": 0.0, "attack_ms": 20.0, "release_ms": 200.0, "gain_db": 1.0,
         })
     };
-    // These two since 0.3.4, the others since 0.3.0.
+    // These two since 0.3.3, the others since 0.3.0.
     let bands = serde_json::json!({
         "low_hz": 200.0, "high_hz": 2500.0, "low": band(-12.0), "mid": band(-16.0),
         "high": band(-25.0), "gain_db": -5.0,

@@ -101,12 +101,15 @@ impl Windows {
         let open = move |of: &Editor| {
             let window = of.open()?;
             // Without a server nobody keeps anything, here and below.
-            let _ = to.send(Event::Opened(of.clone()));
+            let _ = to.send(Event::Opened(of.clone(), window.process));
             Ok(window)
         };
         let to = events.clone();
         // What somebody turned in it only the plug-in knows.
-        let over = move |of: &Editor| drop(to.send(Event::Turned(of.clone(), of.save())));
+        let over = move |of: &Editor, window: &Window| {
+            let saved = of.save(window.process);
+            let _ = to.send(Event::Turned(of.clone(), saved));
+        };
         std::thread::spawn(move || attend(&asked, STAYS, open, Editor::close, look, over));
         Self { events, asks }
     }
@@ -168,12 +171,12 @@ fn attend<T: PartialEq + Display>(
     open: impl Fn(&T) -> Result<Window, HostError>,
     close: impl Fn(&T) -> Result<(), HostError>,
     look: impl Fn(&Window) -> Is,
-    over: impl Fn(&T),
+    over: impl Fn(&T, &Window),
 ) {
     let end = |Opened { of, window, .. }: &Opened<T>, why| {
         // When it is gone, its plug-ins may just be loading, and would answer only then.
         if look(window) == Is::Gone {
-            over(of);
+            over(of, window);
             return Ok(());
         }
         let closed = close(of);
@@ -181,7 +184,7 @@ fn attend<T: PartialEq + Display>(
             Ok(()) => tracing::info!(%of, why, "the window of a plug-in is closed"),
             Err(error) => tracing::warn!(%of, why, %error, "no window is closed"),
         }
-        over(of);
+        over(of, window);
         closed
     };
     let mut opened: Option<Opened<T>> = None;
@@ -208,7 +211,7 @@ fn attend<T: PartialEq + Display>(
         let same = opened.take_if(|is| is.of == of);
         let same = match same.map(|same| (look(&same.window), same)) {
             Some((Is::Gone, same)) => {
-                over(&same.of);
+                over(&same.of, &same.window);
                 None
             }
             same => same,
@@ -308,7 +311,7 @@ mod tests {
                 }
             };
             let there = Arc::clone(&desktop);
-            let over = move |of: &u64| there.lock().unwrap().asked.push((*of, "over"));
+            let over = move |of: &u64, _: &Window| there.lock().unwrap().asked.push((*of, "over"));
             std::thread::spawn(move || attend(&asked, stays, open, close, look, over));
             Self { asks, desktop }
         }

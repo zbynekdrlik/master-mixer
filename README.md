@@ -72,7 +72,7 @@ closed. The answer is that of opening, or 410 when it is not open any more.
 What somebody turned in a window is in the mixer's settings once the window is closed, whoever
 closed it, and also when the mixer is switched off or ended while it is open. It is loaded with them
 from then on. A crash of the plug-ins while it is open loses it. `unasked` in the status has the
-plug-ins that did not say how they are set.
+plug-ins that did not say how they are set. When the mixer was ended, only its log has them.
 
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).

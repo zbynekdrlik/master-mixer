@@ -137,15 +137,21 @@ impl Editor {
         self.keeper()?.close_window(self.place)
     }
 
-    /// Its settings as they are now. None when it has none to save. All plug-ins of its
-    /// chain are asked, and ten seconds and the dialog hold for each.
+    /// Its settings as they are now in `process`, that of its window. None when it has none
+    /// to save. All plug-ins of its chain are asked, and ten seconds and the dialog hold for
+    /// each.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run or when they were ended meanwhile, and when one
-    /// of the chain cannot save.
-    pub fn save(&self) -> Result<Option<PluginState>, HostError> {
-        let saved = self.keeper()?.save()?.into_iter().nth(self.place).flatten();
+    /// of the chain cannot save. Also when they run in another process by now: that one has
+    /// the settings of before, and knows nothing of what was turned in the window.
+    pub fn save(&self, process: u32) -> Result<Option<PluginState>, HostError> {
+        let keeper = self.keeper()?;
+        let saved = keeper.save()?.into_iter().nth(self.place).flatten();
+        if keeper.status().process != Some(process) {
+            return Err(HostError::Down);
+        }
         let bytes = saved.map(|saved| saved.as_bytes().to_vec());
         // Nobody could load it with that.
         let bytes = bytes.filter(|bytes| !bytes.is_empty());
