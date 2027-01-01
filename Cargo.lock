@@ -920,6 +920,7 @@ dependencies = [
  "mm-settings",
  "mm-site",
  "serde_json",
+ "tempfile",
  "thiserror",
  "toml",
 ]
