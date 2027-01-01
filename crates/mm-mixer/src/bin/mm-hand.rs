@@ -101,7 +101,7 @@ async fn run(Arguments { root, at, what }: Arguments) -> Result<(), Box<dyn Erro
 
 async fn state(surface: &Surface) -> Result<std::sync::Arc<State>, Box<dyn Error>> {
     let mut seen = surface.seen();
-    let there = seen.wait_for(|seen| seen.away.is_none() && seen.state.is_some());
+    let there = seen.wait_for(|seen| seen.state.is_some());
     if let Ok(there) = timeout(PATIENCE, there).await
         && let Some(state) = &there?.state
     {
@@ -249,7 +249,9 @@ impl Recording {
         for (nth, sound) in before.into_iter().chain(more) {
             tracks[nth].write(&self.names[nth], &sound)?;
             if tracks.iter().all(|track| track.next == track.end) {
-                return tracks.into_iter().try_for_each(Track::finish);
+                return tracks.into_iter().try_for_each(|Track { file, path, .. }| {
+                    (file.finalize()).map_err(|error| NotWhole::File(path, error))
+                });
             }
         }
         Err(NotWhole::Short)
@@ -293,11 +295,6 @@ impl Track {
         }
         self.next = end;
         Ok(())
-    }
-
-    fn finish(self) -> Result<(), NotWhole> {
-        let written = self.file.finalize();
-        written.map_err(|error| NotWhole::File(self.path, error))
     }
 }
 
