@@ -13,8 +13,21 @@ pub enum Item<'a> {
     Device(&'a Device),
 }
 
+/// A pan this close to the centre is there: a hand or a mouse left it, and it
+/// changes the level by less than 0.01 dB.
+const CENTRE: f64 = 0.001;
+
 /// Live's word for the Utility.
 const UTILITY: &str = "StereoGain";
+
+/// Refuses what the set has besides what is taken over.
+pub fn nothing_besides(besides: &[String]) -> Result<(), String> {
+    if besides.is_empty() {
+        Ok(())
+    } else {
+        Err(besides.join(", "))
+    }
+}
 
 /// Lays the devices out in a line: a rack of one chain becomes what is in it,
 /// and chains beside each other that only change the level become one change.
@@ -24,6 +37,7 @@ pub fn line(devices: &[Device], mono: bool) -> Result<Vec<Item<'_>>, String> {
         match &device.kind {
             Kind::Own { tag, values } if tag == UTILITY => {
                 if device.on {
+                    nothing_besides(&device.besides)?;
                     let gain = live::utility(values, mono)
                         .map_err(|problem| format!("Utility {:?}: {problem}", device.label))?;
                     items.push(Item::Gain(gain));
@@ -31,6 +45,7 @@ pub fn line(devices: &[Device], mono: bool) -> Result<Vec<Item<'_>>, String> {
             }
             Kind::Rack(chains) => {
                 if device.on {
+                    nothing_besides(&device.besides)?;
                     items.extend(rack(chains, mono)?);
                 }
             }
@@ -41,13 +56,13 @@ pub fn line(devices: &[Device], mono: bool) -> Result<Vec<Item<'_>>, String> {
 }
 
 fn rack(chains: &[Chain], mono: bool) -> Result<Vec<Item<'_>>, String> {
-    let on: Vec<&Chain> = chains.iter().filter(|chain| chain.on).collect();
-    match on[..] {
-        [] => Err("a rack without a chain that is on, which is silence".to_owned()),
+    let heard: Vec<&Chain> = chains.iter().filter(|chain| chain.heard).collect();
+    match heard[..] {
+        [] => Err("a rack without a chain that is heard, which is silence".to_owned()),
         [only] => chain(only, mono),
         _ => {
             let mut sum = 0.0;
-            for beside in on {
+            for beside in heard {
                 sum += gains_only(&chain(beside, mono)?).ok_or_else(|| {
                     format!(
                         "chain {:?} has devices and plays beside another one",
@@ -61,7 +76,9 @@ fn rack(chains: &[Chain], mono: bool) -> Result<Vec<Item<'_>>, String> {
 }
 
 fn chain(chain: &Chain, mono: bool) -> Result<Vec<Item<'_>>, String> {
-    if chain.pan != 0.0 {
+    nothing_besides(&chain.besides)
+        .map_err(|problem| format!("chain {:?}: {problem}", chain.name))?;
+    if chain.pan.abs() > CENTRE {
         return Err(format!("chain {:?} has a pan of {}", chain.name, chain.pan));
     }
     let level = chain.level_db.map_or(0.0, |db| 10.0_f64.powf(db / 20.0));

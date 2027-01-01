@@ -179,6 +179,23 @@ fn a_device_is_a_plug_in_or_one_of_ours() {
 }
 
 #[test]
+fn a_key_needs_a_second_input() {
+    for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 0)] {
+        let site = format!(
+            "name = \"One\"\nrate = 96000\nblock = 128\n\
+             [[strip]]\nid = \"a\"\nname = \"A\"\nkind = \"input\"\ncard = [1]\n\
+             devices = [{{ id = \"d\", own = \"{own}\", key = \"a@in\" }}]\n"
+        );
+        let problems = match Site::parse(&site) {
+            Ok(_) => String::new(),
+            Err(error) => error.to_string(),
+        };
+        let words = "strip a, device d: it has no second input for its key";
+        assert_eq!(problems.matches(words).count(), told, "{own}: {problems}");
+    }
+}
+
+#[test]
 fn the_form_of_the_sound_has_bounds() {
     assert_eq!(
         problems("rate = 96000", "rate = 44100"),

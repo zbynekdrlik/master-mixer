@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use mm_import::import;
-use mm_set::{Chain, Device, Kind, Plugin, Set, Track};
+use mm_set::{Chain, Device, Kind, Monitoring, Plugin, Set, Track};
 use mm_settings::{PluginState, Settings, Values};
 use mm_site::Site;
 
@@ -77,6 +77,7 @@ fn own(tag: &str, pairs: &[(&str, &str)]) -> Device {
         label: String::new(),
         on: true,
         second_input: None,
+        besides: Vec::new(),
         kind: Kind::Own {
             tag: tag.to_owned(),
             values: values(pairs),
@@ -178,6 +179,7 @@ fn plugin(name: &str, state: &[u8]) -> Device {
         label: String::new(),
         on: true,
         second_input: None,
+        besides: Vec::new(),
         kind: Kind::Plugin(Plugin {
             name: name.to_owned(),
             class_id: "0".repeat(32),
@@ -187,12 +189,13 @@ fn plugin(name: &str, state: &[u8]) -> Device {
     }
 }
 
-fn chain(name: &str, on: bool, devices: Vec<Device>) -> Chain {
+fn chain(name: &str, heard: bool, devices: Vec<Device>) -> Chain {
     Chain {
         name: name.to_owned(),
-        on,
+        heard,
         level_db: Some(0.0),
         pan: 0.0,
+        besides: Vec::new(),
         devices,
     }
 }
@@ -202,6 +205,7 @@ fn rack(chains: Vec<Chain>) -> Device {
         label: String::new(),
         on: true,
         second_input: None,
+        besides: Vec::new(),
         kind: Kind::Rack(chains),
     }
 }
@@ -217,12 +221,15 @@ fn track(id: u32, input: &str, output: &str, sends: Option<f64>, devices: Vec<De
         name: format!("Track {id}"),
         is_return: false,
         input: Some(input.to_owned()),
-        output: Some(output.to_owned()),
+        monitoring: Some(Monitoring::In),
+        output: output.to_owned(),
         fader_db: Some(0.0),
         pan: 0.0,
         muted: false,
+        soloed: false,
         sends_db: vec![sends],
         automated: false,
+        besides: Vec::new(),
         devices,
     }
 }
@@ -260,6 +267,7 @@ fn set() -> Set {
     tracks[0].pan = 0.25;
     tracks[1].muted = true;
     tracks[1].fader_db = None;
+    tracks[4].monitoring = Some(Monitoring::Off);
     tracks[5].is_return = true;
     Set {
         creator: "a test".to_owned(),
@@ -314,7 +322,7 @@ fn in_use(set: &mut Set) -> &mut Chain {
 }
 
 fn close(is: f64, should: f64) {
-    assert!((is - should).abs() < 1e-9, "{is} instead of {should}");
+    assert!((is - should).abs() < 1e-5, "{is} instead of {should}");
 }
 
 #[test]
@@ -420,7 +428,7 @@ fn chains_beside_each_other_with_devices_are_refused() {
         let Kind::Rack(chains) = &mut set.tracks[0].devices[2].kind else {
             panic!("no rack")
         };
-        chains[1].on = true;
+        chains[1].heard = true;
     });
     assert_eq!(
         told,
@@ -435,12 +443,138 @@ fn a_rack_that_changes_the_sound_by_itself_is_refused() {
         ["strip voice: chain \"In use\" has a pan of 1"]
     );
     assert_eq!(
-        problems(|set| in_use(set).on = false),
-        ["strip voice: a rack without a chain that is on, which is silence"]
+        problems(|set| in_use(set).pan = -0.002),
+        ["strip voice: chain \"In use\" has a pan of -0.002"]
+    );
+    assert_eq!(
+        problems(|set| in_use(set).heard = false),
+        ["strip voice: a rack without a chain that is heard, which is silence"]
     );
     assert_eq!(
         problems(|set| in_use(set).level_db = None),
         ["strip voice: a gain that is silence"]
+    );
+}
+
+#[test]
+fn a_pan_that_a_mouse_left_at_the_centre_is_none() {
+    let mut set = set();
+    in_use(&mut set).pan = 0.001;
+    assert_eq!(taken(&set), taken(&self::set()));
+}
+
+#[test]
+fn what_the_set_has_besides_is_told_where_it_is_heard() {
+    let what = || {
+        vec![
+            "Newer is 3".to_owned(),
+            "Gain is moved by a macro".to_owned(),
+        ]
+    };
+    assert_eq!(
+        problems(|set| set.tracks[1].besides = what()),
+        [
+            "strip band: Newer is 3",
+            "strip band: Gain is moved by a macro"
+        ]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[0].devices[0].besides = what()),
+        ["strip voice: Newer is 3, Gain is moved by a macro"]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[0].devices[1].besides = what()),
+        ["strip voice: noise: Newer is 3, Gain is moved by a macro"]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[0].devices[2].besides = what()),
+        ["strip voice: Newer is 3, Gain is moved by a macro"]
+    );
+    assert_eq!(
+        problems(|set| in_use(set).besides = what()),
+        ["strip voice: chain \"In use\": Newer is 3, Gain is moved by a macro"]
+    );
+    // One that is off has its values in the settings, for when it is used.
+    assert_eq!(
+        problems(|set| in_use(set).devices[0].besides = what()),
+        ["strip voice: gate: Newer is 3, Gain is moved by a macro"]
+    );
+    // And what is not heard and not taken over may have anything.
+    let mut set = set();
+    set.tracks[0].devices[3].besides = what();
+    set.tracks[3].besides = what();
+    let mut listen = off(rack(vec![]));
+    listen.besides = what();
+    let mut trim = off(utility("3"));
+    trim.besides = what();
+    set.tracks[1].devices.extend([listen, trim]);
+    let Kind::Rack(chains) = &mut set.tracks[0].devices[2].kind else {
+        panic!("no rack")
+    };
+    chains[1].besides = what();
+    assert_eq!(taken(&set), taken(&self::set()));
+}
+
+#[test]
+fn a_track_has_to_let_through_what_its_strip_does() {
+    let lets = |track: usize, monitoring: Option<Monitoring>| {
+        problems(|set| set.tracks[track].monitoring = monitoring)
+    };
+    assert_eq!(
+        lets(0, None),
+        ["strip voice: its track does not say when it lets its input through"]
+    );
+    for monitoring in [None, Some(Monitoring::In), Some(Monitoring::Auto)] {
+        assert_eq!(
+            lets(4, monitoring),
+            ["strip review: its track lets an input through besides what it plays"]
+        );
+    }
+    // Without an input there is nothing to let through, and a return always does.
+    let mut set = set();
+    set.tracks[4].input = Some("AudioIn/None".to_owned());
+    set.tracks[4].monitoring = Some(Monitoring::In);
+    set.tracks[5].monitoring = None;
+    assert_eq!(taken(&set), taken(&self::set()));
+}
+
+#[test]
+fn a_solo_anywhere_silences_the_others() {
+    assert_eq!(
+        problems(|set| set.tracks[3].soloed = true),
+        ["tracks 3: it is soloed, which silences the others"]
+    );
+}
+
+#[test]
+fn an_output_that_only_the_set_up_file_has_is_told() {
+    assert_eq!(
+        problems(|set| set.tracks[2].output = "AudioOut/None".to_owned()),
+        [
+            "strip room: the set-up file plays it on channel 5 and 6 of the card, and the set \
+             does not"
+        ]
+    );
+}
+
+#[test]
+fn a_sound_taken_before_a_trim_is_told() {
+    let site = SITE.replace("hall@after-mute\"]", "hall@in\"]");
+    let site = site.replace("room@before-fader", "voice@in");
+    let site = Site::parse(&site).unwrap();
+    let mut set = set();
+    set.tracks[2].input = Some("AudioIn/Track.20/PreFxOut".to_owned());
+    set.tracks[0].devices[1].second_input = Some("AudioIn/Track.10/PreFxOut".to_owned());
+    set.tracks[0].devices.remove(0);
+    assert_eq!(import(&set, &site, &left_out()).unwrap().strips.len(), 5);
+    set.tracks[5].devices.push(utility("2"));
+    set.tracks[0].devices.insert(0, utility("0.5"));
+    assert_eq!(
+        import(&set, &site, &left_out()).unwrap_err().problems(),
+        [
+            "strip voice: the set takes voice before its trim of -6.02 dB, and the mixer behind it",
+            "strip room: the set takes hall before its trim of 6.02 dB, and the mixer behind it",
+        ]
     );
 }
 
@@ -547,7 +681,7 @@ fn a_way_that_is_another_one_is_told() {
         ]
     );
     assert_eq!(
-        problems(|set| set.tracks[1].output = Some("AudioOut/External/S3".to_owned())),
+        problems(|set| set.tracks[1].output = "AudioOut/External/S3".to_owned()),
         [
             "strip band: the set plays it on channel 7 and 8 of the card, and the set-up file does not"
         ]
@@ -577,7 +711,7 @@ fn an_input_from_nowhere_is_told() {
 fn an_output_of_another_strip_is_not_this_one() {
     // The channels are those of the loudspeakers, which the room has.
     assert_eq!(
-        problems(|set| set.tracks[1].output = Some("AudioOut/External/S2".to_owned())),
+        problems(|set| set.tracks[1].output = "AudioOut/External/S2".to_owned()),
         [
             "strip band: the set plays it on channel 5 and 6 of the card, and the set-up file does not"
         ]

@@ -47,8 +47,9 @@
     <Name><EffectiveName Value="Sum" /></Name>
     <AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><Automation><Events><FloatEvent Id="0" Time="-63072000" Value="1" /></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
     <DeviceChain>
+     <AudioOutputRouting><Target Value="AudioOut/None" /></AudioOutputRouting>
      <Mixer>
-      <Sends />
+      <Sends><TrackSendHolder Id="0"><Send><Manual Value="0.0003162277571" /></Send><EnabledByUser Value="false" /></TrackSendHolder></Sends>
       <Speaker><Manual Value="false" /></Speaker>
       <Volume><Manual Value="1" /></Volume>
       <Pan><Manual Value="0" /></Pan>

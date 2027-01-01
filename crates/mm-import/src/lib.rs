@@ -13,11 +13,11 @@ mod ways;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use mm_set::{Device, Kind, Set, Track};
+use mm_set::{Device, Kind, Monitoring, Set, Track, to_db};
 use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
 use mm_site::{Own, Place, Site, Sort, Source, Strip, Tap};
 
-use line::Item;
+use line::{Item, nothing_besides};
 use ways::{Way, Ways};
 
 /// A level that changes the sound by no more than this, in dB, changes nothing.
@@ -56,7 +56,12 @@ pub fn import(
     let ways = Ways::new(&addresses, site);
     let mut problems = unaccounted(&addresses, site, &ways, left_out);
     let mut settings = Settings::default();
-    for (_, track) in &addresses {
+    for (address, track) in &addresses {
+        if track.soloed {
+            problems.push(format!(
+                "{address}: it is soloed, which silences the others"
+            ));
+        }
         let Some(strip) = ways.strip(track) else {
             continue;
         };
@@ -64,6 +69,7 @@ pub fn import(
         if track.automated {
             wrong("something in its track moves by itself".to_owned());
         }
+        track.besides.iter().cloned().for_each(&mut wrong);
         other_ways(set, site, &ways, track, strip)
             .into_iter()
             .for_each(&mut wrong);
@@ -74,6 +80,7 @@ pub fn import(
             Err(problem) => wrong(problem),
         }
     }
+    problems.extend(before_a_trim(site, &settings));
     if problems.is_empty() {
         problems = settings.problems(site);
     }
@@ -118,6 +125,52 @@ fn unaccounted(
     problems
 }
 
+/// Live gives the sound of a track before its devices, and so before what is the
+/// strip's trim. The mixer gives it behind the trim, which has to change nothing.
+fn before_a_trim(site: &Site, settings: &Settings) -> Vec<String> {
+    let mut problems = Vec::new();
+    for strip in &site.strips {
+        let source = match &strip.source {
+            Source::Strips(taps) => &taps[..],
+            Source::Card(_) | Source::Player => &[],
+        };
+        let keys = strip
+            .devices
+            .iter()
+            .filter_map(|device| device.key.as_ref());
+        for tap in source.iter().chain(keys) {
+            let trim = settings.strips.get(&tap.strip).map(|from| from.trim_db);
+            if let (Place::In, Some(db)) = (&tap.place, trim)
+                && !is_nothing(db)
+            {
+                problems.push(format!(
+                    "strip {}: the set takes {} before its trim of {db:.2} dB, and the mixer behind it",
+                    strip.id, tap.strip
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Whether a track lets through what its strip lets through.
+fn monitoring(ways: &Ways, track: &Track, strip: &Strip) -> Result<(), String> {
+    let input = track.input.as_deref().unwrap_or("AudioIn/None");
+    if track.is_return || ways.read(input) == Ok(Way::Nothing) {
+        return Ok(());
+    }
+    let player = strip.source == Source::Player;
+    let problem = match track.monitoring {
+        Some(Monitoring::Off) if player => return Ok(()),
+        Some(Monitoring::In) if !player => return Ok(()),
+        _ if player => "its track lets an input through besides what it plays",
+        Some(Monitoring::Off) => "its track lets nothing of its input through",
+        Some(Monitoring::Auto) => "its track lets its input through only while it is armed",
+        _ => "its track does not say when it lets its input through",
+    };
+    Err(problem.to_owned())
+}
+
 /// Where the ways of a track are others than those of the strip.
 fn other_ways(set: &Set, site: &Site, ways: &Ways, track: &Track, strip: &Strip) -> Vec<String> {
     let mut problems = Vec::new();
@@ -130,23 +183,39 @@ fn other_ways(set: &Set, site: &Site, ways: &Ways, track: &Track, strip: &Strip)
         Ok(_) => {}
         Err(problem) => problems.push(problem),
     }
-    match ways.read(track.output.as_deref().unwrap_or("AudioOut/None")) {
-        Ok(Way::Nothing) => {}
-        Ok(Way::Card(card)) => {
-            let from = Tap {
-                strip: strip.id.clone(),
-                place: Place::AfterMute,
-            };
-            let mut outputs = site.outputs.iter();
-            if !outputs.any(|output| output.card == card && output.from == from) {
-                problems.push(format!(
-                    "the set plays it on {}, and the set-up file does not",
-                    words(&Source::Card(card))
-                ));
-            }
+    problems.extend(monitoring(ways, track, strip).err());
+    let played = match ways.read(&track.output) {
+        Ok(Way::Nothing) => None,
+        Ok(Way::Card(card)) => Some(card),
+        Ok(Way::Tap(tap)) => {
+            problems.push(format!("it plays into {tap}"));
+            None
         }
-        Ok(Way::Tap(tap)) => problems.push(format!("it plays into {tap}")),
-        Err(problem) => problems.push(problem),
+        Err(problem) => {
+            problems.push(problem);
+            None
+        }
+    };
+    let from = Tap {
+        strip: strip.id.clone(),
+        place: Place::AfterMute,
+    };
+    let mut outputs = site.outputs.iter();
+    if let Some(card) = &played
+        && !outputs.any(|output| output.card == *card && output.from == from)
+    {
+        problems.push(format!(
+            "the set plays it on {}, and the set-up file does not",
+            words(&Source::Card(card.clone()))
+        ));
+    }
+    for output in &site.outputs {
+        if output.from.strip == strip.id && played.as_ref() != Some(&output.card) {
+            problems.push(format!(
+                "the set-up file plays it on {}, and the set does not",
+                words(&Source::Card(output.card.clone()))
+            ));
+        }
     }
     problems
 }
@@ -241,7 +310,9 @@ fn strip_settings(
         } else {
             no_gain(gain, &format!("before device {}", device.id))?;
             let found = counterpart(&mut line, device)?;
-            let values = values(found).map_err(|problem| format!("{}: {problem}", device.id))?;
+            let values = nothing_besides(&found.besides)
+                .and_then(|()| values(found))
+                .map_err(|problem| format!("{}: {problem}", device.id))?;
             key(ways, found, device)?;
             DeviceSettings {
                 on: found.on,
@@ -286,7 +357,7 @@ fn gains(line: &mut Line, until: Option<&Sort>) -> f64 {
 
 fn level(gain: f64) -> Result<f64, String> {
     if gain > 0.0 {
-        Ok(20.0 * gain.log10())
+        Ok(to_db(gain))
     } else {
         Err("a gain that is silence".to_owned())
     }

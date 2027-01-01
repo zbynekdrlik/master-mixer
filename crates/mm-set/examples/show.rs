@@ -24,7 +24,7 @@ fn show(devices: &[Device], depth: usize) {
             Kind::Own { values, .. } => println!("{space}    {} values", values.len()),
             Kind::Rack(chains) => {
                 for chain in chains {
-                    let on = if chain.on { "on " } else { "off" };
+                    let on = if chain.heard { "on " } else { "off" };
                     println!("{space}  {on} {:?} {}", chain.name, level(chain.level_db));
                     show(&chain.devices, depth + 2);
                 }
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             level(track.fader_db),
             track.pan,
             track.input.as_deref().unwrap_or("-"),
-            track.output.as_deref().unwrap_or("-"),
+            track.output,
         );
         show(&track.devices, 1);
     }

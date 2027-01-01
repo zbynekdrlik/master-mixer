@@ -122,7 +122,11 @@ impl Values {
             (Self::Compressor(compressor), Sort::Own(Own::Compressor)) => {
                 compressor.check().err().map(|error| error.to_string())
             }
-            (Self::Plugin(_), Sort::Plugin(_)) => None,
+            // It would begin as it came from the shop.
+            (Self::Plugin(state), Sort::Plugin(_)) => state
+                .0
+                .is_empty()
+                .then(|| "a plug-in without a state".to_owned()),
             _ => Some("these are the settings of something else".to_owned()),
         }
     }

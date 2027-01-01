@@ -136,6 +136,15 @@ fn what_is_out_of_range_is_told() {
 }
 
 #[test]
+fn a_plug_in_without_a_state_is_told() {
+    let told = problems(|voice| {
+        let eq = voice.devices.get_mut("eq").unwrap();
+        eq.values = Values::Plugin(PluginState(Vec::new()));
+    });
+    assert_eq!(told, ["strip voice, device eq: a plug-in without a state"]);
+}
+
+#[test]
 fn a_device_out_of_range_is_told_with_its_name() {
     let told = problems(|voice| {
         for (id, device) in &mut voice.devices {

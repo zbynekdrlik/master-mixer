@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::{Place, Site, Source, Strip, StripKind, Tap};
+use crate::{Own, Place, Site, Sort, Source, Strip, StripKind, Tap};
 
 const RATES: [u32; 2] = [48_000, 96_000];
 const BLOCKS: [usize; 5] = [16, 32, 64, 128, 256];
@@ -76,6 +76,9 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
             ));
         }
         problems.extend(device.key.iter().filter_map(|key| of_tap(site, &who, key)));
+        if let (Some(_), Sort::Own(Own::Gain | Own::Limiter)) = (&device.key, &device.sort) {
+            problems.push(format!("{who}: it has no second input for its key"));
+        }
     }
     problems
 }

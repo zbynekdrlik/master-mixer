@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use astack_dynamics::{CompressorSettings, GateSettings};
+use mm_set::to_db;
 
 /// Values of the second input's way, which is read elsewhere when it is in use.
 const SECOND_INPUT: &str = "SideChain/RoutedInput/";
@@ -73,10 +74,6 @@ impl<'a> Values<'a> {
     }
 }
 
-fn decibels(factor: f64) -> f64 {
-    20.0 * factor.log10()
-}
-
 /// What a Utility changes the level by, as a factor. In a strip of one channel
 /// it may take the left side only, which is all there is.
 pub fn utility(values: &BTreeMap<String, String>, mono: bool) -> Result<f64, String> {
@@ -104,7 +101,7 @@ pub fn utility(values: &BTreeMap<String, String>, mono: bool) -> Result<f64, Str
 pub fn gate(values: &BTreeMap<String, String>) -> Result<GateSettings, String> {
     let mut values = Values::new(values);
     let gate = GateSettings {
-        threshold_db: decibels(values.number("Threshold")),
+        threshold_db: to_db(values.number("Threshold")),
         return_db: values.number("Return"),
         attack_ms: values.number("Attack"),
         hold_ms: values.number("Hold"),
@@ -135,7 +132,7 @@ pub fn gate(values: &BTreeMap<String, String>) -> Result<GateSettings, String> {
 pub fn compressor(values: &BTreeMap<String, String>) -> Result<CompressorSettings, String> {
     let mut values = Values::new(values);
     let compressor = CompressorSettings {
-        threshold_db: decibels(values.number("Threshold")),
+        threshold_db: to_db(values.number("Threshold")),
         ratio: values.number("Ratio"),
         attack_ms: values.number("Attack"),
         release_ms: values.number("Release"),

@@ -5,11 +5,13 @@
 //! plays it has stopped the sound there before. What it finds is site data and
 //! does not belong into this repository.
 
+mod besides;
 mod xml;
 
 use std::collections::BTreeMap;
 use std::io::Read;
 
+use besides::{moved, unknown};
 use xml::Element;
 
 /// The lowest place of a fader in Live, which is silence: -70 dB.
@@ -52,18 +54,33 @@ pub struct Track {
     pub is_return: bool,
     /// Where its sound comes from, in Live's words. A return has none.
     pub input: Option<String>,
+    /// When it lets its input through. A return always does and has none.
+    pub monitoring: Option<Monitoring>,
     /// Where its sound goes, in Live's words.
-    pub output: Option<String>,
+    pub output: String,
     /// `None` is silence.
     pub fader_db: Option<f64>,
     /// From -1 to 1.
     pub pan: f64,
     pub muted: bool,
+    /// It silences all tracks that are not soloed.
+    pub soloed: bool,
     /// How much goes to each return, in their order. `None` is silence.
     pub sends_db: Vec<Option<f64>>,
     /// Something in it has an envelope, by which it moves while Live plays.
     pub automated: bool,
+    /// What else there is that may change its sound, in words.
+    pub besides: Vec<String>,
     pub devices: Vec<Device>,
+}
+
+/// When a track lets its input through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Monitoring {
+    In,
+    /// While it is armed.
+    Auto,
+    Off,
 }
 
 /// A device in a track or in a chain of a rack.
@@ -74,6 +91,9 @@ pub struct Device {
     pub on: bool,
     /// Where its second input comes from, in Live's words, when it is in use.
     pub second_input: Option<String>,
+    /// What else there is that may change its sound, in words. What is in the
+    /// values of Live's own, and in the chains of a rack, is told there.
+    pub besides: Vec<String>,
     pub kind: Kind,
 }
 
@@ -106,11 +126,15 @@ pub struct Plugin {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chain {
     pub name: String,
-    pub on: bool,
+    /// Its sound goes on: it is on, has a level, no other chain is soloed in its
+    /// place, and the chain selector stands in its range.
+    pub heard: bool,
     /// `None` is silence.
     pub level_db: Option<f64>,
     /// From -1 to 1.
     pub pan: f64,
+    /// What else there is that may change its sound, in words.
+    pub besides: Vec<String>,
     pub devices: Vec<Device>,
 }
 
@@ -142,13 +166,18 @@ impl Set {
         let sends = root.at("LiveSet/SendsPre");
         let sends = sends.map_or(&[][..], |sends| &sends.children);
         let from = At { track: "the set" };
+        let tracks: Vec<Track> = tracks
+            .children
+            .iter()
+            .map(track)
+            .collect::<Result<_, _>>()?;
+        let returns = tracks.iter().filter(|track| track.is_return).count();
+        if sends.len() != returns || tracks.iter().any(|track| track.sends_db.len() != returns) {
+            return Err(SetError::Missing("send for each return"));
+        }
         Ok(Self {
             creator: root.attribute("Creator").unwrap_or_default().to_owned(),
-            tracks: tracks
-                .children
-                .iter()
-                .map(track)
-                .collect::<Result<_, _>>()?,
+            tracks,
             sends_before_fader: sends
                 .iter()
                 .map(|send| match send.attribute("Value").unwrap_or_default() {
@@ -163,7 +192,7 @@ impl Set {
 
 impl Track {
     /// The devices that the sound goes through: those that are on. In a rack it
-    /// goes through the chains that are on, which [`Kind::Rack`] has. A rack
+    /// goes through the chains that are heard, which [`Kind::Rack`] has. A rack
     /// stands for itself here only when a chain of it has a device that is on.
     pub fn heard(&self) -> impl Iterator<Item = &Device> {
         self.devices.iter().filter(|device| device.is_heard())
@@ -186,7 +215,7 @@ impl Device {
             && match &self.kind {
                 Kind::Rack(chains) => chains
                     .iter()
-                    .any(|chain| chain.on && chain.devices.iter().any(Self::is_heard)),
+                    .any(|chain| chain.heard && chain.devices.iter().any(Self::is_heard)),
                 Kind::Plugin(_) | Kind::Own { .. } => true,
             }
     }
@@ -203,29 +232,67 @@ fn track(element: &Element) -> Result<Track, SetError> {
         .ok_or(SetError::Missing("mixer in a track"))?;
     let id = element.attribute("Id").unwrap_or_default();
     let sends = mixer.at("Sends").map_or(&[][..], |sends| &sends.children);
+    let is_return = element.tag == "ReturnTrack";
+    let input = chain.value("AudioInputRouting/Target").map(str::to_owned);
+    if input.is_none() && !is_return {
+        return Err(SetError::Missing("input of a track"));
+    }
+    let output = chain.value("AudioOutputRouting/Target");
+    let inside = chain.at("DeviceChain");
+    let mut besides = unknown(element, besides::TRACK);
+    besides.extend(unknown(chain, besides::WAY));
+    besides.extend(unknown(mixer, besides::MIXER));
+    besides.extend(inside.map_or_else(Vec::new, |inside| unknown(inside, besides::DEVICES)));
+    for send in sends {
+        // No set was seen in which one that is switched off was not at silence too.
+        let level = decibels(from.number(send, "Send/Manual")?);
+        if let (Some("false"), Some(db)) = (send.value("EnabledByUser"), level) {
+            besides.push(format!("a send at {db:.2} dB is switched off"));
+        }
+    }
     Ok(Track {
         id: id.parse().map_err(|_| from.wrong("its number", id))?,
         name: name.to_owned(),
-        is_return: element.tag == "ReturnTrack",
-        input: chain.value("AudioInputRouting/Target").map(str::to_owned),
-        output: chain.value("AudioOutputRouting/Target").map(str::to_owned),
+        is_return,
+        input,
+        monitoring: chain
+            .value("MainSequencer/MonitoringEnum")
+            .map(|monitoring| match monitoring {
+                "0" => Ok(Monitoring::In),
+                "1" => Ok(Monitoring::Auto),
+                "2" => Ok(Monitoring::Off),
+                other => Err(from.wrong("MonitoringEnum", other)),
+            })
+            .transpose()?,
+        output: output
+            .ok_or(SetError::Missing("output of a track"))?
+            .to_owned(),
         fader_db: decibels(from.number(mixer, "Volume/Manual")?),
         pan: from.number(mixer, "Pan/Manual")?,
         muted: !from.switch(mixer, "Speaker/Manual")?,
+        soloed: mixer.value("SoloSink") == Some("true"),
         sends_db: sends
             .iter()
             .map(|send| from.number(send, "Send/Manual").map(decibels))
             .collect::<Result<_, _>>()?,
+        // The clips have theirs for themselves.
         automated: element
-            .at("AutomationEnvelopes")
-            .is_some_and(|all| all.any(&|part| part.tag == "AutomationEnvelope")),
-        devices: from.devices(chain.at("DeviceChain/Devices"))?,
+            .any(&|part| matches!(part.tag.as_str(), "AutomationEnvelope" | "ClipEnvelope")),
+        besides,
+        devices: from.devices(inside.and_then(|inside| inside.at("Devices")))?,
     })
 }
 
-/// Live's gains are factors.
+/// Live's faders are factors, and the lowest place is silence.
 fn decibels(factor: f64) -> Option<f64> {
-    (factor > SILENCE).then(|| 20.0 * factor.log10())
+    (factor > SILENCE).then(|| to_db(factor))
+}
+
+/// A factor in dB, to the hundred-thousandth: Live keeps seven digits, and its
+/// 1.99526238 is a fader at its top of 6 dB and not above it.
+#[must_use]
+pub fn to_db(factor: f64) -> f64 {
+    (20.0e5 * factor.log10()).round() / 1.0e5
 }
 
 /// The track in which something is read, for the words of an error.
@@ -268,13 +335,29 @@ impl At<'_> {
             second.value("OnOff/Manual") == Some("true")
                 && second.value("RoutedInput/Routable/Target") != Some("AudioIn/None")
         });
+        let kind = self.kind(element)?;
+        let mut besides = match &kind {
+            Kind::Plugin(_) => unknown(element, besides::PLUGIN),
+            Kind::Rack(_) => unknown(element, besides::RACK),
+            Kind::Own { .. } => Vec::new(),
+        };
+        besides.extend(moved(element));
+        if let Some(second) = second {
+            for (what, path) in [("level", "RoutedInput/Volume"), ("mix", "DryWet")] {
+                let value = second.value(&format!("{path}/Manual")).unwrap_or("1");
+                if value != "1" {
+                    besides.push(format!("the {what} of its second input is {value}"));
+                }
+            }
+        }
         Ok(Device {
             label: element.value("UserName").unwrap_or_default().to_owned(),
             on: self.switch(element, "On/Manual")?,
             second_input: second
                 .and_then(|second| second.value("RoutedInput/Routable/Target"))
                 .map(str::to_owned),
-            kind: self.kind(element)?,
+            besides,
+            kind,
         })
     }
 
@@ -283,7 +366,19 @@ impl At<'_> {
             return self.plugin(plugin).map(Kind::Plugin);
         }
         if let Some(chains) = element.at("Branches") {
-            let chains = chains.children.iter().map(|chain| self.chain(chain));
+            let solo = |chain: &Element| chain.value("IsSoloed") == Some("true");
+            let any_solo = chains.children.iter().any(solo);
+            let selector = match element.at("ChainSelector") {
+                Some(_) => Some(self.number(element, "ChainSelector/Manual")?),
+                None => None,
+            };
+            let chain = |chain: &Element| {
+                let mut found = self.chain(chain, selector)?;
+                // Live silences the ones beside it, whether it is on itself or not.
+                found.heard &= solo(chain) || !any_solo;
+                Ok(found)
+            };
+            let chains = chains.children.iter().map(chain);
             return chains.collect::<Result<_, _>>().map(Kind::Rack);
         }
         Ok(Kind::Own {
@@ -319,20 +414,37 @@ impl At<'_> {
         })
     }
 
-    fn chain(&self, element: &Element) -> Result<Chain, SetError> {
+    /// Reads a chain of a rack whose chain selector stands at `selector`.
+    fn chain(&self, element: &Element, selector: Option<f64>) -> Result<Chain, SetError> {
         let mixer = element
             .at("MixerDevice")
             .ok_or(SetError::Missing("mixer in a chain of a rack"))?;
         let inside = element.at("DeviceChain");
         let inside = inside.and_then(|chain| chain.children.first());
+        let level_db = decibels(self.number(mixer, "Volume/Manual")?);
+        let mut heard = self.switch(mixer, "Speaker/Manual")? && level_db.is_some();
+        let mut besides = unknown(element, besides::CHAIN);
+        besides.extend(unknown(mixer, besides::CHAIN_MIXER));
+        besides.extend(inside.map_or_else(Vec::new, |inside| unknown(inside, besides::DEVICES)));
+        besides.extend(moved(mixer));
+        if let (Some(at), Some(range)) = (selector, element.at("BranchSelectorRange")) {
+            let (min, max) = (self.number(range, "Min")?, self.number(range, "Max")?);
+            heard &= (min..=max).contains(&at);
+            // At its edges a range may go over into silence.
+            let full = self.number(range, "CrossfadeMin")?..=self.number(range, "CrossfadeMax")?;
+            if !full.contains(&at) {
+                besides.push(format!("the chain selector at {at} fades it"));
+            }
+        }
         Ok(Chain {
             name: element
                 .value("Name/EffectiveName")
                 .unwrap_or_default()
                 .to_owned(),
-            on: self.switch(mixer, "Speaker/Manual")?,
-            level_db: decibels(self.number(mixer, "Volume/Manual")?),
+            heard,
+            level_db,
             pan: self.number(mixer, "Panorama/Manual")?,
+            besides,
             devices: self.devices(inside.and_then(|chain| chain.at("Devices")))?,
         })
     }
@@ -351,31 +463,10 @@ fn values(device: &Element) -> BTreeMap<String, String> {
 }
 
 fn collect(element: &Element, name: &str, found: &mut BTreeMap<String, String>) {
-    const LOOKS: [&str; 19] = [
-        "Annotation",
-        "BreakoutIsExpanded",
-        "IsExpanded",
-        "IsFolded",
-        "LastPresetRef",
-        "LastSelectedClipEnvelopeIndex",
-        "LastSelectedTimeableIndex",
-        "LockedScripts",
-        "LomId",
-        "LomIdView",
-        "ModulationSourceCount",
-        "MpePitchBendUsesTuning",
-        "OverwriteProtectionNumber",
-        "ParametersListWrapper",
-        "Pointee",
-        "ShouldShowPresetName",
-        "SourceContext",
-        "UserName",
-        "ViewData",
-    ];
-    if LOOKS.contains(&element.tag.as_str()) {
+    if besides::LOOKS.contains(&element.tag.as_str()) {
         return;
     }
-    // Beside `Manual` is only how it may be moved.
+    // Beside `Manual` is only how it may be moved; a macro that does is told.
     if let Some(value) = element
         .value("Manual")
         .or_else(|| element.attribute("Value"))
