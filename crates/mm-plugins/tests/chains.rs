@@ -280,23 +280,19 @@ fn a_chain_that_is_off_harms_nothing() {
 fn one_that_hangs_holds_nobody_up() {
     let folder = tempfile::tempdir().unwrap();
     let file = astack_testplug::install(folder.path()).unwrap();
-    let other = folder.path().join("other");
-    std::fs::create_dir(&other).unwrap();
-    let other = astack_testplug::install(&other).unwrap();
-    let files = [
-        ("astack-testplug".to_owned(), file),
-        ("other".to_owned(), other.clone()),
-    ];
+    let files = [("astack-testplug".to_owned(), file.clone())];
     let voice = chain("astack-testplug");
-    let mut band = chain("other");
-    band.strip = "band".to_owned();
+    let band = Chain {
+        strip: "band".to_owned(),
+        ..voice.clone()
+    };
     let chains = [band, voice];
     let program = std::env::current_exe().unwrap();
     let plugins = open(&program, &chains, &files, &site()).unwrap();
     let mut inside = enter(&chains, &plugins.doors()).unwrap();
     until(&mut inside[0], 0.1);
     until(&mut inside[1], 0.1);
-    let library = library(&other);
+    let library = library(&file);
     std::fs::remove_file(&library).unwrap();
     let made = std::process::Command::new("mkfifo").arg(&library).status();
     assert!(made.unwrap().success());
