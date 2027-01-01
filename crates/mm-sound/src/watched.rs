@@ -62,3 +62,58 @@ impl<D: Device> Device for Watched<D> {
         self.in_call("close", D::close);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Has something to tell.
+    struct Tells;
+
+    impl Device for Tells {
+        fn open(&mut self, driver: &str, _: &Channels) -> Result<Opened, Reason> {
+            Err(Reason::Failed(driver.to_owned()))
+        }
+
+        fn start(&mut self, _: Engine) -> Result<Started, Reason> {
+            Err(Reason::Stalled)
+        }
+
+        fn poll(&mut self) -> DeviceEvents {
+            DeviceEvents {
+                callbacks: 7,
+                ..DeviceEvents::default()
+            }
+        }
+
+        fn consumed_frames(&self) -> u64 {
+            8
+        }
+
+        fn latencies(&self) -> Started {
+            Started {
+                input_latency_frames: 1,
+                output_latency_frames: 2,
+            }
+        }
+
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn what_a_driver_tells_goes_through() {
+        let mut watched = Watched {
+            device: Tells,
+            call: Call::default(),
+        };
+        assert_eq!(watched.poll().callbacks, 7);
+        assert_eq!(watched.consumed_frames(), 8);
+        assert_eq!(watched.latencies(), Tells.latencies());
+        let none = Channels {
+            inputs: dstack_asio::Inputs::Exact(Vec::new()),
+            outputs: Vec::new(),
+        };
+        let opened = watched.open("a driver", &none).err();
+        assert_eq!(opened, Some(Reason::Failed("a driver".into())));
+    }
+}

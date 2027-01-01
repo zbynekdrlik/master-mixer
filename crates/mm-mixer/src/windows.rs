@@ -1,16 +1,18 @@
-//! What the server says to the sound comes in through its standard input.
+//! What is another thing on Windows. No test of a computer with Linux sees this, so the
+//! search for changes that no test notices leaves it out.
 
 use std::io::{Read, Result};
+use std::process::Command;
 
-/// It is taken away from there. The libraries of a card's driver ask at their start what
-/// the standard input is. An older Windows, as the hall has one, may answer that for a
-/// pipe only when nobody reads from it just then: so the card would open when the next
-/// word comes, or never.
+/// What the server says to the sound comes in through its standard input. It is taken
+/// away from there. The libraries of a card's driver ask at their start what the
+/// standard input is. An older Windows, as the hall has one, may answer that for a pipe
+/// only when nobody reads from it just then: so the card would open when the next word
+/// comes, or never.
 ///
 /// # Errors
 ///
 /// Fails when Windows does not give it away.
-#[cfg(windows)]
 #[allow(unsafe_code, reason = "Windows has no other way to change it")]
 pub fn input() -> Result<impl Read + Send + 'static> {
     use std::fs::File;
@@ -27,17 +29,29 @@ pub fn input() -> Result<impl Read + Send + 'static> {
     Ok(input)
 }
 
-/// Nobody asks for it here.
+/// No window opens for it, and whoever ends the server from its console does not end it.
+pub(crate) fn alone(command: &mut Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+}
+
+/// Waits until somebody ends this program by its console or closes the window of that.
 ///
 /// # Errors
 ///
-/// None.
-#[cfg(not(windows))]
-pub fn input() -> Result<impl Read + Send + 'static> {
-    Ok(std::io::stdin())
+/// Fails when Windows does not tell that.
+pub async fn told_to_end() -> Result<()> {
+    use tokio::signal::windows::{ctrl_c, ctrl_close};
+
+    let (mut breaks, mut closes) = (ctrl_c()?, ctrl_close()?);
+    tokio::select! {
+        _ = breaks.recv() => {}
+        _ = closes.recv() => {}
+    }
+    Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[allow(clippy::unwrap_used, unsafe_code, reason = "a test may fail this way")]
 mod tests {
     use std::process::{Command, Stdio};

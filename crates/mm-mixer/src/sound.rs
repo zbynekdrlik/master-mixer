@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use mm_sound::ToSound;
 
-use crate::Setup;
 use crate::server::Event;
+use crate::{Setup, system};
 
 /// The first argument of this program when it is the sound.
 pub const ROLE: &str = "sound";
@@ -33,7 +33,7 @@ impl Sound {
             command.arg("--log").arg(log);
         }
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        alone(&mut command);
+        system::alone(&mut command);
         let mut child = command.spawn()?;
         let (words, said) = mpsc::channel();
         if let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) {
@@ -106,20 +106,6 @@ impl Drop for Sound {
         let how = self.end();
         tracing::debug!(how, "the sound ended");
     }
-}
-
-/// Whoever ends the server from its console does not end the sound: that ends with its
-/// input, and releases the driver of the card.
-#[cfg(unix)]
-fn alone(command: &mut Command) {
-    std::os::unix::process::CommandExt::process_group(command, 0);
-}
-
-/// The same, and no window opens for it.
-#[cfg(windows)]
-fn alone(command: &mut Command) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
 }
 
 fn write(mut to: ChildStdin, words: &Receiver<ToSound>) {

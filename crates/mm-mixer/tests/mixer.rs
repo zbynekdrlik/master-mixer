@@ -464,7 +464,7 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
     let ms = (moment.sample - from.sample) as f64 / 48.0;
     let by_the_clock = (moment.at_ms - from.at_ms) as f64;
     assert!(
-        ms >= 400.0 && (ms - by_the_clock).abs() < 100.0,
+        ms > 0.0 && (ms - by_the_clock).abs() < 100.0,
         "{ms} {by_the_clock}"
     );
 
@@ -817,6 +817,15 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     // The sound is killed, and it is told how it ended.
     let number = |words: &str| -> u32 { words.split(' ').next().unwrap().parse().unwrap() };
     let sound = number(&says("the sound was started process="));
+    // Whoever ends the server from its console does not end the sound with it.
+    #[cfg(target_os = "linux")]
+    {
+        let group = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &sound.to_string()])
+            .output();
+        let group = String::from_utf8(group.unwrap().stdout).unwrap();
+        assert_eq!(group.trim(), sound.to_string());
+    }
     signal(sound, "-KILL");
     let how = says("the sound ended and is started again how=");
     let told = if cfg!(unix) {

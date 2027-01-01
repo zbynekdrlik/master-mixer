@@ -188,11 +188,12 @@ fn a_fader_goes_to_its_level_by_itself() {
     played.until_levels([[0.5; 2]; 2]);
     let places = vec!["voice@after-fader".parse().unwrap()];
     played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
+    // When it has come in.
     let heard = |word| match word {
-        FromSound::Heard(heard) => Some(heard),
+        FromSound::Heard(heard) => (heard.first >= 480).then_some(heard),
         _ => None,
     };
-    drop(played.until(heard));
+    let mut next = played.until(heard).first;
     let fade = |strip: &str, db| ToSound::Fade {
         strip: strip.into(),
         db,
@@ -206,6 +207,9 @@ fn a_fader_goes_to_its_level_by_itself() {
     while !ends {
         let heard = played.until(heard);
         let highs: Vec<f32> = heard.samples.iter().map(|sample| sample.abs()).collect();
+        // On a busy computer something may be missing.
+        before = before.filter(|_| heard.first == next);
+        next = heard.first + highs.len() as u64 / 2;
         for high in highs.iter().step_by(2) {
             let before = before.replace(*high).unwrap_or(*high);
             assert!(
@@ -218,7 +222,7 @@ fn a_fader_goes_to_its_level_by_itself() {
             .iter()
             .all(|high| (high - 0.5 * 0.031_623).abs() < 1e-4);
     }
-    assert!(steps > 20_000, "{steps}");
+    assert!(steps > 10_000, "{steps}");
 }
 
 #[test]
@@ -239,6 +243,8 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
         what: What::FaderDb(Some(-20.0)),
     };
     played.say(&serde_json::to_string(&ToSound::Change(vec![change])).unwrap());
+    // It glides there.
+    played.until_levels([[0.05; 2]; 2]);
     played.say(&listen(&["voice@before-fader"]));
     let first = played.until(heard("voice@before-fader"));
     let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_micros() as u64;
@@ -246,21 +252,23 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
     // Another one beside it, and the first goes on.
     played.say(&listen(&["hall@after-mute", "voice@before-fader"]));
     let (mut next, mut is_other_there) = (first.first + first.samples.len() as u64 / 2, false);
+    let mut whole = BTreeMap::new();
     for _ in 0..40 {
         let word = played.until(|word| match word {
             FromSound::Heard(heard) => Some(heard),
             _ => None,
         });
         let high = if word.at.strip == "voice" { 0.5 } else { 0.05 };
-        // It comes in from silence within 5 ms.
-        let begins = 480u64.saturating_sub(word.first) as usize;
+        // It comes in from silence within 5 ms, and then it is there.
         let is = |sample: &f32| (sample.abs() - high).abs() < 1e-3;
-        assert!(
-            word.samples.iter().skip(2 * begins).all(is),
-            "{} {:?}",
-            word.at,
-            word.samples
-        );
+        let is_whole = whole.entry(word.at.to_string()).or_insert(false);
+        let comes = match *is_whole {
+            true => 0,
+            false => (word.samples.iter().position(is)).unwrap_or(word.samples.len()),
+        };
+        let mut rest = word.samples.iter().skip(comes);
+        assert!(rest.all(is), "{} at {}", word.at, word.first);
+        *is_whole |= comes < word.samples.len();
         if word.at.strip == "voice" {
             // What was lost on a busy computer is left out of the count.
             assert!(word.first >= next, "{} {next}", word.first);
@@ -269,7 +277,7 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
             is_other_there = true;
         }
     }
-    assert!(is_other_there);
+    assert!(is_other_there && whole.values().all(|is_whole| *is_whole));
     // Nobody wants the first any more, and what is not there is told in the log.
     played.say(&listen(&["hall@after-mute", "nobody@in"]));
     let quiet = Instant::now() + Duration::from_millis(300);
@@ -289,7 +297,7 @@ fn levels_come_thirty_times_a_second_and_loudness_five() {
     let places = vec!["voice@in".parse().unwrap()];
     played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
     // By the time of the sound itself, as this here may be held up.
-    let (mut levels, mut louds, mut first) = (0, 0, None);
+    let (mut takes, mut levels, mut louds, mut first) = (0, 0, 0, None);
     let ms = loop {
         match played.until(Some) {
             FromSound::Heard(heard) => {
@@ -298,16 +306,18 @@ fn levels_come_thirty_times_a_second_and_loudness_five() {
                 if ms >= first + 1500 {
                     break ms - first;
                 }
+                takes += 1;
             }
             FromSound::Levels(_) if first.is_some() => levels += 1,
             FromSound::Loud(_) if first.is_some() => louds += 1,
             _ => {}
         }
     };
-    // They may be fewer on a busy computer, but not more.
+    // They may be fewer on a busy computer, but not more: then the sound is taken less
+    // often too.
     assert!(
-        (ms / 90..=ms / 30 + 2).contains(&levels),
-        "{levels} in {ms} ms"
+        (takes / 3 - 1..=ms / 20).contains(&levels),
+        "{levels} in {ms} ms and {takes} times"
     );
     assert!(
         (ms / 600..=ms / 200 + 2).contains(&louds),

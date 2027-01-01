@@ -7,12 +7,15 @@
 
 mod desk;
 mod due;
-mod input;
 mod kept;
 mod ramp;
 mod serve;
 mod server;
 mod sound;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -29,9 +32,14 @@ use tokio::sync::watch;
 use wstack_keep::{Found, Keep, Pace};
 use wstack_mixer::serve::Desk;
 
-pub use input::input;
 pub use serve::{KeyError, ServeError, keys};
 use server::{Event, Server};
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
+pub use system::{input, told_to_end};
 
 /// A fader on its way makes hundreds of changes, and a crash must not cost much.
 const PACE: Pace = Pace {

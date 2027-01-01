@@ -120,8 +120,16 @@ mod tests {
 
     use super::*;
 
-    /// Its driver comes back from a call when this ends.
-    struct Hangs(mpsc::Receiver<()>);
+    /// Its driver comes back from a call when the first ends, and releases the card
+    /// slowly.
+    struct Hangs(mpsc::Receiver<()>, Arc<AtomicBool>);
+
+    impl Drop for Hangs {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(50));
+            self.1.store(true, Ordering::Relaxed);
+        }
+    }
 
     impl Device for Hangs {
         fn open(&mut self, _: &str, _: &Channels) -> Result<Opened, Reason> {
@@ -148,19 +156,23 @@ mod tests {
         fn close(&mut self) {}
     }
 
-    fn played(comes: mpsc::Receiver<()>) -> Played {
+    /// And whether the card was released.
+    fn played(comes: mpsc::Receiver<()>) -> (Played, Arc<AtomicBool>) {
         let channels = Channels {
             inputs: Inputs::Exact(Vec::new()),
             outputs: vec![0],
         };
         let make: MakeProcess = Box::new(|_| Err("nothing is played".into()));
-        Played::of(move || Hangs(comes), "test".into(), channels, make).unwrap()
+        let released = Arc::new(AtomicBool::new(false));
+        let device = Hangs(comes, Arc::clone(&released));
+        let played = Played::of(move || device, "test".into(), channels, make);
+        (played.unwrap(), released)
     }
 
     #[test]
     fn a_driver_that_hangs_is_seen_and_not_waited_for() {
         let (comes, back) = mpsc::channel();
-        let played = played(back);
+        let (played, released) = played(back);
         let end = Instant::now() + Duration::from_secs(20);
         let long = Duration::from_millis(50);
         while played.hangs(long) != Some("open") {
@@ -171,13 +183,14 @@ mod tests {
         let began = Instant::now();
         drop(played);
         assert!(began.elapsed() < 2 * ENDS);
+        assert!(!released.load(Ordering::Relaxed));
         drop(comes);
     }
 
     #[test]
     fn a_driver_that_comes_back_is_no_trouble() {
         let (comes, back) = mpsc::channel();
-        let played = played(back);
+        let (played, released) = played(back);
         drop(comes);
         let end = Instant::now() + Duration::from_secs(20);
         while played.status().reason.is_none() {
@@ -190,5 +203,6 @@ mod tests {
         let began = Instant::now();
         drop(played);
         assert!(began.elapsed() < ENDS / 2);
+        assert!(released.load(Ordering::Relaxed), "it was not waited for");
     }
 }

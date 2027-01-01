@@ -73,6 +73,36 @@ fn plug_ins_that_follow_each_other_are_one_chain() {
 }
 
 #[test]
+fn a_chain_ends_where_the_set_up_file_takes_sound_from() {
+    let more = r#"
+        [[output]]
+        name = "Dry"
+        card = [1]
+        from = "voice@behind eq"
+    "#;
+    let strip = |devices: &str, more: &str| {
+        hall(&format!(
+            "[[strip]]\nid = \"voice\"\nname = \"Voice\"\nkind = \"input\"\ncard = [1]\n\
+             devices = [{devices}]\n{more}"
+        ))
+    };
+    let devices = format!("{EQ}, {MORE}");
+    for (more, wanted) in [
+        ("", vec![("voice: Eq, More".to_owned(), None)]),
+        (
+            more,
+            vec![
+                ("voice: Eq".to_owned(), None),
+                ("voice: More".to_owned(), None),
+            ],
+        ),
+    ] {
+        let site = strip(&devices, more);
+        assert_eq!(said(&site, &plain(&site), &[]), wanted);
+    }
+}
+
+#[test]
 fn a_chain_is_passed_by_at_the_lowest_level_of_its_plug_ins() {
     let at = |id: &str, db: &str| format!(r#"{{ id = "{id}", plugin = "P", without_db = {db} }}"#);
     let site = voice(

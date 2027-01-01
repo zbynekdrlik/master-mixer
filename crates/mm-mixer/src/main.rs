@@ -129,39 +129,11 @@ fn play(setup: Setup, listen: SocketAddr, keys: &Path) -> Result<(), Box<dyn Err
     runtime.block_on(async {
         tokio::select! {
             ended = mixer.serve(listener, keys) => ended?,
-            told = told_to_end() => {
+            told = mm_mixer::told_to_end() => {
                 told?;
                 tracing::info!("the mixer is told to end");
             }
         }
         Ok(())
     })
-}
-
-#[cfg(unix)]
-async fn told_to_end() -> std::io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let (mut ends, mut breaks) = (
-        signal(SignalKind::terminate())?,
-        signal(SignalKind::interrupt())?,
-    );
-    tokio::select! {
-        _ = ends.recv() => {}
-        _ = breaks.recv() => {}
-    }
-    Ok(())
-}
-
-/// By its console, or by whoever closes the window of that.
-#[cfg(windows)]
-async fn told_to_end() -> std::io::Result<()> {
-    use tokio::signal::windows::{ctrl_c, ctrl_close};
-
-    let (mut breaks, mut closes) = (ctrl_c()?, ctrl_close()?);
-    tokio::select! {
-        _ = breaks.recv() => {}
-        _ = closes.recv() => {}
-    }
-    Ok(())
 }

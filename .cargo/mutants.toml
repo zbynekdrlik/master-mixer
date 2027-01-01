@@ -1,0 +1,2 @@
+# It is looked on Linux, where nobody builds these.
+exclude_globs = ["**/windows.rs"]

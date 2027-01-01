@@ -70,7 +70,10 @@ impl Device for Clock {
             let mut due = Duration::ZERO;
             while !is_stopped.load(Ordering::Relaxed) {
                 std::thread::sleep(due.saturating_sub(began.elapsed()));
-                due += block;
+                // As with a card, what was not there in time is lost. None calls more
+                // often afterwards.
+                let now = began.elapsed();
+                due = block + if now > due + block { now } else { due };
                 engine.note_callback(began.elapsed().as_nanos() as i64);
                 heard.clear();
                 let samples = wave.by_ref().take(engine.frames());
@@ -192,6 +195,25 @@ mod tests {
         assert!(heard.lock().unwrap().iter().enumerate().all(is_wave));
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(heard.lock().unwrap().len(), blocks, "it is closed");
+    }
+
+    #[test]
+    fn what_was_missed_is_not_made_up_for() {
+        let mut clock = Clock::new(96_000, 128, 0.5);
+        let opened = clock.open("clock", &channels()).unwrap();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hears = Hears {
+            heard: Arc::clone(&heard),
+            breaks_at: usize::MAX,
+        };
+        let began = Instant::now();
+        clock.start(Engine::new(Box::new(hears), &opened)).unwrap();
+        until(|| heard.lock().unwrap().len() > 30 * 128);
+        clock.close();
+        // It stood for 20 ms at the third one, which are 15 blocks.
+        let blocks = heard.lock().unwrap().len() / 128;
+        let due = began.elapsed().as_secs_f64() * 750.0;
+        assert!((blocks as f64) < due - 10.0, "{blocks} {due}");
     }
 
     #[test]
