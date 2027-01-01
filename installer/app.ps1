@@ -35,9 +35,15 @@
         param($App, $Status)
         $before = $App.PSObject.Properties['Before']
         if (-not $before -or -not $before.Value.plays) { return }
-        if (-not $Status.plays) { return "it played before, and now: $($Status.because)" }
         $past = @($Status.passed_by | Where-Object { $_ -notin $before.Value.passed_by })
-        if ($past) { "the plug-ins that are not heard any more are in: $($past -join ', ')" }
+        $worse = if (-not $Status.plays) { "it played before, and now: $($Status.because)" }
+        elseif ($past) { "the plug-ins that are not heard any more are in: $($past -join ', ')" }
+        # A plug-in may fail at the first sound, and the status says that up to half a second later.
+        if ($worse -or -not $App.PSObject.Properties['WellSince']) {
+            $App | Add-Member WellSince (Get-Date) -Force
+        }
+        if ($worse) { return $worse }
+        if ((Get-Date) -lt $App.WellSince.AddSeconds(5)) { 'it has not played for 5 s yet' }
     }
     # Opening all plug-ins takes a while.
     WaitS = 120

@@ -28,7 +28,7 @@ kind = "input"
 card = [1]
 devices = [
     { id = "filter", plugin = "astack-testplug", key = "hall@after-mute", without_db = -12 },
-    { id = "eq", plugin = "astack-testplug" },
+    { id = "eq", plugin = "astack-testplug", without_db = 0 },
 ]
 
 [[strip]]

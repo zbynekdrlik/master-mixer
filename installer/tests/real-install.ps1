@@ -139,8 +139,13 @@ from = "voice@after-mute"
     Assert (-not (& $app.Works ([pscustomobject]@{}) (& $how $false))) 'nothing, for the first one'
     Assert (-not (& $works (& $how $false) (& $how $false))) 'nothing, for one that was not heard'
     Assert ((& $works (& $how $true) (& $how $false)) -eq 'it played before, and now: no card') 'silence'
-    Assert (-not (& $works (& $how $true 'a', 'b') (& $how $true 'b'))) 'nothing, when the same plug-ins are missing'
     Assert ((& $works (& $how $true 'b') (& $how $true 'a', 'b')) -match ' in: a$') 'a plug-in less'
+    $same = [pscustomobject]@{ Before = (& $how $true 'a', 'b') }
+    Assert ((& $app.Works $same (& $how $true 'b')) -match 'not played for 5 s') 'it is looked at for a while'
+    $same.WellSince = (Get-Date).AddSeconds(-6)
+    Assert (-not (& $app.Works $same (& $how $true 'b'))) 'nothing, when the same plug-ins are missing'
+    Assert (& $app.Works $same (& $how $true 'c')) 'one that fails later'
+    Assert ((& $app.Works $same (& $how $true 'b')) -match 'not played for 5 s') 'and the time begins anew'
 
     Write-Host '=== A version that plays without a plug-in'
     Rename-Item $vst 'gone.vst3'

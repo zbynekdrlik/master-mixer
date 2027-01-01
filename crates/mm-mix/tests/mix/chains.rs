@@ -39,9 +39,10 @@ fn said(site: &Site, settings: &Settings, also: &[Tap]) -> Vec<(String, Option<u
         .collect()
 }
 
-const FILTER: &str = r#"{ id = "filter", plugin = "Filter", key = "hall@after-mute" }"#;
-const EQ: &str = r#"{ id = "eq", plugin = "Eq" }"#;
-const MORE: &str = r#"{ id = "more", plugin = "More" }"#;
+const FILTER: &str =
+    r#"{ id = "filter", plugin = "Filter", key = "hall@after-mute", without_db = 0 }"#;
+const EQ: &str = r#"{ id = "eq", plugin = "Eq", without_db = 0 }"#;
+const MORE: &str = r#"{ id = "more", plugin = "More", without_db = 0 }"#;
 const GATE: &str = r#"{ id = "gate", own = "gate" }"#;
 
 #[test]
@@ -117,7 +118,7 @@ fn a_chain_is_passed_by_at_the_lowest_level_of_its_plug_ins() {
 
 #[test]
 fn a_chain_has_one_key() {
-    let other = r#"{ id = "other", plugin = "Other", key = "hall@in" }"#;
+    let other = r#"{ id = "other", plugin = "Other", key = "hall@in", without_db = 0 }"#;
     let site = voice(&format!("{FILTER}, {EQ}, {other}, {MORE}"));
     assert_eq!(
         said(&site, &plain(&site), &[]),

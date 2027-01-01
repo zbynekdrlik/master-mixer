@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use astack_host::Door;
 use mm_mix::Plan;
 use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, Settings, What};
@@ -317,6 +318,7 @@ impl Server {
             // end. Those whose window is opened just now end when that is over.
             std::mem::replace(child, Child::Waits).finish();
             self.plugins = None;
+            self.look_at_plugins();
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
             self.tell(Err(OFF.into()));
@@ -330,26 +332,24 @@ impl Server {
         })
     }
 
-    /// The plug-ins, when the sound may begin: when every chain runs or is known not to,
-    /// or when they had their time. Else when it is to be asked again.
-    fn plugins(&mut self) -> Result<&mut Plugins, Instant> {
-        let plugins = match self.plugins.take() {
-            Some(plugins) => plugins,
-            None => {
-                self.tell(Err("the plug-ins are loaded".into()));
-                self.patience = after(PATIENCE);
-                self.open().map_err(|error| {
-                    tracing::error!(%error, "the plug-ins cannot be loaded");
-                    self.tell(Err(format!("the plug-ins cannot be loaded: {error}")));
-                    after(LOAD)
-                })?
-            }
-        };
-        let plugins = self.plugins.insert(plugins);
-        if plugins.are_known() || is_due(self.patience) {
-            return Ok(plugins);
+    /// The way to the plug-ins, when the sound may begin: when every chain runs or is known
+    /// not to, or when they had their time. Else when it is to be asked again.
+    fn doors(&mut self) -> Result<Vec<Door>, Instant> {
+        if self.plugins.is_none() {
+            self.tell(Err("the plug-ins are loaded".into()));
+            self.patience = after(PATIENCE);
+            let opened = self.open().map_err(|error| {
+                tracing::error!(%error, "the plug-ins cannot be loaded");
+                self.tell(Err(format!("the plug-ins cannot be loaded: {error}")));
+                after(LOAD)
+            })?;
+            self.plugins = Some(opened);
+            self.look_at_plugins();
         }
-        Err(after(SOON))
+        let is_time = is_due(self.patience);
+        let doors = (self.plugins.as_mut())
+            .and_then(|plugins| (plugins.are_known() || is_time).then(|| plugins.doors()));
+        doors.ok_or_else(|| after(SOON))
     }
 
     fn open(&self) -> Result<Plugins, MixerError> {
@@ -485,8 +485,8 @@ impl Server {
     }
 
     fn begin(&mut self) -> Child {
-        let doors = match self.plugins() {
-            Ok(plugins) => plugins.doors(),
+        let doors = match self.doors() {
+            Ok(doors) => doors,
             Err(at) => return Child::Comes(at),
         };
         // Before it is said that it plays.
@@ -683,7 +683,8 @@ mod tests {
         let mut setup = setup(folder, program);
         let file = astack_testplug::install(folder).unwrap();
         setup.plugins = vec![("astack-testplug".into(), file)];
-        let eq = "card = [1]\ndevices = [{ id = \"eq\", plugin = \"astack-testplug\" }]";
+        let eq =
+            "card = [1]\ndevices = [{ id = \"eq\", plugin = \"astack-testplug\", without_db = 0 }]";
         replace_in(&setup.set_up, "card = [1]", eq);
         let eq = r#""devices":{"eq":{"on":true,"values":{"plugin":"AAAA"}}}"#;
         replace_in(&setup.settings, r#""devices":{}"#, eq);
@@ -836,7 +837,7 @@ mod tests {
         let setup = with_eq(folder.path(), Path::new(hangs));
         let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
         for _ in 0..2 {
-            let at = server.plugins().err().unwrap();
+            let at = server.doors().unwrap_err();
             assert!(at <= after(SOON));
             assert!(!is_due(server.patience) && server.patience <= after(PATIENCE));
         }
@@ -844,8 +845,7 @@ mod tests {
         assert_eq!(now.because.unwrap(), "the plug-ins are loaded");
         assert_eq!(now.passed_by, ["voice".into()].into());
         server.patience = Instant::now();
-        let plugins = server.plugins().unwrap();
-        assert!(!plugins.are_known());
+        assert_eq!(server.doors().unwrap().len(), 1);
         // Whoever follows it hears of what is new only.
         let status = server.status.subscribe();
         server.look_at_plugins();
@@ -853,7 +853,7 @@ mod tests {
         server.switch(false, &mut Child::Waits).unwrap();
         assert!(status.borrow().passed_by.is_empty());
         // The next time they have as long again.
-        assert!(server.plugins().is_err() && !is_due(server.patience));
+        assert!(server.doors().is_err() && !is_due(server.patience));
     }
 
     #[cfg(unix)]

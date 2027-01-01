@@ -12,7 +12,7 @@ use astack_host::{
     Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, RoomError,
     SavedState, Status,
 };
-use mm_mix::Chain;
+use mm_mix::{Chain, Hosted};
 use mm_site::Site;
 use serde::Serialize;
 use switch::Switches;
@@ -58,28 +58,49 @@ struct Kept {
     switches: Switches,
     /// What it said since the last look.
     events: Vec<Event>,
+    known: Known,
+}
+
+/// What is known of a chain from its events.
+#[derive(Default)]
+struct Known {
     /// Its plug-ins ran once.
     ran: bool,
     /// Why they could not be loaded the last time, as long as they do not run.
     why: Option<String>,
 }
 
+impl Known {
+    fn hear(&mut self, event: &Event) {
+        match event {
+            Event::Started { .. } | Event::Back { .. } => (self.ran, self.why) = (true, None),
+            Event::Failed {
+                how: Failure::NotStarted,
+                reason,
+                ..
+            } => self.why = Some(reason.clone()),
+            _ => {}
+        }
+    }
+
+    fn state(&self, status: &Status, events: &[Event]) -> State {
+        match (&self.why, self.ran, passed_by(status, events)) {
+            (Some(why), ..) => State::PassedBy(format!("they cannot be loaded: {why}")),
+            (None, false, _) => State::Starts,
+            (None, true, Some(past)) => State::PassedBy(past.into()),
+            (None, true, None) => State::Runs,
+        }
+    }
+}
+
 impl Kept {
     fn hear(&mut self) {
         for event in self.keeper.events() {
-            match &event {
-                Event::Started { .. } | Event::Back { .. } => {
-                    (self.ran, self.why) = (true, None);
-                    let plugins = self.keeper.names().join(", ");
-                    tracing::info!(chain = self.name, plugins, "loaded");
-                }
-                Event::Failed {
-                    how: Failure::NotStarted,
-                    reason,
-                    ..
-                } => self.why = Some(reason.clone()),
-                _ => {}
+            if let Event::Started { .. } = event {
+                let plugins = self.keeper.names().join(", ");
+                tracing::info!(chain = self.name, plugins, "loaded");
             }
+            self.known.hear(&event);
             self.events.push(event);
         }
     }
@@ -159,46 +180,52 @@ pub fn open(
     files: &[(String, PathBuf)],
     site: &Site,
 ) -> Result<Plugins, PluginError> {
-    let kept = chains.iter().enumerate().map(|(nth, chain)| {
-        let plugins = chain.plugins.iter().map(|plugin| {
-            let file = files.iter().find(|(name, _)| *name == plugin.name);
-            let (_, file) = file.ok_or_else(|| PluginError::NoFile(plugin.name.clone()))?;
-            Ok(Plugin {
-                file: file.clone(),
-                state: Some(SavedState::new(plugin.state.0.clone())),
+    let plugin = |plugin: &Hosted| {
+        let file = files.iter().find(|(name, _)| *name == plugin.name);
+        let (_, file) = file.ok_or_else(|| PluginError::NoFile(plugin.name.clone()))?;
+        Ok(Plugin {
+            file: file.clone(),
+            state: Some(SavedState::new(plugin.state.0.clone())),
+        })
+    };
+    // Of all chains, before the first process is started.
+    let plugins = (chains.iter()).map(|chain| chain.plugins.iter().map(plugin).collect());
+    let plugins = plugins.collect::<Result<Vec<Vec<Plugin>>, PluginError>>()?;
+    let kept = chains
+        .iter()
+        .zip(plugins)
+        .enumerate()
+        .map(|(nth, (chain, plugins))| {
+            let direct = Direct {
+                rate: site.rate,
+                frames: site.block,
+                key: chain.key,
+                room: room(site, nth)
+                    .map_err(|error| PluginError::Room(chain.to_string(), error))?,
+                off: {
+                    let plugins = chain.plugins.iter().enumerate();
+                    let off = plugins.filter(|(_, plugin)| !plugin.on);
+                    off.map(|(place, _)| place).collect()
+                },
+                names: (chain.plugins.iter().map(|plugin| plugin.name.clone())).collect(),
+                variables: Vec::new(),
+            };
+            let (door, keeper) = Door::open_at_once(program, &plugins, &direct)
+                .map_err(|error| PluginError::Host(chain.to_string(), error))?;
+            let keeper = Arc::new(keeper);
+            let on = chain.plugins.iter().map(|plugin| plugin.on).collect();
+            let switches = Switches::new(chain.to_string(), &keeper, on);
+            Ok(Kept {
+                name: chain.to_string(),
+                strip: chain.strip.clone(),
+                devices: (chain.plugins.iter().map(|plugin| plugin.device.clone())).collect(),
+                door,
+                keeper,
+                switches: switches.map_err(PluginError::Thread)?,
+                events: Vec::new(),
+                known: Known::default(),
             })
         });
-        let plugins = plugins.collect::<Result<Vec<_>, PluginError>>()?;
-        let direct = Direct {
-            rate: site.rate,
-            frames: site.block,
-            key: chain.key,
-            room: room(site, nth).map_err(|error| PluginError::Room(chain.to_string(), error))?,
-            off: {
-                let plugins = chain.plugins.iter().enumerate();
-                let off = plugins.filter(|(_, plugin)| !plugin.on);
-                off.map(|(place, _)| place).collect()
-            },
-            names: (chain.plugins.iter().map(|plugin| plugin.name.clone())).collect(),
-            variables: Vec::new(),
-        };
-        let (door, keeper) = Door::open_at_once(program, &plugins, &direct)
-            .map_err(|error| PluginError::Host(chain.to_string(), error))?;
-        let keeper = Arc::new(keeper);
-        let on = chain.plugins.iter().map(|plugin| plugin.on).collect();
-        let switches = Switches::new(chain.to_string(), &keeper, on);
-        Ok(Kept {
-            name: chain.to_string(),
-            strip: chain.strip.clone(),
-            devices: (chain.plugins.iter().map(|plugin| plugin.device.clone())).collect(),
-            door,
-            keeper,
-            switches: switches.map_err(PluginError::Thread)?,
-            events: Vec::new(),
-            ran: false,
-            why: None,
-        })
-    });
     Ok(Plugins {
         all: kept.collect::<Result<_, _>>()?,
         here: Arc::default(),
@@ -240,7 +267,7 @@ impl Plugins {
     /// Whether every chain has run, or is known not to.
     pub fn are_known(&mut self) -> bool {
         self.all.iter_mut().for_each(Kept::hear);
-        (self.all.iter()).all(|kept| kept.ran || kept.why.is_some())
+        (self.all.iter()).all(|kept| kept.known.ran || kept.known.why.is_some())
     }
 
     /// Waits until all chains run.
@@ -251,7 +278,8 @@ impl Plugins {
     pub fn wait(&mut self) -> Result<(), PluginError> {
         loop {
             let is_over = self.are_known();
-            let why = (self.all.iter()).find_map(|kept| Some((&kept.name, kept.why.as_ref()?)));
+            let why =
+                (self.all.iter()).find_map(|kept| Some((&kept.name, kept.known.why.as_ref()?)));
             if let Some((chain, why)) = why {
                 return Err(PluginError::NotLoaded(chain.clone(), why.clone()));
             }
@@ -299,18 +327,11 @@ impl Plugins {
         self.all.iter_mut().map(|kept| {
             kept.hear();
             let events = std::mem::take(&mut kept.events);
-            let past = passed_by(&kept.keeper.status(), &events);
-            let state = match (&kept.why, kept.ran, past) {
-                (Some(why), ..) => State::PassedBy(format!("they cannot be loaded: {why}")),
-                (None, false, _) => State::Starts,
-                (None, true, Some(past)) => State::PassedBy(past.into()),
-                (None, true, None) => State::Runs,
-            };
             Look {
                 strip: &kept.strip,
                 devices: &kept.devices,
+                state: kept.known.state(&kept.keeper.status(), &events),
                 events,
-                state,
             }
         })
     }
@@ -363,8 +384,11 @@ fn passed_by(status: &Status, events: &[Event]) -> Option<&'static str> {
         Some(*how == Failure::TooSlow)
     };
     let rest = "they did not keep up and rest";
+    // Its keeper says that before it says which process it is.
+    let has_just_started = matches!(events.last(), Some(Event::Started { .. }));
     match (status, events.iter().rev().find_map(is_slow)) {
-        (Status { process: None, .. }, _) | (_, Some(false)) => Some(AGAIN),
+        (_, Some(false)) => Some(AGAIN),
+        (Status { process: None, .. }, _) if !has_just_started => Some(AGAIN),
         (Status { resting: true, .. }, _) | (_, Some(true)) => Some(rest),
         _ => None,
     }
@@ -406,7 +430,6 @@ mod tests {
             (Some(1), false, vec![Event::Missed { quanta: 1 }], None),
             (None, true, vec![], again),
             (Some(1), true, vec![], rest),
-            // Its keeper says that before it says which process it is.
             (None, false, vec![started()], None),
             (
                 None,
@@ -421,6 +444,38 @@ mod tests {
             let told = passed_by(&status(process, resting), &events);
             assert_eq!(told, wanted, "{process:?} {resting} {events:?}");
         }
+    }
+
+    #[test]
+    fn a_chain_is_what_its_events_say() {
+        let mut known = Known::default();
+        let runs = Status {
+            process: Some(1),
+            ..Status::default()
+        };
+        let mut is = |event: Event, wanted: State| {
+            known.hear(&event);
+            let state = known.state(&runs, &[]);
+            assert_eq!(state, wanted, "{event:?}");
+        };
+        let failed = |how, reason: &str| Event::Failed {
+            how,
+            plugin: None,
+            reason: reason.into(),
+            again_in: Duration::ZERO,
+        };
+        let away = State::PassedBy("they cannot be loaded: it is away".into());
+        is(Event::Missed { quanta: 1 }, State::Starts);
+        is(failed(Failure::NotStarted, "it is away"), away.clone());
+        let started = Event::Started {
+            process: 1,
+            latency: 0,
+        };
+        is(started, State::Runs);
+        // What a crash does is seen elsewhere.
+        is(failed(Failure::Crashed, "it ended"), State::Runs);
+        is(failed(Failure::NotStarted, "it is away"), away);
+        is(Event::Back { process: 2 }, State::Runs);
     }
 
     #[test]

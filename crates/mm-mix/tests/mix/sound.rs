@@ -18,14 +18,14 @@ fn two() -> Site {
         name = "Voice"
         kind = "input"
         card = [1]
-        devices = [{ id = "eq", plugin = "Eq" }]
+        devices = [{ id = "eq", plugin = "Eq", without_db = 0 }]
 
         [[strip]]
         id = "band"
         name = "Band"
         kind = "input"
         card = [3, 4]
-        devices = [{ id = "eq", plugin = "Eq" }, { id = "level", own = "gain" }]
+        devices = [{ id = "eq", plugin = "Eq", without_db = 0 }, { id = "level", own = "gain" }]
 
         [[strip]]
         id = "hall"
@@ -182,7 +182,7 @@ fn filtered(key: &str) -> Site {
         card = [1]
         devices = [
             {{ id = "eq", own = "gain" }},
-            {{ id = "filter", plugin = "Filter", key = "{key}" }},
+            {{ id = "filter", plugin = "Filter", key = "{key}", without_db = 0 }},
         ]
 
         [[strip]]
@@ -450,7 +450,7 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         card = [1, 2]
         devices = [
           { id = "level", own = "gain" },
-          { id = "eq", plugin = "Eq" },
+          { id = "eq", plugin = "Eq", without_db = 0 },
           { id = "gate", own = "gate" },
           { id = "comp", own = "compressor" },
         ]

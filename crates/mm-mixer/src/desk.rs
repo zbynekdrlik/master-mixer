@@ -193,7 +193,7 @@ mod tests {
             kind = "input"
             card = [1]
             replaces = "tracks 1"
-            devices = [{ id = "gate", own = "gate" }, { id = "eq", plugin = "Eq" }]
+            devices = [{ id = "gate", own = "gate" }, { id = "eq", plugin = "Eq", without_db = 0 }]
 
             [[strip]]
             id = "hall"

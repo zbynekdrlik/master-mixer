@@ -24,7 +24,7 @@ fn site() -> Site {
         kind = "input"
         card = [1]
         devices = [
-          { id = "eq", plugin = "Pro-Q 4" },
+          { id = "eq", plugin = "Pro-Q 4", without_db = 0 },
           { id = "gate", own = "gate" },
           { id = "comp", own = "compressor" },
           { id = "level", own = "gain" },
