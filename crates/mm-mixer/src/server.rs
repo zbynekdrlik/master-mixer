@@ -830,11 +830,9 @@ mod tests {
     #[test]
     fn plug_ins_are_waited_for_and_not_for_ever() {
         let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("hangs");
-        std::fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-        std::fs::set_permissions(&program, mode).unwrap();
-        let (mut server, _jobs, _queue) = Server::new(with_eq(folder.path(), &program)).unwrap();
+        let hangs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/hangs.sh");
+        let setup = with_eq(folder.path(), Path::new(hangs));
+        let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
         for _ in 0..2 {
             let at = server.plugins().err().unwrap();
             assert!(at <= after(SOON));
