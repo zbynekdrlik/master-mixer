@@ -115,6 +115,9 @@ pub struct Status {
     pub plays: bool,
     /// Why not.
     pub because: Option<String>,
+    /// Why the settings are not in their file. After a restart the hall would sound as it
+    /// did before.
+    pub unsaved: Option<String>,
 }
 
 /// A mixer that runs until it is dropped, or until somebody ends it through the network.

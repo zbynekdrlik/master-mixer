@@ -139,7 +139,11 @@ impl Server {
             on: is_on(&setup.on)?,
             plays: false,
             because: None,
+            unsaved: None,
         };
+        let status = watch::Sender::new(status);
+        let tells = status.clone();
+        let tell = move |why| tells.send_modify(|status| status.unsaved = why);
         let (desk, jobs) = Desk::new("master-mixer", env!("CARGO_PKG_VERSION"));
         let (events, queue) = mpsc::channel();
         let server = Self {
@@ -147,11 +151,11 @@ impl Server {
             set_up,
             site,
             settings,
-            kept: Kept::new(keep)?,
+            kept: Kept::new(keep, tell)?,
             plugins: None,
             loads: false,
             desk,
-            status: watch::Sender::new(status),
+            status,
             list: 0,
             ramps: Ramps::default(),
             wanted: Vec::new(),
