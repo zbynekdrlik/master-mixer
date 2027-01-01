@@ -948,19 +948,7 @@ fn what_is_missing_is_told() {
         told.contains("settings.json: there are no settings"),
         "{told}"
     );
-    stage.write(ON, "maybe");
     std::fs::write(stage.path(SETTINGS), "{\"strips\":{}}").unwrap();
-    stage.write(HALL_FILE, "name = \"T\"\nrate = 96000\nblock = 128\n");
-    let told = why(&stage);
-    assert!(
-        told.ends_with("on.json says neither true nor false"),
-        "{told}"
-    );
-    // One that is there and cannot be read is not one that nobody has switched on.
-    std::fs::remove_file(stage.path(ON)).unwrap();
-    std::fs::create_dir(stage.path(ON)).unwrap();
-    let told = why(&stage);
-    assert!(told.contains("on.json: "), "{told}");
     std::fs::remove_file(stage.path(HALL_FILE)).unwrap();
     let told = why(&stage);
     assert!(told.contains("hall.toml: "), "{told}");
@@ -1071,6 +1059,86 @@ async fn it_has_nothing_until_it_is_switched_on() {
     hall.end().await;
     let hall = Hall::new(&stage).await;
     assert!(!hall.mixer.status().on);
+}
+
+/// A full disk, or a file that somebody holds.
+#[tokio::test]
+async fn what_cannot_be_written_is_told_and_tried_again() {
+    let stage = Stage::new();
+    std::fs::remove_file(stage.path(ON)).unwrap();
+    let hall = Hall::new(&stage).await;
+    let unsaved = || async { status(&hall.address).await["unsaved"].clone() };
+    assert!(unsaved().await.is_null());
+    let (data, away) = (stage.path("data"), stage.path("away"));
+    std::fs::rename(&data, &away).unwrap();
+    // It is on all the same, and would not be after a crash.
+    let (number, now) = ask(&hall.address, "POST /api/on", "").await;
+    assert_eq!(number, 200, "{now}");
+    let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+    assert!(now["unsaved"].as_str().unwrap().contains("on.json"));
+    hall.hand.all(vec![("band", What::Mute(true))]).await;
+    let until = async |is: &dyn Fn(&serde_json::Value) -> bool| {
+        let end = Instant::now() + LONG;
+        loop {
+            let now = unsaved().await;
+            if is(&now) {
+                return;
+            }
+            assert!(Instant::now() < end, "{now}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    until(&|now| {
+        let now = now.as_str().unwrap();
+        now.contains("settings.json") && now.contains("on.json")
+    })
+    .await;
+    std::fs::rename(&away, &data).unwrap();
+    until(&serde_json::Value::is_null).await;
+    assert_eq!(std::fs::read_to_string(stage.path(ON)).unwrap(), "true");
+    assert!(stage.settings().strips["band"].muted);
+}
+
+/// Somebody has written it by hand, or a computer lost its power.
+#[tokio::test]
+async fn a_switch_that_does_not_read_is_off_and_told() {
+    for is_there in [true, false] {
+        let stage = Stage::new();
+        stage.write(ON, "maybe");
+        if !is_there {
+            std::fs::remove_file(stage.path(ON)).unwrap();
+            std::fs::create_dir(stage.path(ON)).unwrap();
+        }
+        let hall = Hall::new(&stage).await;
+        let now = hall.mixer.status();
+        let why = now.unsaved.unwrap();
+        assert!(!now.on && why.contains("on.json"), "{why}");
+        // Something else is written meanwhile, and it is told all the same.
+        hall.hand.all(vec![("band", What::Mute(true))]).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(stage.settings().strips["band"].muted);
+        assert_eq!(hall.mixer.status().unsaved.unwrap(), why);
+        if !is_there {
+            std::fs::remove_dir(stage.path(ON)).unwrap();
+        }
+        assert_eq!(ask(&hall.address, "POST /api/on", "").await.0, 200);
+        let now = hall.mixer.status();
+        assert!(now.on && now.unsaved.is_none(), "{now:?}");
+    }
+}
+
+/// By whom it was done is in the log.
+#[tokio::test]
+async fn whoever_switches_it_is_told_in_the_log() {
+    let stage = Stage::new();
+    let _child = Program(program(&stage).spawn().unwrap());
+    let address = address(&stage);
+    let key = format!("Authorization: Bearer {KEY}\r\n");
+    assert_eq!(ask(&address, "POST /api/off", "").await.0, 200);
+    assert!(says(&stage, "asked what=/api/off ").starts_with("from=127.0.0.1:"));
+    assert_eq!(ask(&address, "POST /api/stop", &key).await.0, 200);
+    let who = says(&stage, "asked what=/api/stop ");
+    assert!(who.contains("has_key=true"), "{who}");
 }
 
 #[tokio::test]

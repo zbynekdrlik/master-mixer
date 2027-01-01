@@ -23,6 +23,8 @@ pub(crate) struct Sound {
     child: Child,
     /// Its input ends with this.
     words: Option<Sender<ToSound>>,
+    /// What ends it at once, unless a driver holds it.
+    pub kills: fn(&mut Child) -> std::io::Result<()>,
 }
 
 impl Sound {
@@ -57,6 +59,7 @@ impl Sound {
         Ok(Self {
             child,
             words: Some(words),
+            kills: Child::kill,
         })
     }
 
@@ -94,7 +97,7 @@ impl Sound {
     /// Ends it at once, as one that hangs does not end by itself.
     pub fn kill(&mut self) {
         // What went wrong here goes wrong again when it is dropped, and is told then.
-        let _ = self.child.kill();
+        let _ = (self.kills)(&mut self.child);
     }
 
     /// How it ended, if that does not take too long.

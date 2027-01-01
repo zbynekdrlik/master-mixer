@@ -111,6 +111,8 @@ enum Child {
     Comes(Instant),
     /// It is off.
     Waits,
+    /// It is off and has not ended: a driver holds it.
+    Stays(Sound),
 }
 
 impl Child {
@@ -250,7 +252,7 @@ impl Server {
             Child::Runs { speaks, .. } => *speaks,
             Child::Ends(..) => self.look,
             Child::Comes(at) => *at,
-            Child::Waits => self.look,
+            Child::Waits | Child::Stays(_) => self.look,
         };
         let due = self.ramps.due().into_iter().chain(self.plays.due());
         let next = due.fold(next.min(self.look), Instant::min);
@@ -934,6 +936,32 @@ mod tests {
             assert!(!Path::new(&process).exists());
             assert_eq!(lock(&child).starts, 1);
         }
+    }
+
+    /// The card is not free then, and another program would not get it.
+    #[cfg(unix)]
+    #[test]
+    fn it_is_not_off_as_long_as_the_sound_is_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(STAYS));
+        let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
+        let mut child = server.begin();
+        let Child::Runs { sound, .. } = &mut child else {
+            panic!("it does not run")
+        };
+        let process = format!("/proc/{}", sound.id());
+        // A driver holds it.
+        sound.kills = |_| Ok(());
+        let why = server.switch(false, &mut child).unwrap_err();
+        assert!(why.contains("still there"), "{why}");
+        assert!(Path::new(&process).exists() && !server.status.borrow().on);
+        // Whoever asks again is not told otherwise, until it is so.
+        let Child::Stays(sound) = &mut child else {
+            panic!("it is forgotten")
+        };
+        sound.kills = std::process::Child::kill;
+        assert_eq!(server.switch(false, &mut child), Ok(()));
+        assert!(!Path::new(&process).exists());
     }
 
     #[cfg(unix)]
