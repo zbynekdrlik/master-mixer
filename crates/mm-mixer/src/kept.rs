@@ -36,8 +36,8 @@ impl Switch {
     ///
     /// The file may say that it is on, and somebody holds it. This is not off.
     pub fn open(file: PathBuf) -> Result<(Self, bool), MixerError> {
-        let (on, why) = match std::fs::read_to_string(&file) {
-            Ok(text) => match text.trim().parse() {
+        let (on, why) = match std::fs::read(&file) {
+            Ok(text) => match String::from_utf8_lossy(&text).trim().parse() {
                 Ok(on) => (on, None),
                 Err(_) => (false, Some("it says neither true nor false".to_owned())),
             },
