@@ -276,11 +276,15 @@ mod tests {
         let end = Fed::End(PlayEnd::Finished);
         let short = look(&mut Way::default(), vec![piece(0)], end);
         assert_eq!(short, (2400, Goes::On));
-        // Whoever sends no more loses the strip, also before it began.
+        // Whoever sends no more loses the strip, also before it began. It has the whole time
+        // from the last that came.
         let mut way = Way::default();
-        assert_eq!(look(&mut way, vec![piece(0)], Fed::Nothing), (0, Goes::On));
-        let late = take(&mut way, vec![], &Fed::Nothing, now + LATE).1;
-        assert_eq!(late, Goes::Fails(PlayEnd::Late));
+        assert_eq!(look(&mut way, vec![], Fed::Nothing), (0, Goes::On));
+        let mut at = |fed, at| take(&mut way, fed, &Fed::Nothing, at).1;
+        assert_eq!(at(vec![piece(0)], now + LATE), Goes::On);
+        let short = Duration::from_millis(1);
+        assert_eq!(at(vec![], now + 2 * LATE - short), Goes::On);
+        assert_eq!(at(vec![], now + 2 * LATE), Goes::Fails(PlayEnd::Late));
     }
 
     #[test]
