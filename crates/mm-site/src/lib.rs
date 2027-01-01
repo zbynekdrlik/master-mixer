@@ -84,6 +84,8 @@ pub enum Sort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Own {
+    /// A level in the row of the devices, which is no fader.
+    Gain,
     Gate,
     Compressor,
     Glue,

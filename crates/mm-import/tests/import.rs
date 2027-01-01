@@ -1,0 +1,633 @@
+//! What is taken over from a set that was made up, and what is refused.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test may fail this way"
+)]
+
+use std::collections::BTreeMap;
+
+use mm_import::import;
+use mm_set::{Chain, Device, Kind, Plugin, Set, Track};
+use mm_settings::{PluginState, Settings, Values};
+use mm_site::Site;
+
+const SITE: &str = r#"
+name = "Small hall"
+rate = 96000
+block = 128
+
+[[strip]]
+id = "voice"
+name = "Voice"
+kind = "input"
+card = [1]
+replaces = "tracks 0"
+devices = [
+  { id = "noise", plugin = "dfb", key = "room@before-fader" },
+  { id = "gate", own = "gate" },
+  { id = "comp", own = "compressor" },
+]
+
+[[strip]]
+id = "band"
+name = "Band"
+kind = "input"
+card = [3, 4]
+replaces = "tracks 1"
+
+[[strip]]
+id = "review"
+name = "Review"
+kind = "input"
+player = true
+replaces = "tracks 4"
+
+[[strip]]
+id = "hall"
+name = "Hall"
+kind = "bus"
+strips = ["review@after-mute", "voice@after-mute", "band@after-mute"]
+replaces = "return_tracks 0"
+
+[[strip]]
+id = "room"
+name = "Room"
+kind = "bus"
+strips = ["hall@after-mute"]
+replaces = "tracks 2"
+devices = [{ id = "eq", plugin = "Pro-Q 4" }, { id = "level", own = "gain" }]
+
+[[output]]
+card = [5, 6]
+name = "Loudspeakers"
+from = "room@after-mute"
+"#;
+
+fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn own(tag: &str, pairs: &[(&str, &str)]) -> Device {
+    Device {
+        label: String::new(),
+        on: true,
+        second_input: None,
+        kind: Kind::Own {
+            tag: tag.to_owned(),
+            values: values(pairs),
+        },
+    }
+}
+
+fn utility(gain: &str) -> Device {
+    own(
+        "StereoGain",
+        &[
+            ("Balance", "0"),
+            ("BassMono", "false"),
+            ("BassMonoAudition", "false"),
+            ("BassMonoFrequency", "120"),
+            ("ChannelMode", "1"),
+            ("DcFilter", "false"),
+            ("Gain", gain),
+            ("LegacyGain", "0"),
+            ("LegacyMode", "false"),
+            ("MidSideBalance", "1"),
+            ("MidSideBalanceOn", "true"),
+            ("Mono", "false"),
+            ("Mute", "false"),
+            ("PhaseInvertL", "false"),
+            ("PhaseInvertR", "false"),
+            ("StereoWidth", "1"),
+        ],
+    )
+}
+
+fn gate() -> Device {
+    own(
+        "Gate",
+        &[
+            ("Attack", "3"),
+            ("FlipMode", "0"),
+            ("Gain", "-8"),
+            ("Hold", "60"),
+            ("Live8LegacyMode", "false"),
+            ("LookAhead", "0"),
+            ("Release", "150"),
+            ("Return", "2"),
+            ("SideChain/DryWet", "1"),
+            ("SideChain/OnOff", "false"),
+            ("SideChain/RoutedInput/Routable/Target", "AudioIn/None"),
+            ("SideChainEq/Freq", "200"),
+            ("SideChainEq/Gain", "0"),
+            ("SideChainEq/Mode", "5"),
+            ("SideChainEq/On", "false"),
+            ("SideChainEq/Q", "0.7"),
+            ("SideListen", "false"),
+            ("Threshold", "0.01"),
+        ],
+    )
+}
+
+fn compressor() -> Device {
+    own(
+        "Compressor2",
+        &[
+            ("Attack", "1"),
+            ("AutoReleaseControlOnOff", "false"),
+            ("CrossfaderSmoothingTime", "10"),
+            ("DryWet", "1"),
+            ("ExpansionRatio", "1.15"),
+            ("Gain", "1.5"),
+            ("GainCompensation", "false"),
+            ("IsOutputCurveVisible", "false"),
+            ("Knee", "0.5"),
+            ("LegacyEnvFollowerMode", "0"),
+            ("LegacyModel", "1"),
+            ("Live8LegacyMode", "false"),
+            ("LogEnvelope", "true"),
+            ("LookAhead", "0"),
+            ("Model", "0"),
+            ("Ratio", "4"),
+            ("Release", "120"),
+            ("ReleaseTimeLong", "1500"),
+            ("ReleaseTimeShort", "15"),
+            ("RmsTimeLong", "250"),
+            ("RmsTimeShort", "8"),
+            ("SideChain/DryWet", "1"),
+            ("SideChain/OnOff", "false"),
+            ("SideChainEq_Freq", "800"),
+            ("SideChainEq_Gain", "0"),
+            ("SideChainEq_Mode", "4"),
+            ("SideChainEq_On", "false"),
+            ("SideChainEq_Q", "0.7"),
+            ("SideListen", "false"),
+            ("Threshold", "0.1"),
+            ("ViewMode", "1"),
+        ],
+    )
+}
+
+fn plugin(name: &str, state: &[u8]) -> Device {
+    Device {
+        label: String::new(),
+        on: true,
+        second_input: None,
+        kind: Kind::Plugin(Plugin {
+            name: name.to_owned(),
+            class_id: "0".repeat(32),
+            state: state.to_vec(),
+            window_state: Vec::new(),
+        }),
+    }
+}
+
+fn chain(name: &str, on: bool, devices: Vec<Device>) -> Chain {
+    Chain {
+        name: name.to_owned(),
+        on,
+        level_db: Some(0.0),
+        pan: 0.0,
+        devices,
+    }
+}
+
+fn rack(chains: Vec<Chain>) -> Device {
+    Device {
+        label: String::new(),
+        on: true,
+        second_input: None,
+        kind: Kind::Rack(chains),
+    }
+}
+
+fn off(mut device: Device) -> Device {
+    device.on = false;
+    device
+}
+
+fn track(id: u32, input: &str, output: &str, sends: Option<f64>, devices: Vec<Device>) -> Track {
+    Track {
+        id,
+        name: format!("Track {id}"),
+        is_return: false,
+        input: Some(input.to_owned()),
+        output: Some(output.to_owned()),
+        fader_db: Some(0.0),
+        pan: 0.0,
+        muted: false,
+        sends_db: vec![sends],
+        automated: false,
+        devices,
+    }
+}
+
+/// The set of the small hall: the voice, the band, the room, something that is
+/// not taken over, the review player, and the sum.
+fn set() -> Set {
+    let mut noise = plugin("dfb", &[7]);
+    noise.second_input = Some("AudioIn/Track.12/PostFxOut".to_owned());
+    let chains = vec![
+        chain("In use", true, vec![off(gate()), compressor()]),
+        chain("Old", false, vec![own("Eq8", &[])]),
+    ];
+    let mut voice = vec![utility("2"), noise, rack(chains)];
+    voice.push(off(own("Tuner", &[])));
+    let none = "AudioOut/None";
+    let level = vec![chain("Here", true, vec![utility("0.25")])];
+    let room = vec![plugin("Pro-Q 4", &[1, 2]), rack(level)];
+    let speakers = "AudioOut/External/S2";
+    let mut tracks = vec![
+        track(10, "AudioIn/External/M0", none, Some(0.0), voice),
+        track(
+            11,
+            "AudioIn/External/S1",
+            none,
+            Some(0.0),
+            vec![utility("1")],
+        ),
+        track(12, "AudioIn/Track.20/TrackOut", speakers, None, room),
+        track(13, "AudioIn/None", none, None, vec![own("Hybrid", &[])]),
+        track(14, "AudioIn/External/M0", none, Some(0.0), vec![]),
+        track(20, "AudioIn/External/S0", none, None, vec![]),
+    ];
+    tracks[0].fader_db = Some(-4.5);
+    tracks[0].pan = 0.25;
+    tracks[1].muted = true;
+    tracks[1].fader_db = None;
+    tracks[5].is_return = true;
+    Set {
+        creator: "a test".to_owned(),
+        tracks,
+        sends_before_fader: vec![false],
+    }
+}
+
+fn left_out() -> BTreeMap<String, String> {
+    values(&[("tracks 3", "the reverb comes later")])
+}
+
+fn taken(set: &Set) -> Settings {
+    import(set, &Site::parse(SITE).unwrap(), &left_out()).unwrap()
+}
+
+/// The problems after this was done to the set.
+fn problems(change: impl FnOnce(&mut Set)) -> Vec<String> {
+    let mut set = set();
+    change(&mut set);
+    let site = Site::parse(SITE).unwrap();
+    import(&set, &site, &left_out())
+        .unwrap_err()
+        .problems()
+        .to_vec()
+}
+
+/// The problems with the small hall's set-up file after one change of it.
+fn site_problems(from: &str, to: &str) -> Vec<String> {
+    assert_eq!(SITE.matches(from).count(), 1, "{from}");
+    let site = Site::parse(&SITE.replace(from, to)).unwrap();
+    import(&set(), &site, &left_out())
+        .unwrap_err()
+        .problems()
+        .to_vec()
+}
+
+/// Changes one value of one of Live's own devices.
+fn put(device: &mut Device, name: &str, value: &str) {
+    let Kind::Own { values, .. } = &mut device.kind else {
+        panic!("{device:?}")
+    };
+    values.insert(name.to_owned(), value.to_owned());
+}
+
+/// What is in the first chain of the voice's rack: the gate and the compressor.
+fn in_use(set: &mut Set) -> &mut Chain {
+    let Kind::Rack(chains) = &mut set.tracks[0].devices[2].kind else {
+        panic!("no rack")
+    };
+    &mut chains[0]
+}
+
+fn close(is: f64, should: f64) {
+    assert!((is - should).abs() < 1e-9, "{is} instead of {should}");
+}
+
+#[test]
+fn levels_are_taken_over() {
+    let settings = taken(&set());
+    let voice = &settings.strips["voice"];
+    close(voice.trim_db, 20.0 * 2.0_f64.log10());
+    assert_eq!(
+        (voice.fader_db, voice.pan, voice.muted),
+        (Some(-4.5), 0.25, false)
+    );
+    let band = &settings.strips["band"];
+    close(band.trim_db, 0.0);
+    assert_eq!((band.fader_db, band.muted), (None, true));
+    assert_eq!(settings.strips.len(), 5);
+}
+
+#[test]
+fn devices_are_taken_over_also_those_that_are_off() {
+    let settings = taken(&set());
+    let devices = &settings.strips["voice"].devices;
+    assert_eq!(
+        devices["noise"].values,
+        Values::Plugin(PluginState(vec![7]))
+    );
+    assert!(devices["noise"].on && !devices["gate"].on && devices["comp"].on);
+    let Values::Gate(gate) = devices["gate"].values else {
+        panic!("{devices:?}")
+    };
+    close(gate.threshold_db, -40.0);
+    assert_eq!(
+        (gate.return_db, gate.floor_db, gate.hold_ms),
+        (2.0, -8.0, 60.0)
+    );
+    assert_eq!((gate.attack_ms, gate.release_ms), (3.0, 150.0));
+    assert!(!gate.flip && !gate.keyed);
+    let Values::Compressor(comp) = devices["comp"].values else {
+        panic!("{devices:?}")
+    };
+    close(comp.threshold_db, -20.0);
+    assert_eq!((comp.ratio, comp.knee_db, comp.gain_db), (4.0, 0.5, 1.5));
+    assert_eq!((comp.attack_ms, comp.release_ms), (1.0, 120.0));
+}
+
+#[test]
+fn a_gain_behind_a_device_has_a_device_of_its_own() {
+    let settings = taken(&set());
+    let room = &settings.strips["room"];
+    close(room.trim_db, 0.0);
+    let Values::GainDb(db) = room.devices["level"].values else {
+        panic!("{room:?}")
+    };
+    close(db, 20.0 * 0.25_f64.log10());
+    assert_eq!(
+        site_problems(", { id = \"level\", own = \"gain\" }]", "]"),
+        ["strip room: the set has a gain of -12.04 dB behind its last device"]
+    );
+}
+
+#[test]
+fn a_gain_is_found_behind_a_device_that_is_off() {
+    let mut set = set();
+    let old = off(plugin("Pro-Q 4", &[9]));
+    set.tracks[2].devices.insert(1, old.clone());
+    set.tracks[2].devices.push(old);
+    set.tracks[0].devices.insert(0, off(gate()));
+    let settings = taken(&set);
+    let Values::GainDb(db) = settings.strips["room"].devices["level"].values else {
+        panic!("{settings:?}")
+    };
+    close(db, 20.0 * 0.25_f64.log10());
+    close(settings.strips["voice"].trim_db, 20.0 * 2.0_f64.log10());
+}
+
+#[test]
+fn no_gain_behind_the_last_device_is_lost() {
+    assert_eq!(
+        problems(|set| {
+            set.tracks[0].devices.push(off(own("Tuner", &[])));
+            set.tracks[0].devices.push(utility("0.5"));
+        }),
+        ["strip voice: the set has a gain of -6.02 dB behind its last device"]
+    );
+}
+
+#[test]
+fn chains_beside_each_other_add_up_when_they_only_change_the_level() {
+    let mut set = set();
+    let mut loud = chain("Party", true, vec![utility("0.25")]);
+    loud.level_db = Some(20.0 * 2.0_f64.log10());
+    let quiet = chain("Here", true, vec![utility("0.25"), off(gate())]);
+    set.tracks[2].devices[1] = rack(vec![quiet, loud, chain("Dry", false, vec![])]);
+    let room = &taken(&set).strips["room"];
+    let Values::GainDb(db) = room.devices["level"].values else {
+        panic!("{room:?}")
+    };
+    close(db, 20.0 * 0.75_f64.log10());
+}
+
+#[test]
+fn chains_beside_each_other_with_devices_are_refused() {
+    let told = problems(|set| {
+        let Kind::Rack(chains) = &mut set.tracks[0].devices[2].kind else {
+            panic!("no rack")
+        };
+        chains[1].on = true;
+    });
+    assert_eq!(
+        told,
+        ["strip voice: chain \"In use\" has devices and plays beside another one"]
+    );
+}
+
+#[test]
+fn a_rack_that_changes_the_sound_by_itself_is_refused() {
+    assert_eq!(
+        problems(|set| in_use(set).pan = 1.0),
+        ["strip voice: chain \"In use\" has a pan of 1"]
+    );
+    assert_eq!(
+        problems(|set| in_use(set).on = false),
+        ["strip voice: a rack without a chain that is on, which is silence"]
+    );
+    assert_eq!(
+        problems(|set| in_use(set).level_db = None),
+        ["strip voice: a gain that is silence"]
+    );
+}
+
+#[test]
+fn a_rack_that_is_off_is_passed_by() {
+    let mut set = set();
+    set.tracks[1]
+        .devices
+        .push(off(rack(vec![chain("Listen", false, vec![])])));
+    set.tracks[1].devices.push(off(utility("3")));
+    close(taken(&set).strips["band"].trim_db, 0.0);
+}
+
+#[test]
+fn a_device_the_mixer_would_not_have_is_refused() {
+    assert_eq!(
+        problems(|set| set.tracks[1].devices.push(own("Eq8", &[]))),
+        ["strip band: the set has Eq8 behind its last device"]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[0].devices.insert(1, own("Eq8", &[]))),
+        ["strip voice: the set has Eq8 where device noise should be"]
+    );
+    assert_eq!(
+        problems(|set| {
+            set.tracks[2].devices.remove(0);
+        }),
+        // What is left of it is the gain, which is the trim then.
+        ["strip room: the set has no device eq"]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[2].devices.clear()),
+        ["strip room: the set has no device eq"]
+    );
+}
+
+#[test]
+fn a_gain_between_devices_is_not_lost() {
+    assert_eq!(
+        problems(|set| set.tracks[0].devices.insert(2, utility("0.5"))),
+        ["strip voice: the set has a gain of -6.02 dB before device gate"]
+    );
+}
+
+#[test]
+fn a_value_that_does_something_else_is_refused() {
+    assert_eq!(
+        problems(|set| put(&mut in_use(set).devices[1], "Model", "1")),
+        ["strip voice: comp: Model is 1, and only 0 is taken over"]
+    );
+    assert_eq!(
+        problems(|set| put(&mut in_use(set).devices[0], "FlipMode", "1")),
+        ["strip voice: gate: FlipMode is 1, and only 0 is taken over"]
+    );
+    assert_eq!(
+        problems(|set| put(&mut in_use(set).devices[0], "Attack", "fast")),
+        ["strip voice: gate: Attack is fast"]
+    );
+    assert_eq!(
+        problems(|set| put(&mut in_use(set).devices[0], "Newer", "3")),
+        ["strip voice: gate: Newer is 3, and it is not known"]
+    );
+    assert_eq!(
+        problems(|set| put(&mut set.tracks[1].devices[0], "Mono", "true")),
+        ["strip band: Utility \"\": Mono is true, and only false is taken over"]
+    );
+    // Out of the range of the shared gate.
+    let told = problems(|set| put(&mut in_use(set).devices[0], "Hold", "5000"));
+    assert!(
+        told[0].starts_with("strip voice, device gate: a hold"),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn one_side_is_enough_for_one_channel_only() {
+    let mut set = set();
+    put(&mut set.tracks[0].devices[0], "ChannelMode", "0");
+    assert!(taken(&set).strips.contains_key("voice"));
+    assert_eq!(
+        problems(|set| put(&mut set.tracks[1].devices[0], "ChannelMode", "0")),
+        ["strip band: Utility \"\": ChannelMode is 0, and only 1 is taken over"]
+    );
+}
+
+#[test]
+fn a_way_that_is_another_one_is_told() {
+    assert_eq!(
+        problems(|set| set.tracks[0].input = Some("AudioIn/External/M6".to_owned())),
+        [
+            "strip voice: its sound comes from channel 7 of the card in the set, and from \
+             channel 1 of the card in the set-up file"
+        ]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[2].input = Some("AudioIn/Track.20/PreFxOut".to_owned())),
+        [
+            "strip room: its sound comes from hall@in in the set, and from hall@after-mute in \
+             the set-up file"
+        ]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[1].output = Some("AudioOut/External/S3".to_owned())),
+        [
+            "strip band: the set plays it on channel 7 and 8 of the card, and the set-up file does not"
+        ]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[2].input = Some("AudioIn/Bluetooth".to_owned())),
+        ["strip room: the way AudioIn/Bluetooth is not known"]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[2].input = Some("AudioIn/Track.13/TrackOut".to_owned())),
+        ["strip room: AudioIn/Track.13/TrackOut is a track that no strip takes the place of"]
+    );
+}
+
+#[test]
+fn what_is_sent_to_the_sum_has_to_be_what_the_sum_takes() {
+    assert_eq!(
+        problems(|set| set.tracks[1].sends_db = vec![None]),
+        [
+            "strip hall: its sound comes from voice@after-mute and review@after-mute in the \
+             set, and from review@after-mute and voice@after-mute and band@after-mute in the \
+             set-up file"
+        ]
+    );
+    assert_eq!(
+        problems(|set| set.tracks[1].sends_db = vec![Some(-3.0)]),
+        ["strip hall: strip band sends -3.00 dB to it"]
+    );
+    let told = problems(|set| set.sends_before_fader = vec![true]);
+    assert!(told[0].contains("voice@before-fader"), "{told:?}");
+}
+
+#[test]
+fn a_key_from_somewhere_else_is_told() {
+    assert_eq!(
+        problems(|set| set.tracks[0].devices[1].second_input = None),
+        [
+            "strip voice: device noise: its key comes from nowhere in the set, and from \
+             room@before-fader in the set-up file"
+        ]
+    );
+    assert_eq!(
+        problems(|set| {
+            set.tracks[0].devices[1].second_input = Some("AudioIn/External/M0".to_owned());
+        }),
+        ["strip voice: device noise: its key is the card"]
+    );
+}
+
+#[test]
+fn every_track_is_accounted_for() {
+    let site = Site::parse(SITE).unwrap();
+    let told = |left_out: &[(&str, &str)]| {
+        let left_out = values(left_out);
+        let error = import(&set(), &site, &left_out).unwrap_err();
+        error.problems().to_vec()
+    };
+    assert_eq!(
+        told(&[]),
+        ["tracks 3: no strip takes its place, and it is not left out"]
+    );
+    assert_eq!(
+        told(&[("tracks 3", ""), ("tracks 1", ""), ("return_tracks 1", "")]),
+        [
+            "tracks 1: it is left out, and strip band takes its place",
+            "return_tracks 1: it is left out and not in the set"
+        ]
+    );
+    assert_eq!(
+        site_problems("replaces = \"tracks 1\"\n", ""),
+        [
+            "tracks 1: no strip takes its place, and it is not left out",
+            "strip band: it takes the place of no track",
+            "strip hall: its sound comes from voice@after-mute and review@after-mute in the \
+             set, and from review@after-mute and voice@after-mute and band@after-mute in the \
+             set-up file"
+        ]
+    );
+}
+
+#[test]
+fn what_moves_by_itself_is_told() {
+    assert_eq!(
+        problems(|set| set.tracks[1].automated = true),
+        ["strip band: something in its track moves by itself"]
+    );
+}

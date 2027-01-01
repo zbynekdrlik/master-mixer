@@ -15,6 +15,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50728490b66730cd4c31f60e94bcc7e28cbbecd088a0896fa4356eae549dbcaf"
 
 [[package]]
+name = "astack-core"
+version = "0.16.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.16.0#d4e268617eb67473cfb78891943a94908cde2003"
+
+[[package]]
+name = "astack-dynamics"
+version = "0.16.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.16.0#d4e268617eb67473cfb78891943a94908cde2003"
+dependencies = [
+ "astack-core",
+ "serde",
+]
+
+[[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -64,6 +84,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -80,12 +106,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm-import"
+version = "0.1.0"
+dependencies = [
+ "astack-dynamics",
+ "mm-set",
+ "mm-settings",
+ "mm-site",
+ "serde_json",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "mm-set"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "quick-xml",
  "thiserror",
+]
+
+[[package]]
+name = "mm-settings"
+version = "0.1.0"
+dependencies = [
+ "astack-dynamics",
+ "base64",
+ "mm-site",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -152,6 +202,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.158"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]
@@ -267,3 +330,9 @@ name = "zlib-rs"
 version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
