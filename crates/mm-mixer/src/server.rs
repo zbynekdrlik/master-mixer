@@ -678,6 +678,23 @@ mod tests {
         }
     }
 
+    /// The same with a strip that a surface can play into.
+    #[cfg(unix)]
+    fn with_song(folder: &Path, program: &Path) -> Setup {
+        let setup = setup(folder, program);
+        let add = |file: &str, from: &str, to: &str| {
+            let text = std::fs::read_to_string(folder.join(file)).unwrap();
+            std::fs::write(folder.join(file), text.replacen(from, to, 1)).unwrap();
+        };
+        let song =
+            "[[strip]]\nid = \"song\"\nname = \"S\"\nkind = \"input\"\nplayer = true\n\n[[strip]]";
+        add("hall.toml", "[[strip]]", song);
+        let song =
+            r#"{"song":{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{}},"voice""#;
+        add("settings.json", r#"{"voice""#, song);
+        setup
+    }
+
     /// A surface that sees the mixer already.
     async fn surface(desk: &Desk) -> Surface {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -923,6 +940,65 @@ mod tests {
         let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
         assert!(timeout(Duration::from_millis(300), ready).await.is_err());
         until(true, 2);
+        events.send(Event::End).unwrap();
+        thread.join().unwrap();
+    }
+
+    /// Else what was on its way would be heard whenever the card is back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nobody_plays_into_a_sound_that_is_not_heard() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_song(folder.path(), Path::new(QUIET));
+        let (server, mut jobs, queue) = Server::new(setup).unwrap();
+        let events = server.events.clone();
+        let (surface, list) = (surface(&server.desk).await, server.list);
+        let thread = std::thread::spawn(move || server.run(&queue));
+        let asked = events.clone();
+        tokio::spawn(async move {
+            while let Some(job) = jobs.recv().await {
+                asked.send(Event::Job(job)).unwrap();
+            }
+        });
+        let stands = |plays, because: Option<&str>| {
+            let because = because.map(str::to_owned);
+            let now = mm_sound::Now {
+                plays,
+                because,
+                ..mm_sound::Now::default()
+            };
+            events.send(Event::Said(1, FromSound::Now(now))).unwrap();
+        };
+        let heard = || std::fs::read_to_string(folder.path().join("heard")).unwrap_or_default();
+        let until = async |word: &str| {
+            let end = Instant::now() + LONG;
+            while !heard().contains(word) {
+                assert!(Instant::now() < end, "{word}: {}", heard());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        until("start").await;
+        stands(true, None);
+        let mut seen = surface.seen();
+        let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
+        drop(timeout(LONG, ready).await.unwrap().unwrap());
+        let play = wstack_mixer::Play {
+            set_up: list,
+            strip: "song".into(),
+            by: "test".into(),
+            rate: 48_000,
+            channels: 2,
+        };
+        let mut playing = surface.play(play, 0).await.unwrap();
+        playing.send(&[0.5; 960]).await.unwrap();
+        until(r#"{"feed":"#).await;
+        stands(false, Some("the card is gone"));
+        let mut head = playing.head();
+        let ended = head.wait_for(|head| head.end.is_some());
+        let end = timeout(LONG, ended).await.unwrap().unwrap().end.clone();
+        let gone = wstack_mixer::PlayEnd::Failed("the card is gone".into());
+        assert_eq!(end, Some(gone));
+        until(r#"{"stop":{"strip":"song"}}"#).await;
         events.send(Event::End).unwrap();
         thread.join().unwrap();
     }

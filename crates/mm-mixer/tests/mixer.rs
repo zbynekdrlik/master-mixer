@@ -405,6 +405,34 @@ async fn a_surface_that_stops_is_quiet_and_one_that_sends_nothing_loses_the_stri
     hall.hand.play(0).await.unwrap();
 }
 
+/// As a program does that forgets what its numbers mean.
+#[tokio::test]
+async fn what_is_louder_than_sound_can_be_is_not_played() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    let mut playing = hall.hand.play(0).await.unwrap();
+    playing.send(&song(0.2)).await.unwrap();
+    hall.hand.until_song(SONG).await;
+    let loud: Vec<f32> = song(0.2).iter().map(|sample| sample * 32_768.0).collect();
+    playing.send(&loud).await.unwrap();
+    let mut head = playing.head();
+    let ended = head.wait_for(|head| head.end.is_some());
+    let end = timeout(LONG, ended).await.unwrap().unwrap().end.clone();
+    let why = "it is louder than sound can be";
+    assert_eq!(end, Some(PlayEnd::Failed(why.into())));
+    // Until it is quiet, nothing of it was heard.
+    loop {
+        let live = timeout(LONG, hall.hand.live.recv()).await.unwrap();
+        if let Some(Live::Frame(Frame::Peaks { peaks, .. })) = live {
+            assert!(peaks[6] < -6.0, "{peaks:?}");
+            if peaks[6] < -90.0 {
+                break;
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_surface_is_told_that_the_sound_it_plays_into_is_gone() {
     let stage = Stage::with_song();
@@ -1066,6 +1094,56 @@ async fn whoever_wants_a_window_that_is_not_there_is_told() {
     assert_eq!(window(&hall.address, "open", "eq").await, wanted);
 }
 
+/// The programs with the plug-ins of a mixer.
+#[cfg(target_os = "linux")]
+fn to_hosts(mixer: u32, signal: &str) {
+    let hosts = Command::new("pgrep")
+        .args(["-P", &mixer.to_string(), "-f", " host "])
+        .output();
+    for host in String::from_utf8(hosts.unwrap().stdout).unwrap().lines() {
+        // It may have gone just now.
+        drop(Command::new("kill").args([signal, host]).output());
+    }
+}
+
+/// A mixer with a plug-in that hangs while its window is opened, and who waits for that.
+#[cfg(target_os = "linux")]
+async fn hanging(stage: &Stage) -> (Program, String, JoinHandle<(u16, String)>) {
+    let child = Program(program(stage).spawn().unwrap());
+    let address = says(stage, "surfaces are answered address=");
+    Hand::new(&address).await.until_ready().await;
+    to_hosts(child.0.id(), "-STOP");
+    let opens = address.clone();
+    let opened = tokio::spawn(async move { window(&opens, "open", "eq").await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!opened.is_finished());
+    (child, address, opened)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn it_can_be_ended_while_a_window_is_opened() {
+    let stage = Stage::new();
+    let (mut child, address, _opened) = hanging(&stage).await;
+    let told = Instant::now();
+    assert_eq!(ask(&address, "POST /api/stop", "").await.0, 200);
+    assert!(child.0.wait().unwrap().success());
+    assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_window_of_plug_ins_that_are_gone_is_none() {
+    let stage = Stage::new();
+    let (child, address, opened) = hanging(&stage).await;
+    let told = Instant::now();
+    assert_eq!(ask(&address, "POST /api/off", "").await.0, 200);
+    assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
+    to_hosts(child.0.id(), "-CONT");
+    let wanted = (503, "the plug-ins do not run just now".to_owned());
+    assert_eq!(opened.await.unwrap(), wanted);
+}
+
 /// With the desktop of the computer that tests it.
 #[cfg(windows)]
 #[tokio::test]
@@ -1266,19 +1344,10 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     {
         let state = |state: &State| state.at["voice"].devices["eq"].state.clone();
         let again = DeviceState::PassedBy("their process is started again".into());
-        let mixer = child.0.id().to_string();
-        let to_hosts = |signal: &str| {
-            let hosts = Command::new("pgrep")
-                .args(["-P", &mixer, "-f", " host "])
-                .output();
-            for host in String::from_utf8(hosts.unwrap().stdout).unwrap().lines() {
-                // It may have gone just now.
-                drop(Command::new("kill").args([signal, host]).output());
-            }
-        };
+        let mixer = child.0.id();
         assert_eq!(state(&hand.state()), DeviceState::Runs);
         // One that hangs is there again soon, and it is told all the same.
-        to_hosts("-STOP");
+        to_hosts(mixer, "-STOP");
         hand.until("it is told", |now| state(now) == again).await;
         hand.until("it runs again", |now| state(now) == DeviceState::Runs)
             .await;
@@ -1286,7 +1355,7 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
         let end = Instant::now() + LONG;
         while state(&hand.state()) == DeviceState::Runs {
             assert!(Instant::now() < end, "it is not told");
-            to_hosts("-KILL");
+            to_hosts(mixer, "-KILL");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(state(&hand.state()), again);
