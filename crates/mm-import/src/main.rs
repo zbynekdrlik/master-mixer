@@ -9,7 +9,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use mm_import::{ImportError, import};
+use mm_import::{ImportError, import, open};
 use mm_set::Set;
 use mm_site::{Site, SiteError};
 
@@ -43,9 +43,16 @@ fn run(set: &Path, site: &Path, left_out: &Path) -> Result<String, Box<dyn Error
     let site = Site::parse(&text(site)?)?;
     let left_out: BTreeMap<String, String> = toml::from_str(&text(left_out)?)?;
     let set = std::fs::read(set).map_err(|error| format!("{}: {error}", set.display()))?;
-    let settings = import(&Set::read(&set)?, &site, &left_out)?;
+    let set = Set::read(&set)?;
+    let settings = import(&set, &site, &left_out)?;
+    let open = open(&set);
     for (address, reason) in &left_out {
-        eprintln!("left out: {address}: {reason}");
+        let open = if open.contains(address) {
+            ", and it is open in this copy"
+        } else {
+            ""
+        };
+        eprintln!("left out{open}: {address}: {reason}");
     }
     Ok(serde_json::to_string_pretty(&settings)?)
 }

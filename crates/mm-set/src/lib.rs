@@ -11,7 +11,7 @@ mod xml;
 use std::collections::BTreeMap;
 use std::io::Read;
 
-use besides::{moved, unknown};
+use besides::{by_macro, moved, unknown};
 use xml::Element;
 
 /// The lowest place of a fader in Live, which is silence: -70 dB.
@@ -43,6 +43,8 @@ pub struct Set {
     pub tracks: Vec<Track>,
     /// Whether what goes to each return is taken before the faders.
     pub sends_before_fader: Vec<bool>,
+    /// What there is beside the tracks that may change their sound, in words.
+    pub besides: Vec<String>,
 }
 
 /// A track or a return.
@@ -88,6 +90,7 @@ pub enum Monitoring {
 pub struct Device {
     /// The name somebody gave it, or nothing.
     pub label: String,
+    /// A switch that a macro moves counts as on, as it says nothing itself.
     pub on: bool,
     /// Where its second input comes from, in Live's words, when it is in use.
     pub second_input: Option<String>,
@@ -127,7 +130,8 @@ pub struct Plugin {
 pub struct Chain {
     pub name: String,
     /// Its sound goes on: it is on, has a level, no other chain is soloed in its
-    /// place, and the chain selector stands in its range.
+    /// place, and the chain selector stands in its range. A switch or a level that
+    /// a macro moves counts as on.
     pub heard: bool,
     /// `None` is silence.
     pub level_db: Option<f64>,
@@ -178,6 +182,12 @@ impl Set {
         Ok(Self {
             creator: root.attribute("Creator").unwrap_or_default().to_owned(),
             tracks,
+            // A modulation is not known to belong to the track that it is in.
+            besides: root
+                .any(&|part| part.tag == "SignalModulations" && !part.children.is_empty())
+                .then(|| "SignalModulations is there".to_owned())
+                .into_iter()
+                .collect(),
             sends_before_fader: sends
                 .iter()
                 .map(|send| match send.attribute("Value").unwrap_or_default() {
@@ -187,6 +197,16 @@ impl Set {
                 })
                 .collect::<Result<_, _>>()?,
         })
+    }
+
+    /// Whether something of a track can be heard: it is open, and plays
+    /// somewhere or sends to a return.
+    #[must_use]
+    pub fn is_open(&self, track: &Track) -> bool {
+        let up = track.fader_db.is_some();
+        let sends = track.sends_db.iter().zip(&self.sends_before_fader);
+        let mut sends = sends.filter(|(db, before)| db.is_some() && (up || **before));
+        !track.muted && ((up && track.output != "AudioOut/None") || sends.next().is_some())
     }
 }
 
@@ -238,11 +258,19 @@ fn track(element: &Element) -> Result<Track, SetError> {
         return Err(SetError::Missing("input of a track"));
     }
     let output = chain.value("AudioOutputRouting/Target");
-    let inside = chain.at("DeviceChain");
+    let inside = chain
+        .at("DeviceChain")
+        .filter(|inside| inside.at("Devices").is_some())
+        .ok_or(SetError::Missing("devices of a track"))?;
     let mut besides = unknown(element, besides::TRACK);
     besides.extend(unknown(chain, besides::WAY));
+    for routing in ["AudioInputRouting", "AudioOutputRouting"] {
+        let routing = chain.at(routing).into_iter();
+        besides.extend(routing.flat_map(|routing| unknown(routing, besides::ROUTING)));
+    }
     besides.extend(unknown(mixer, besides::MIXER));
-    besides.extend(inside.map_or_else(Vec::new, |inside| unknown(inside, besides::DEVICES)));
+    besides.extend(moved(mixer));
+    besides.extend(unknown(inside, besides::DEVICES));
     for send in sends {
         // No set was seen in which one that is switched off was not at silence too.
         let level = decibels(from.number(send, "Send/Manual")?);
@@ -279,7 +307,7 @@ fn track(element: &Element) -> Result<Track, SetError> {
         automated: element
             .any(&|part| matches!(part.tag.as_str(), "AutomationEnvelope" | "ClipEnvelope")),
         besides,
-        devices: from.devices(inside.and_then(|inside| inside.at("Devices")))?,
+        devices: from.devices(inside.at("Devices"))?,
     })
 }
 
@@ -342,6 +370,9 @@ impl At<'_> {
             Kind::Own { .. } => Vec::new(),
         };
         besides.extend(moved(element));
+        if let (Kind::Plugin(_), Some(second)) = (&kind, element.at("SideChain")) {
+            besides.extend(unknown(second, besides::SECOND));
+        }
         if let Some(second) = second {
             for (what, path) in [("level", "RoutedInput/Volume"), ("mix", "DryWet")] {
                 let value = second.value(&format!("{path}/Manual")).unwrap_or("1");
@@ -352,7 +383,7 @@ impl At<'_> {
         }
         Ok(Device {
             label: element.value("UserName").unwrap_or_default().to_owned(),
-            on: self.switch(element, "On/Manual")?,
+            on: self.switch(element, "On/Manual")? || element.at("On").is_some_and(by_macro),
             second_input: second
                 .and_then(|second| second.value("RoutedInput/Routable/Target"))
                 .map(str::to_owned),
@@ -419,13 +450,18 @@ impl At<'_> {
         let mixer = element
             .at("MixerDevice")
             .ok_or(SetError::Missing("mixer in a chain of a rack"))?;
-        let inside = element.at("DeviceChain");
-        let inside = inside.and_then(|chain| chain.children.first());
+        let inside = element
+            .at("DeviceChain")
+            .and_then(|chain| chain.children.first())
+            .filter(|inside| inside.at("Devices").is_some())
+            .ok_or(SetError::Missing("devices of a chain"))?;
+        let by_macro = |path: &str| mixer.at(path).is_some_and(by_macro);
         let level_db = decibels(self.number(mixer, "Volume/Manual")?);
-        let mut heard = self.switch(mixer, "Speaker/Manual")? && level_db.is_some();
+        let mut heard = (self.switch(mixer, "Speaker/Manual")? || by_macro("Speaker"))
+            && (level_db.is_some() || by_macro("Volume"));
         let mut besides = unknown(element, besides::CHAIN);
         besides.extend(unknown(mixer, besides::CHAIN_MIXER));
-        besides.extend(inside.map_or_else(Vec::new, |inside| unknown(inside, besides::DEVICES)));
+        besides.extend(unknown(inside, besides::DEVICES));
         besides.extend(moved(mixer));
         if let (Some(at), Some(range)) = (selector, element.at("BranchSelectorRange")) {
             let (min, max) = (self.number(range, "Min")?, self.number(range, "Max")?);
@@ -445,7 +481,7 @@ impl At<'_> {
             level_db,
             pan: self.number(mixer, "Panorama/Manual")?,
             besides,
-            devices: self.devices(inside.and_then(|chain| chain.at("Devices")))?,
+            devices: self.devices(inside.at("Devices"))?,
         })
     }
 }

@@ -18,7 +18,8 @@ use Known::{Empty, Fine, Only};
 
 pub(crate) type Names = [(&'static str, Known)];
 
-/// What nearly every element has about its looks.
+/// What nearly every element has about its looks, and the number of what moves
+/// it, which [`moved`] tells.
 pub(crate) const LOOKS: [&str; 19] = [
     "Annotation",
     "BreakoutIsExpanded",
@@ -95,6 +96,14 @@ pub(crate) const MIXER: &Names = &[
     ("ViewStateSessionTrackWidth", Fine),
 ];
 
+/// Where the sound of a track comes from or goes to.
+pub(crate) const ROUTING: &Names = &[
+    ("Target", Fine),
+    ("LowerDisplayString", Fine),
+    ("MpeSettings", Fine),
+    ("UpperDisplayString", Fine),
+];
+
 /// Where the devices lie, in a track and in a chain.
 pub(crate) const DEVICES: &Names = &[("Devices", Fine), ("SignalModulations", Empty)];
 
@@ -168,6 +177,9 @@ pub(crate) const PLUGIN: &Names = &[
     ("ParameterList", Fine),
 ];
 
+/// The second input of a plug-in, whose values are told when it is in use.
+pub(crate) const SECOND: &Names = &[("OnOff", Fine), ("RoutedInput", Fine), ("DryWet", Fine)];
+
 /// The parts of `element` that are not known, or not as they change nothing.
 pub(crate) fn unknown(element: &Element, names: &Names) -> Vec<String> {
     let parts = element.children.iter();
@@ -204,12 +216,21 @@ fn said(element: &Element) -> Option<&str> {
         .or_else(|| element.value("Routable/Target"))
 }
 
-/// The values below `element` that a macro moves. What they say themselves is
+/// Whether a macro of the rack around it moves a value. What it says itself is
 /// then an old value. Live writes a macro as a channel of MIDI that there is not.
+pub(crate) fn by_macro(value: &Element) -> bool {
+    value.value("KeyMidi/Channel") == Some("16")
+}
+
+/// What is moved by a macro or by another device, in `element` and below it.
 pub(crate) fn moved(element: &Element) -> Vec<String> {
+    const SOURCES: &str = "ModulationSourceCount";
     let mut found = Vec::new();
+    if let Some(sources) = element.value(SOURCES).filter(|sources| *sources != "0") {
+        found.push(format!("{SOURCES} of {} is {sources}", element.tag));
+    }
     for part in &element.children {
-        if part.value("KeyMidi/Channel") == Some("16") {
+        if by_macro(part) {
             found.push(format!("{} is moved by a macro", part.tag));
         }
         // The chains of a rack tell their own.

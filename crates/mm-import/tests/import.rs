@@ -273,6 +273,7 @@ fn set() -> Set {
         creator: "a test".to_owned(),
         tracks,
         sends_before_fader: vec![false],
+        besides: Vec::new(),
     }
 }
 
@@ -536,6 +537,33 @@ fn a_track_has_to_let_through_what_its_strip_does() {
     set.tracks[4].monitoring = Some(Monitoring::In);
     set.tracks[5].monitoring = None;
     assert_eq!(taken(&set), taken(&self::set()));
+}
+
+#[test]
+fn what_is_open_can_be_heard() {
+    let open = |change: &dyn Fn(&mut Set)| {
+        let mut set = set();
+        change(&mut set);
+        mm_import::open(&set).contains(&"tracks 3".to_owned())
+    };
+    // It plays nowhere and sends nothing.
+    assert!(!open(&|_| {}));
+    let plays = |set: &mut Set| set.tracks[3].output = "AudioOut/External/S0".to_owned();
+    let sends = |set: &mut Set| set.tracks[3].sends_db = vec![Some(-3.0)];
+    let down = |set: &mut Set| set.tracks[3].fader_db = None;
+    let muted = |set: &mut Set| set.tracks[3].muted = true;
+    assert!(open(&|set| plays(set)));
+    assert!(open(&|set| sends(set)));
+    assert!(!open(&|set| (plays(set), down(set)).1));
+    assert!(!open(&|set| (sends(set), down(set)).1));
+    assert!(!open(&|set| (plays(set), muted(set)).1));
+    assert!(!open(&|set| (sends(set), muted(set)).1));
+    // What is sent before the fader goes out also with the fader down.
+    assert!(open(&|set| {
+        sends(set);
+        down(set);
+        set.sends_before_fader = vec![true];
+    }));
 }
 
 #[test]

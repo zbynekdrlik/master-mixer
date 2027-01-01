@@ -54,7 +54,8 @@ pub fn import(
 ) -> Result<Settings, ImportError> {
     let addresses = ways::addresses(set);
     let ways = Ways::new(&addresses, site);
-    let mut problems = unaccounted(&addresses, site, &ways, left_out);
+    let mut problems = set.besides.clone();
+    problems.extend(unaccounted(&addresses, site, &ways, left_out));
     let mut settings = Settings::default();
     for (address, track) in &addresses {
         if track.soloed {
@@ -89,6 +90,15 @@ pub fn import(
     } else {
         Err(ImportError(problems))
     }
+}
+
+/// The tracks, by their addresses, that can be heard as they stand in `set`. One
+/// of them that is left out is missing from the mixer's sound.
+#[must_use]
+pub fn open(set: &Set) -> Vec<String> {
+    let all = ways::addresses(set).into_iter();
+    let open = all.filter(|(_, track)| set.is_open(track));
+    open.map(|(address, _)| address).collect()
 }
 
 /// Tracks nobody thought of, and names of tracks that are not there.

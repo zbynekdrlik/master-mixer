@@ -338,6 +338,50 @@ fn a_second_input_that_is_changed_on_its_way_is_told() {
     ] {
         assert_eq!(with(way, put).tracks[0].devices[1].besides, told);
     }
+    let set = with(
+        way,
+        r#"</Routable></RoutedInput><Newer Value="3" /></SideChain>"#,
+    );
+    assert_eq!(set.tracks[0].devices[1].besides, ["Newer is 3"]);
+}
+
+#[test]
+fn what_another_device_moves_is_told() {
+    let gain = r#"<Gain><Manual Value="1.995262315" />"#;
+    let sources = |count: u8| {
+        let count = format!("<ModulationSourceCount Value=\"{count}\" />");
+        with(gain, &gain.replace("<Gain>", &format!("<Gain>{count}")))
+    };
+    assert_eq!(sources(0).tracks[0].devices[0].besides, [""; 0]);
+    assert_eq!(
+        sources(2).tracks[0].devices[0].besides,
+        ["ModulationSourceCount of Gain is 2"]
+    );
+    let set = with("<Tracks>", "<SignalModulations /><Tracks>");
+    assert_eq!(set.besides, [""; 0]);
+    let set = with(
+        "<Tracks>",
+        "<SignalModulations><One /></SignalModulations><Tracks>",
+    );
+    assert_eq!(set.besides, ["SignalModulations is there"]);
+}
+
+#[test]
+fn a_switch_that_a_macro_moves_counts_as_on() {
+    let moved = r#"<KeyMidi><Channel Value="16" /></KeyMidi>"#;
+    let gate = r#"<Gate Id="1"><On>"#;
+    let set = with(gate, &format!("{gate}{moved}"));
+    let gate = &chains(&set)[0].devices[0];
+    assert!(gate.on);
+    assert_eq!(gate.besides, ["On is moved by a macro"]);
+    // The second chain is off and at silence, and each alone keeps it unheard.
+    let both = r#"<Speaker><Manual Value="false" /></Speaker><Volume><Manual Value="0.0003162277571" /></Volume>"#;
+    let speaker = both.replace("<Speaker>", &format!("<Speaker>{moved}"));
+    let volume = both.replace("<Volume>", &format!("<Volume>{moved}"));
+    let either = speaker.replace("<Volume>", &format!("<Volume>{moved}"));
+    for (put, heard) in [(speaker, false), (volume, false), (either, true)] {
+        assert_eq!(chains(&with(both, &put))[1].heard, heard, "{put}");
+    }
 }
 
 #[test]
@@ -415,6 +459,23 @@ fn what_has_to_be_there_is_missed() {
         assert!(
             matches!(error, Err(SetError::Missing(_))),
             "{gone}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chain_without_its_devices_is_no_empty_chain() {
+    let empty = r#"<DeviceChain><AudioToAudioDeviceChain Id="0"><Devices /></AudioToAudioDeviceChain></DeviceChain>"#;
+    for left in [
+        "",
+        "<DeviceChain />",
+        r#"<DeviceChain><AudioToAudioDeviceChain Id="0" /></DeviceChain>"#,
+    ] {
+        assert_eq!(SMALL.matches(empty).count(), 1);
+        let error = Set::from_xml(SMALL.replace(empty, left).as_bytes());
+        assert!(
+            matches!(error, Err(SetError::Missing("devices of a chain"))),
+            "{left}: {error:?}"
         );
     }
 }
