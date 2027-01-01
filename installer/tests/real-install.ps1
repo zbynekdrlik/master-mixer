@@ -164,7 +164,7 @@ from = "voice@after-mute"
     Assert ((& $works (& $before $false) (& $new "settings.9.0.0.json: why; $why")) -match 'the last settings') 'also behind others'
     Assert ((& $works (& $before $false) (& $new 'settings.json: why')) -match 'the last settings') 'older ones than the import'
     Assert (-not (& $works (& $before $false) (& $new 'settings.9.0.0.json: why'))) 'nothing, when the one before did not have them either'
-    Assert (-not (& $works (& $before $false -Version '10.0.0') (& $new 'settings.10.0.0.json: why'))) 'nothing, for an older version'
+    Assert (-not (& $works (& $before $false -Version '11.0.0') (& $new 'settings.11.0.0.json: why'))) 'nothing, for an older version'
 
     Write-Host '=== A version that plays without a plug-in'
     Rename-Item $vst 'gone.vst3'
