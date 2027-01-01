@@ -567,6 +567,26 @@ mod tests {
         assert_eq!(lock(&server.child).process, None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn nobody_waits_for_a_sound_that_does_not_end() {
+        const STAYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/stays.sh");
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(STAYS));
+        let (mut server, _jobs, queue) = Server::new(setup).unwrap();
+        let mut child = Child::Comes(Instant::now());
+        let (began, mut longest) = (Instant::now(), Duration::ZERO);
+        while server.starts < 2 {
+            let turn = Instant::now();
+            assert!(server.turn(&mut child, &queue));
+            longest = longest.max(turn.elapsed());
+            assert!(began.elapsed() < LONG);
+        }
+        assert!(longest < 2 * LOOK, "{longest:?}");
+        // The card may be in use until the first one is gone, so the second one waited.
+        assert!(began.elapsed() >= crate::sound::ENDS);
+    }
+
     #[test]
     fn only_one_that_ends_soon_is_waited_with() {
         let folder = tempfile::tempdir().unwrap();

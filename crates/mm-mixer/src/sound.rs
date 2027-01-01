@@ -15,7 +15,7 @@ pub const ROLE: &str = "sound";
 
 /// How long it may take to end by itself. A driver that is not closed properly may
 /// not open again.
-const ENDS: Duration = Duration::from_secs(3);
+pub(crate) const ENDS: Duration = Duration::from_secs(3);
 const LOOKS: u32 = 300;
 
 pub(crate) struct Sound {
