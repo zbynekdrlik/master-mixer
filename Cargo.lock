@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "mm-import"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "astack-dynamics",
  "flate2",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "mm-mix"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "astack-core",
  "astack-dynamics",
@@ -1531,7 +1531,7 @@ dependencies = [
 
 [[package]]
 name = "mm-mixer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "astack-dynamics",
  "astack-host",
@@ -1560,7 +1560,7 @@ dependencies = [
 
 [[package]]
 name = "mm-play"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "astack-graph",
  "astack-host",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "mm-plugins"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "astack-core",
  "astack-host",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "mm-set"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "mm-settings"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "astack-dynamics",
  "base64 0.22.1",
@@ -1613,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "mm-site"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "mm-sound"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "astack-graph",
  "astack-host",
