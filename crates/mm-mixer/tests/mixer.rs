@@ -1542,7 +1542,7 @@ async fn what_is_turned_in_its_window_stays() {
     let turned = VOICE - 6.02;
     hand.until_heard(turned, BAND).await;
     assert_eq!(window(&at, "close", "eq").await, (200, "null".into()));
-    says(&stage, "what was turned in its window is kept");
+    says(&stage, "its window was open, and what it is set to is kept");
 
     signal(process, "-KILL");
     says(&stage, r#"the plug-ins strip="voice" event=crashed"#);

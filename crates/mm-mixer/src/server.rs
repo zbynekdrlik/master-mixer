@@ -319,13 +319,10 @@ impl Server {
     fn turned(&mut self, which: &Which, state: PluginState) {
         let strip = self.settings.strips.get_mut(&which.strip);
         let device = strip.and_then(|strip| strip.devices.get_mut(&which.device));
-        match device.map(|device| &mut device.values) {
-            Some(Values::Plugin(is)) if *is != state => {
-                tracing::info!(?which, "what was turned in its window is kept");
-                *is = state;
-                self.kept.changed(&self.settings);
-            }
-            _ => {}
+        if let Some(Values::Plugin(is)) = device.map(|device| &mut device.values) {
+            tracing::info!(?which, "its window was open, and what it is set to is kept");
+            *is = state;
+            self.kept.changed(&self.settings);
         }
     }
 
@@ -1275,24 +1272,27 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let setup = with_eq(folder.path(), Path::new("none"));
         let file = setup.settings.clone();
-        let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
-        let eq = |server: &Server| server.settings.strips["voice"].devices["eq"].clone();
-        let before = server.settings.clone();
-        let mut turn = |strip: &str, device: &str, bytes: &[u8]| {
+        let text = || std::fs::read_to_string(&file).unwrap();
+        // It is written by the time it ends.
+        let turn = |strip: &str, device: &str, bytes: &[u8]| {
+            let (mut server, _jobs, _queue) = Server::new(setup.clone()).unwrap();
             let (strip, device) = (strip.into(), device.into());
             server.turned(&Which { strip, device }, PluginState(bytes.to_vec()));
             server.settings.clone()
         };
+        let written = text();
+        let is = [0; 3];
+        let before = turn("voice", "eq", &is);
         for (strip, device) in [("voice", "none"), ("none", "eq")] {
             assert_eq!(turn(strip, device, b"turned"), before);
         }
-        turn("voice", "eq", b"turned");
+        assert_eq!(text(), written);
+        let after = turn("voice", "eq", b"turned");
+        let eq = &after.strips["voice"].devices["eq"];
         let wanted = Values::Plugin(PluginState(b"turned".to_vec()));
-        assert_eq!((eq(&server).on, eq(&server).values), (true, wanted));
-        drop(server);
-        let (_, settings, _) = crate::open(&file).unwrap();
-        let (is, was) = (&settings.strips["voice"], &before.strips["voice"]);
-        assert_ne!(is.devices["eq"], was.devices["eq"]);
+        assert_eq!((eq.on, &eq.values), (true, &wanted));
+        // And there it is the next time.
+        assert_eq!(turn("voice", "none", &is), after);
     }
 
     #[test]
