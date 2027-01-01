@@ -4,7 +4,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use astack_host::{Direct, DirectChain, Door, Keeper, Plugin, Room, SavedState};
+use astack_host::{Direct, DirectChain, Door, Keeper, Plugin, Room, SavedState, Status};
 use mm_mix::Chain;
 use mm_site::Site;
 
@@ -65,13 +65,43 @@ impl Plugins {
         let until = Instant::now() + COUNTS;
         let problems = self.0.iter().filter_map(|(name, keeper)| {
             let mut status = keeper.status();
-            while status.quanta < blocks && Instant::now() < until {
+            while past(&status, blocks).is_none() && Instant::now() < until {
                 std::thread::sleep(LOOK);
                 status = keeper.status();
             }
-            let missing = blocks.saturating_sub(status.quanta) + status.dry;
-            (missing > 0).then(|| format!("{name}: {missing} of {blocks} blocks went past them"))
+            match past(&status, blocks) {
+                Some(0) => None,
+                Some(past) => Some(format!("{name}: {past} of {blocks} blocks went past them")),
+                None => Some(format!("{name}: not all of {blocks} blocks came back")),
+            }
         });
         problems.collect()
+    }
+}
+
+/// Of so many blocks, those that were not heard from the plug-ins; `None` as long
+/// as not every one is counted.
+fn past(status: &Status, blocks: u64) -> Option<u64> {
+    (status.quanta >= blocks).then_some(status.dry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_that_was_only_handed_over_is_not_counted_yet() {
+        let status = |quanta, done, dry| Status {
+            quanta,
+            done,
+            dry,
+            ..Status::default()
+        };
+        assert_eq!(past(&status(9, 9, 0), 10), None);
+        assert_eq!(past(&status(10, 9, 0), 10), None);
+        assert_eq!(past(&status(10, 10, 0), 10), Some(0));
+        assert_eq!(past(&status(10, 9, 1), 10), Some(1));
+        // One that was finished too late is counted on both sides.
+        assert_eq!(past(&status(10, 9, 2), 10), Some(2));
     }
 }

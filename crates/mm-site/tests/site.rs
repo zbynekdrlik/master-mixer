@@ -185,7 +185,7 @@ fn a_device_is_a_plug_in_or_one_of_ours() {
 
 #[test]
 fn a_key_needs_a_second_input() {
-    for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 0)] {
+    for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 1)] {
         let site = format!(
             "name = \"One\"\nrate = 96000\nblock = 128\n\
              [[strip]]\nid = \"a\"\nname = \"A\"\nkind = \"input\"\ncard = [1]\n\

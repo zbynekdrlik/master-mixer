@@ -1,5 +1,7 @@
 //! What is heard.
 
+use astack_core::{Adjust, Insert};
+use mm_mix::Level;
 use mm_settings::Values;
 use mm_site::{Site, Tap};
 
@@ -298,4 +300,83 @@ fn the_pilot_is_a_tone_without_a_break() {
         let wanted = 10f64.powf(-3.5) * (step * frame as f64).sin();
         assert!((sample - wanted).abs() < 1e-12, "frame {frame}");
     }
+}
+
+#[test]
+fn a_longer_piece_than_the_block_is_silent_behind_it() {
+    let site = two();
+    let mut mixer = mixer(&site, &plain(&site), &[], &[1.0, 1.0]);
+    play(&mut mixer, 0, REST, &SOUND);
+    let mut sound = [9.0; 128 + 2];
+    mixer.channels[1].read(&mixer.engine, &mut sound);
+    assert!(close(sound[127], 0.14), "{}", sound[127]);
+    assert_eq!(sound[128..], [0.0; 2]);
+}
+
+#[test]
+fn a_gate_goes_by_its_key() {
+    let site = hall(
+        r#"
+        [[strip]]
+        id = "voice"
+        name = "Voice"
+        kind = "input"
+        card = [1]
+
+        [[strip]]
+        id = "band"
+        name = "Band"
+        kind = "input"
+        card = [3]
+        devices = [{ id = "gate", own = "gate", key = "voice@in" }]
+
+        [[output]]
+        name = "Band"
+        card = [1]
+        from = "band@after-mute"
+        "#,
+    );
+    let mut settings = plain(&site);
+    let Values::Gate(gate) = &mut device(&mut settings, "band", "gate").values else {
+        panic!("a gate")
+    };
+    gate.keyed = true;
+    for (voice, wanted) in [(1.0, 0.5), (0.0, 0.005)] {
+        let mut mixer = mixer(&site, &settings, &[], &[]);
+        play(
+            &mut mixer,
+            0,
+            REST,
+            &[("voice", [voice; 2]), ("band", [0.5; 2])],
+        );
+        let level = heard(&mixer)[0].1;
+        assert!((level - wanted).abs() < 1e-4, "{level} and not {wanted}");
+    }
+}
+
+#[test]
+fn a_level_gets_to_another_one_without_a_click() {
+    let mut level = Level::new(0.0, true, 96_000);
+    // 10 ms of sound at 1, and where it is at their end.
+    let mut play = |level: &mut Level| {
+        let (mut left, mut right) = ([1.0; 960], [1.0; 960]);
+        level.process([&mut left, &mut right], [&[], &[]]);
+        assert_eq!(left, right);
+        (left[0], left[479], left[959])
+    };
+    level.adjust(&-20.0, true);
+    let (first, half, last) = play(&mut level);
+    assert!(
+        first > 0.99 && close(half, 0.55) && close(last, 0.1),
+        "{first} {half} {last}"
+    );
+    level.adjust(&-20.0, false);
+    assert!(close(play(&mut level).2, 1.0));
+    // What is no level changes nothing.
+    level.adjust(&f64::NAN, true);
+    assert!(close(play(&mut level).2, 1.0));
+    // After a hole in the sound it is there at once.
+    level.adjust(&-20.0, true);
+    level.restart();
+    assert!(close(play(&mut level).0, 0.1));
 }

@@ -115,8 +115,28 @@ impl Stage {
         file.finalize().unwrap();
     }
 
+    /// As fast as it goes.
     fn play(&self, more: &[&str]) -> Output {
-        self.play_with(&self.plugin, "astack-testplug", more)
+        self.play_with(
+            &self.plugin,
+            "astack-testplug",
+            &[&["--fast"], more].concat(),
+        )
+    }
+
+    /// A file of fractions, which may be louder than full scale.
+    fn wav_of(&self, name: &str, samples: impl IntoIterator<Item = f32>) {
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        };
+        let mut file = WavWriter::create(self.path(name), spec).unwrap();
+        for sample in samples {
+            file.write_sample(sample).unwrap();
+        }
+        file.finalize().unwrap();
     }
 
     fn play_with(&self, plugin: &Path, name: &str, more: &[&str]) -> Output {
@@ -183,12 +203,18 @@ fn what_the_hall_would_hear_is_written() {
             "voice@behind-filter.right.wav",
         ]
     );
-    let ends = files.iter().map(|file| {
-        let sound = stage.heard(file);
-        assert_eq!(sound.len(), frames, "{file}");
-        sound[frames - 1]
-    });
-    let ends: Vec<f32> = ends.collect();
+    let sounds: Vec<Vec<f32>> = files.iter().map(|file| stage.heard(file)).collect();
+    assert!(sounds.iter().all(|sound| sound.len() == frames));
+    // It begins as it is set, while the filter hears no loudspeakers yet.
+    let begins = [0.0, 0.0, 0.125, 0.375, 0.0, 0.25, 0.25];
+    for ((sound, wanted), file) in sounds.iter().zip(begins).zip(&files) {
+        assert!(
+            (sound[0] - wanted).abs() < 1e-6,
+            "{file} begins with {}",
+            sound[0]
+        );
+    }
+    let ends: Vec<f32> = sounds.iter().map(|sound| sound[frames - 1]).collect();
     // Of what is heard the filter takes the loudspeakers out, so the voice comes
     // to rest where it is a quarter of itself without them.
     let voice = |band: f64| 0.25 * (0.5 - band) / 1.25;
@@ -235,25 +261,20 @@ fn a_file_goes_on_for_its_tail() {
         output.contains("753 blocks, and every one went through all plug-ins"),
         "{output}"
     );
+    assert!(output.contains("no sound was given for band"), "{output}");
 }
 
 #[test]
 fn sound_that_went_past_the_plug_ins_is_no_result() {
     let stage = Stage::new(0.5, 1.0);
-    let spec = WavSpec {
-        channels: 1,
-        sample_rate: RATE,
-        bits_per_sample: 32,
-        sample_format: SampleFormat::Float,
-    };
-    let mut file = WavWriter::create(stage.path("voice.wav"), spec).unwrap();
-    for frame in 0..4 * 128 {
-        let sample = if frame == 128 { CRASH as f32 } else { 0.1 };
-        file.write_sample(sample).unwrap();
-    }
-    file.finalize().unwrap();
+    // In front of it is silence, so that the filter takes nothing out of it.
+    let sound = (0..4 * 128).map(|frame| if frame == 128 { CRASH as f32 } else { 0.0 });
+    stage.wav_of("voice.wav", sound);
     let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
     assert!(error.contains("blocks went past them"), "{error}");
+    // Nobody takes what was written for a result.
+    assert!(!stage.path("out").exists());
+    assert!(stage.path("out.part").exists());
 }
 
 #[test]
@@ -302,4 +323,62 @@ fn what_was_written_before_stays() {
     std::fs::create_dir(stage.path("out")).unwrap();
     let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
     assert!(error.starts_with("out: "), "{error}");
+}
+
+#[test]
+fn what_is_no_sound_is_no_result() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav_of("voice.wav", [f32::NAN; 128]);
+    let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
+    assert_eq!(error, "voice: 1 blocks were no sound");
+}
+
+#[test]
+fn it_takes_as_long_as_the_sound() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 9600]);
+    let more = ["--in", "voice=voice.wav", "out"];
+    let began = std::time::Instant::now();
+    let output = stage.play_with(&stage.plugin, "astack-testplug", &more);
+    assert!(output.status.success(), "{output:?}");
+    assert!(began.elapsed() >= std::time::Duration::from_millis(1100));
+}
+
+#[test]
+fn another_plug_in_in_the_file_is_told() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 128]);
+    // A part of its name is not its name.
+    let hall = HALL.replace("\"astack-testplug\"", "\"astack\"");
+    std::fs::write(stage.path("hall.toml"), hall).unwrap();
+    let more = ["--in", "voice=voice.wav", "out"];
+    let error = said(&stage.play_with(&stage.plugin, "astack", &more));
+    assert!(
+        error.starts_with("voice: astack, astack: the file has astack-testplug"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_file_without_sound_and_a_strip_with_two_are_refused() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 128]);
+    stage.wav("empty.wav", RATE, 1, &[]);
+    let error = said(&stage.play(&["--in", "voice=empty.wav", "out"]));
+    assert_eq!(error, "empty.wav: there is no sound in it");
+    let two = ["--in", "voice=voice.wav", "--in", "voice=voice.wav", "out"];
+    assert_eq!(
+        said(&stage.play(&two)),
+        "voice.wav: strip voice has another file already"
+    );
+}
+
+#[test]
+fn a_file_that_ends_too_soon_is_told_with_its_name() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 12_800]);
+    let whole = std::fs::read(stage.path("voice.wav")).unwrap();
+    std::fs::write(stage.path("voice.wav"), &whole[..whole.len() / 2]).unwrap();
+    let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
+    assert!(error.starts_with("voice.wav: "), "{error}");
 }

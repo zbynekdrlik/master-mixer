@@ -1,6 +1,10 @@
 //! Which settings fit a set-up file, and how they are written.
 
-#![allow(clippy::unwrap_used, reason = "a test may fail this way")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test may fail this way"
+)]
 
 use std::collections::BTreeMap;
 
@@ -142,6 +146,25 @@ fn a_plug_in_without_a_state_is_told() {
         eq.values = Values::Plugin(PluginState(Vec::new()));
     });
     assert_eq!(told, ["strip voice, device eq: a plug-in without a state"]);
+}
+
+#[test]
+fn a_gate_that_goes_by_a_key_needs_one() {
+    let keyed = |voice: &mut StripSettings| {
+        let Values::Gate(gate) = &mut voice.devices.get_mut("gate").unwrap().values else {
+            panic!("a gate")
+        };
+        gate.keyed = true;
+    };
+    assert_eq!(
+        problems(keyed),
+        ["strip voice, device gate: it goes by a key, and has none"]
+    );
+    let mut site = site();
+    site.strips[0].devices[1].key = Some("voice@in".parse().unwrap());
+    let mut voice = voice();
+    keyed(&mut voice);
+    assert_eq!(settings(voice).problems(&site), [""; 0]);
 }
 
 #[test]
