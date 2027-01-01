@@ -3,6 +3,7 @@
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mm_mix::Plan;
@@ -39,6 +40,8 @@ pub(crate) enum Event {
     Said(u64, FromSound),
     /// It says nothing any more.
     Ended(u64),
+    /// It is there no more, and ended like this.
+    Gone(u64, String),
     /// Somebody wants something.
     Job(Job),
     End,
@@ -75,6 +78,9 @@ enum Child {
         /// It has not, and there is only [`LATE`] left.
         is_late: bool,
     },
+    /// It was started then, and this thread ends it. Until it is gone the card may be in
+    /// use.
+    Ends(Instant, JoinHandle<()>),
     Comes(Instant),
 }
 
@@ -143,7 +149,10 @@ impl Server {
         // First the settings: the sound may take its time to end, and whoever waits for
         // this may not.
         drop(self.kept);
-        drop(child);
+        if let Child::Ends(_, thread) = child {
+            // It cannot fail, and whoever looks for the sound sees it in the log.
+            drop(thread.join());
+        }
     }
 
     /// Does what is due, and the next thing that somebody wants or says. At the end it
@@ -159,12 +168,14 @@ impl Server {
         }
         let next = match child {
             Child::Runs { speaks, .. } => *speaks,
+            Child::Ends(..) => self.look,
             Child::Comes(at) => *at,
         };
         let next = (self.ramps.due().into_iter()).fold(next.min(self.look), Instant::min);
         match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
             // Of one that was ended already.
-            Ok(Event::Said(from, _) | Event::Ended(from)) if from != self.starts => {}
+            Ok(Event::Said(from, _) | Event::Ended(from) | Event::Gone(from, _))
+                if from != self.starts => {}
             Ok(Event::Job(job)) => self.work(job, child),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
@@ -176,10 +187,11 @@ impl Server {
                     self.heard(word);
                 }
             }
-            Ok(Event::Ended(_)) => {
-                if let Child::Runs { sound, since, .. } = child {
-                    tracing::error!(how = sound.end(), "the sound ended and is started again");
-                    *child = self.ended(*since);
+            Ok(Event::Ended(_)) => self.end(child),
+            Ok(Event::Gone(_, how)) => {
+                if let Child::Ends(since, _) = child {
+                    tracing::error!(how, "the sound ended and is started again");
+                    *child = comes(*since);
                 }
             }
             // Nothing is left to read of what it said.
@@ -187,15 +199,10 @@ impl Server {
                 Child::Runs {
                     speaks, is_late, ..
                 } if is_due(*speaks) && !*is_late => (*speaks, *is_late) = (after(LATE), true),
-                Child::Runs {
-                    sound,
-                    since,
-                    speaks,
-                    ..
-                } if is_due(*speaks) => {
-                    tracing::error!("the sound says nothing any more and is started again");
+                Child::Runs { sound, speaks, .. } if is_due(*speaks) => {
+                    tracing::error!("the sound says nothing any more");
                     sound.kill();
-                    *child = self.ended(*since);
+                    self.end(child);
                 }
                 _ => {}
             },
@@ -348,17 +355,18 @@ impl Server {
         }
     }
 
-    /// When it is started again.
-    fn ended(&self, since: Instant) -> Child {
+    /// The sound is heard no more, and there will be another one.
+    fn end(&self, child: &mut Child) {
+        match std::mem::replace(child, Child::Comes(Instant::now())) {
+            Child::Runs { sound, since, .. } => {
+                let thread = sound.gone(self.starts, self.events.clone());
+                *child = Child::Ends(since, thread);
+            }
+            other => return *child = other,
+        }
         lock(&self.child).process = None;
         self.desk
             .ready(Err("the sound ended and is started again".into()));
-        let wait = if is_due(since + LIVED) {
-            Duration::ZERO
-        } else {
-            AGAIN
-        };
-        Child::Comes(after(wait))
     }
 
     fn heard(&self, word: FromSound) {
@@ -409,6 +417,16 @@ impl Server {
             });
         }
     }
+}
+
+/// When it is started again, if it was started then.
+fn comes(since: Instant) -> Child {
+    let wait = if is_due(since + LIVED) {
+        Duration::ZERO
+    } else {
+        AGAIN
+    };
+    Child::Comes(after(wait))
 }
 
 #[cfg(test)]
@@ -536,7 +554,7 @@ mod tests {
         // It is long ago that it had to say something, and it did.
         let stood_still = |child: &mut Child| match child {
             Child::Runs { speaks, .. } => *speaks = Instant::now(),
-            Child::Comes(_) => panic!("it does not run"),
+            _ => panic!("it does not run"),
         };
         let said = Event::Said(1, FromSound::Levels(Vec::new()));
         server.events.send(said).unwrap();
@@ -567,10 +585,35 @@ mod tests {
         assert_eq!(lock(&server.child).process, None);
     }
 
+    /// One that says nothing any more and does not end either.
+    #[cfg(unix)]
+    const STAYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/stays.sh");
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_ends_leaves_no_sound_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(STAYS));
+        let (server, _jobs, queue) = Server::new(setup).unwrap();
+        let (events, child) = (server.events.clone(), Arc::clone(&server.child));
+        let thread = std::thread::spawn(move || server.run(&queue));
+        let end = Instant::now() + LONG;
+        // Until it is heard no more. It is there yet, with the card.
+        while lock(&child).starts == 0 || lock(&child).process.is_some() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let first = std::fs::read_to_string(folder.path().join("process"));
+        let process = format!("/proc/{}", first.unwrap().trim());
+        assert!(Path::new(&process).exists());
+        events.send(Event::End).unwrap();
+        thread.join().unwrap();
+        assert!(!Path::new(&process).exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn nobody_waits_for_a_sound_that_does_not_end() {
-        const STAYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/stays.sh");
         let folder = tempfile::tempdir().unwrap();
         let setup = setup(folder.path(), Path::new(STAYS));
         let (mut server, _jobs, queue) = Server::new(setup).unwrap();
@@ -589,11 +632,9 @@ mod tests {
 
     #[test]
     fn only_one_that_ends_soon_is_waited_with() {
-        let folder = tempfile::tempdir().unwrap();
-        let (server, ..) = Server::new(setup(folder.path(), Path::new(""))).unwrap();
-        let comes = |ago| match server.ended(Instant::now().checked_sub(ago).unwrap()) {
+        let comes = |ago| match comes(Instant::now().checked_sub(ago).unwrap()) {
             Child::Comes(at) => is_due(at),
-            Child::Runs { .. } => panic!("it runs"),
+            _ => panic!("it does not come"),
         };
         assert!(comes(LIVED) && !comes(Duration::ZERO));
     }

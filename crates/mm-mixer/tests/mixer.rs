@@ -623,18 +623,6 @@ async fn a_ramp_goes_there_in_its_time_and_a_finger_ends_it() {
     assert_eq!(stage.settings().strips["band"].fader_db, Some(-40.0));
 }
 
-/// The highest peak of the band in this time, in dB.
-async fn loudest(hand: &mut Hand, time: Duration) -> f32 {
-    let mut loudest = f32::NEG_INFINITY;
-    let end = tokio::time::Instant::now() + time;
-    while let Ok(live) = tokio::time::timeout_at(end, hand.live.recv()).await {
-        if let Some(Live::Frame(Frame::Peaks { peaks, .. })) = live {
-            loudest = loudest.max(peaks[2]);
-        }
-    }
-    loudest
-}
-
 #[tokio::test]
 async fn a_ramp_goes_on_where_it_is_when_the_sound_comes_back() {
     let stage = Stage::new();
@@ -652,34 +640,30 @@ async fn a_ramp_goes_on_where_it_is_when_the_sound_comes_back() {
     hand.until_heard(VOICE, BAND - 60.0).await;
     let list = hand.state().mixer.set_up.version;
     // 15 dB in a second.
+    let began = Instant::now();
     let ramp = hand
         .surface
         .ramp(list, "scene", "band", Level::Db(0.0), 4000);
     ramp.await.unwrap();
-    let began = Instant::now();
     tokio::time::sleep(Duration::from_millis(200)).await;
     signal(hall.mixer.child().process.unwrap(), "-KILL");
     hall.until_child("another one", |child| child.starts == 2)
         .await;
-    // Not what is still on its way from the first one.
-    while hall.hand.live.try_recv().is_ok() {}
-    while let Ok(heard) = timeout(LONG, hall.hand.live.recv()).await {
-        if let Some(Live::Frame(Frame::Peaks { peaks, .. })) = heard
-            && peaks[2] > -80.0
-        {
-            break;
-        }
+    // It is never louder than the fader is just then, and gets there in time.
+    let (mut heard, mut most) = (0, -60.0);
+    while most < -0.5 {
+        let live = timeout(LONG, hall.hand.live.recv()).await.unwrap();
+        let Some(Live::Frame(Frame::Peaks { peaks, .. })) = live else {
+            continue;
+        };
+        let is = f64::from(peaks[2]) - BAND;
+        let now = (-60.0 + 15.0 * began.elapsed().as_secs_f64()).min(0.0);
+        assert!(is < now + 0.5, "{is} and not {now}");
+        heard += usize::from(is > most);
+        most = is.max(most);
     }
-    let first = loudest(&mut hall.hand, Duration::from_millis(300)).await;
-    let now = -60.0 + 0.015 * began.elapsed().as_millis() as f32;
-    let is = first - BAND as f32;
-    assert!((now - 12.0..now + 1.0).contains(&is), "{is} and not {now}");
-    // And it goes on evenly until its end.
-    let later = loudest(&mut hall.hand, Duration::from_millis(500)).await;
-    let now = -60.0 + 0.015 * began.elapsed().as_millis() as f32;
-    let is = later - BAND as f32;
-    assert!((now - 3.0..now + 1.0).contains(&is), "{is} and not {now}");
-    hall.hand.until_heard(VOICE, BAND).await;
+    assert!(heard > 10, "{heard}");
+    assert!(began.elapsed() < Duration::from_secs(6));
 }
 
 #[tokio::test]

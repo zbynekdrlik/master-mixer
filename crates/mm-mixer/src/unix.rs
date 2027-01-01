@@ -18,21 +18,25 @@ pub(crate) fn alone(command: &mut Command) {
     std::os::unix::process::CommandExt::process_group(command, 0);
 }
 
-/// Waits until somebody ends this program.
+/// Listens from now on for somebody who ends this program or closes the console that it
+/// runs in, and waits for that. It has to be called in a runtime of tokio.
 ///
 /// # Errors
 ///
 /// Fails when the computer does not tell that.
-pub async fn told_to_end() -> Result<()> {
+pub fn told_to_end() -> Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let (mut ends, mut breaks) = (
+    let (mut ends, mut breaks, mut closes) = (
         signal(SignalKind::terminate())?,
         signal(SignalKind::interrupt())?,
+        signal(SignalKind::hangup())?,
     );
-    tokio::select! {
-        _ = ends.recv() => {}
-        _ = breaks.recv() => {}
-    }
-    Ok(())
+    Ok(async move {
+        tokio::select! {
+            _ = ends.recv() => {}
+            _ = breaks.recv() => {}
+            _ = closes.recv() => {}
+        }
+    })
 }
