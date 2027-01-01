@@ -1,7 +1,7 @@
 //! The thread through which everything goes: what surfaces want, what the sound says,
 //! and the faders on their way.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -334,10 +334,11 @@ impl Server {
             *child = Child::Comes(Instant::now());
         } else if !on && (was || !self.stuck.is_empty()) {
             // The sound closes the outputs and releases the card, and then the plug-ins
-            // end. Those whose window is opened just now end when that is over.
+            // end.
             (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
             self.plugins = None;
             self.look_at_plugins();
+            self.tell(Err(OFF.into()));
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
             self.status.send_modify(|status| status.counts = None);
@@ -348,7 +349,6 @@ impl Server {
                 self.tell(Err(why.clone()));
                 return Err(why);
             }
-            self.tell(Err(OFF.into()));
         }
         Ok(())
     }
@@ -561,8 +561,8 @@ impl Server {
             status.counts = None;
         });
         let why = "the sound ended and is started again";
-        drop(self.plays.fail(why));
         self.tell(Err(why.into()));
+        drop(self.plays.fail(why));
     }
 
     fn heard(&mut self, word: FromSound, child: &Child) {
@@ -595,17 +595,17 @@ impl Server {
                         late: now.late,
                         overloads: now.overloads,
                         resets: now.resets,
-                        broken: now.broken.iter().cloned().collect(),
+                        broken: broken(&now.broken),
                     });
                 });
                 let because = now.because.unwrap_or_else(|| "the card is opened".into());
+                self.tell(now.plays.then_some(()).ok_or_else(|| because.clone()));
                 // Else what it has of them would be heard whenever the card is back.
                 if !now.plays {
                     for stop in self.plays.fail(&because) {
                         child.say(stop);
                     }
                 }
-                self.tell(now.plays.then_some(()).ok_or(because));
             }
         }
     }
@@ -644,6 +644,15 @@ impl Server {
             });
         }
     }
+}
+
+/// Two chains of a strip may have the same name.
+fn broken(all: &[(String, u64)]) -> BTreeMap<String, u64> {
+    let mut sum = BTreeMap::new();
+    for (name, blocks) in all {
+        *sum.entry(name.clone()).or_default() += blocks;
+    }
+    sum
 }
 
 /// Ends those that end by now, and says whether one is still there.
@@ -853,7 +862,8 @@ mod tests {
         assert!(plays.step(began).is_empty());
         assert_eq!(plays.due(), Some(began + Duration::from_millis(20)));
         let mut playing = playing.unwrap();
-        playing.send(&[0.5; 4]).await.unwrap();
+        // As much as it begins with, and no more.
+        playing.send(&[0.5; 9600]).await.unwrap();
         // Until it has come. It is not looked at before it is time.
         for nth in 1.. {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -861,10 +871,10 @@ mod tests {
             assert!(plays.step(now - Duration::from_millis(1)).is_empty());
             let words = plays.step(now);
             if let [ToSound::Feed { strip, samples }] = &words[..] {
-                assert_eq!((strip.as_str(), &samples[..]), ("song", &[0.5; 4][..]));
+                assert_eq!((strip.as_str(), samples.len()), ("song", 9600));
                 break;
             }
-            assert!(nth < 2000, "{words:?}");
+            assert!(nth < 2000, "it does not come");
         }
         assert!(matches!(&plays.fail("gone")[..], [ToSound::Stop { .. }]));
         assert_eq!(plays.due(), None);
@@ -1182,12 +1192,14 @@ mod tests {
             late: 3,
             overloads: 4,
             resets: 5,
-            broken: vec![("voice".into(), 6)],
+            broken: [("voice", 4), ("band", 1), ("voice", 2)]
+                .map(|(name, blocks)| (name.into(), blocks))
+                .into(),
         };
         server.heard(FromSound::Now(now), &Child::Waits);
         let counts = serde_json::to_value(&server.status.borrow().counts).unwrap();
         let wanted = serde_json::json!({
-            "late": 3, "overloads": 4, "resets": 5, "broken": {"voice": 6},
+            "late": 3, "overloads": 4, "resets": 5, "broken": {"voice": 6, "band": 1},
         });
         assert_eq!(counts, wanted);
     }
@@ -1231,7 +1243,7 @@ mod tests {
         let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
         drop(timeout(LONG, ready).await.unwrap().unwrap());
         let mut playing = surface.play(song(list), 0).await.unwrap();
-        playing.send(&[0.5; 960]).await.unwrap();
+        playing.send(&[0.5; 9600]).await.unwrap();
         until(r#"{"feed":"#).await;
         stands(false, Some("the card is gone"));
         let mut head = playing.head();

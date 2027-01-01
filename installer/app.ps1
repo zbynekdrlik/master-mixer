@@ -31,12 +31,12 @@
         param($App)
         # It says how it was until now.
         $status = Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
-        # 0.3.0 does not say with which settings it began.
+        # 0.3.0 does not say with which settings it began, as it knows only one file.
         $began = $status.PSObject.Properties['settings']
         @{
             version = $status.version; plays = [bool]$status.plays; passed_by = @($status.passed_by)
             # The last settings are in one of these: what it has written itself, or what it began with.
-            settings = @("settings.$($status.version).json") + @(if ($began) { $began.Value.file })
+            settings = "settings.$($status.version).json", $(if ($began) { $began.Value.file } else { 'settings.json' })
         }
     }
     Works = {
