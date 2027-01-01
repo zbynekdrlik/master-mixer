@@ -610,8 +610,13 @@ impl Server {
         }
     }
 
-    /// Whether somebody wants it.
+    /// Whether somebody wants it. One who came back meanwhile does not want what was on its way
+    /// before: the sound for them is counted anew.
     fn sound(&mut self, heard: &Heard) -> bool {
+        let is_for = |wanted: &Wanted| wanted.at == heard.at && wanted.wish == heard.wish;
+        if !self.wanted.iter().any(is_for) {
+            return false;
+        }
         let first = Duration::from_secs_f64(heard.first as f64 / f64::from(self.site.rate));
         let block = Block {
             first: heard.first,
