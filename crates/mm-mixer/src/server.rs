@@ -1,7 +1,7 @@
 //! The thread through which everything goes: what surfaces want, what the sound says,
 //! and the faders on their way.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -24,7 +24,7 @@ use crate::kept::{Kept, Switch};
 use crate::plays::Plays;
 use crate::ramp::{ForSound, Ramps};
 use crate::sound::{ENDS, STAYS, Sound};
-use crate::{MixerError, Setup, Status, desk, lock};
+use crate::{Counts, MixerError, Setup, Status, desk, lock};
 
 /// The sound tells levels 30 times a second. After so long without a word it hangs.
 const SILENT: Duration = Duration::from_secs(2);
@@ -142,7 +142,7 @@ impl Server {
         let set_up = std::fs::read_to_string(&setup.set_up)
             .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
         let site = Site::parse(&set_up)?;
-        let (keep, settings) = crate::open(&setup.settings)?;
+        let (keep, settings, begun) = crate::open(&setup.settings)?;
         let (switch, on) = Switch::open(setup.on.clone())?;
         // What does not fit is told now, and not when somebody switches it on.
         Plan::new(&site, &settings, &[])?;
@@ -153,6 +153,9 @@ impl Server {
             because: None,
             passed_by: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
+            settings: begun,
+            crashes: 0,
+            counts: None,
         };
         let status = watch::Sender::new(status);
         let tells = status.clone();
@@ -198,11 +201,11 @@ impl Server {
 
     /// Whether it is heard, or why not.
     fn tell(&self, ready: Result<(), String>) {
-        self.desk.ready(ready.clone());
         self.status.send_modify(|status| {
             status.plays = ready.is_ok();
-            status.because = ready.err();
+            status.because = ready.clone().err();
         });
+        self.desk.ready(ready);
     }
 
     /// The same of each.
@@ -331,20 +334,24 @@ impl Server {
             *child = Child::Comes(Instant::now());
         } else if !on && (was || !self.stuck.is_empty()) {
             // The sound closes the outputs and releases the card, and then the plug-ins
-            // end. Those whose window is opened just now end when that is over.
+            // end.
             (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
             self.plugins = None;
             self.look_at_plugins();
+            let stays = format!("{STAYS}, so the card may not be free");
+            let is_free = self.stuck.is_empty();
+            self.tell(Err(if is_free { OFF } else { &stays }.into()));
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
+            self.status.send_modify(|status| status.counts = None);
             self.tell_plugins(&off());
             if is_any_there(&mut self.stuck) {
-                let why = format!("{STAYS}, so the card may not be free");
-                tracing::error!(why, "it is switched off");
-                self.tell(Err(why.clone()));
-                return Err(why);
+                tracing::error!(stays, "it is switched off");
+                return Err(stays);
             }
-            self.tell(Err(OFF.into()));
+            if !is_free {
+                self.tell(Err(OFF.into()));
+            }
         }
         Ok(())
     }
@@ -552,9 +559,13 @@ impl Server {
             other => return *child = other,
         }
         lock(&self.child).process = None;
+        self.status.send_modify(|status| {
+            status.crashes += 1;
+            status.counts = None;
+        });
         let why = "the sound ended and is started again";
-        drop(self.plays.fail(why));
         self.tell(Err(why.into()));
+        drop(self.plays.fail(why));
     }
 
     fn heard(&mut self, word: FromSound, child: &Child) {
@@ -582,20 +593,31 @@ impl Server {
             FromSound::Playing(all) => self.plays.heard(&all),
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
+                self.status.send_modify(|status| {
+                    status.counts = Some(Counts {
+                        late: now.late,
+                        overloads: now.overloads,
+                        resets: now.resets,
+                        broken: broken(&now.broken),
+                    });
+                });
                 let because = now.because.unwrap_or_else(|| "the card is opened".into());
+                self.tell(now.plays.then_some(()).ok_or_else(|| because.clone()));
                 // Else what it has of them would be heard whenever the card is back.
                 if !now.plays {
                     for stop in self.plays.fail(&because) {
                         child.say(stop);
                     }
                 }
-                self.tell(now.plays.then_some(()).ok_or(because));
             }
         }
     }
 
+    /// The status first, here and in [`tell`](Self::tell): whoever hears something at a
+    /// surface and looks there has to find it.
     fn look_at_plugins(&mut self) {
         let mut past = BTreeSet::new();
+        let mut looks = Vec::new();
         for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
                 tracing::warn!(strip = look.strip, %event, "the plug-ins");
@@ -608,20 +630,32 @@ impl Server {
             if state != DeviceState::Runs {
                 past.insert(look.strip.to_owned());
             }
-            self.desk.now(look.strip, |now| {
-                for id in look.devices {
-                    if let Some(device) = now.devices.get_mut(id) {
-                        device.state = state.clone();
-                    }
-                }
-            });
+            looks.push((look.strip, look.devices, state));
         }
         self.status.send_if_modified(|status| {
             let is_new = status.passed_by != past;
             status.passed_by = past;
             is_new
         });
+        for (strip, devices, state) in looks {
+            self.desk.now(strip, |now| {
+                for id in devices {
+                    if let Some(device) = now.devices.get_mut(id) {
+                        device.state = state.clone();
+                    }
+                }
+            });
+        }
     }
+}
+
+/// Two chains of a strip may have the same name.
+fn broken(all: &[(String, u64)]) -> BTreeMap<String, u64> {
+    let mut sum = BTreeMap::new();
+    for (name, blocks) in all {
+        *sum.entry(name.clone()).or_default() += blocks;
+    }
+    sum
 }
 
 /// Ends those that end by now, and says whether one is still there.
@@ -831,7 +865,8 @@ mod tests {
         assert!(plays.step(began).is_empty());
         assert_eq!(plays.due(), Some(began + Duration::from_millis(20)));
         let mut playing = playing.unwrap();
-        playing.send(&[0.5; 4]).await.unwrap();
+        // As much as it begins with, and no more.
+        playing.send(&[0.5; 9600]).await.unwrap();
         // Until it has come. It is not looked at before it is time.
         for nth in 1.. {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -839,10 +874,10 @@ mod tests {
             assert!(plays.step(now - Duration::from_millis(1)).is_empty());
             let words = plays.step(now);
             if let [ToSound::Feed { strip, samples }] = &words[..] {
-                assert_eq!((strip.as_str(), &samples[..]), ("song", &[0.5; 4][..]));
+                assert_eq!((strip.as_str(), samples.len()), ("song", 9600));
                 break;
             }
-            assert!(nth < 2000, "{words:?}");
+            assert!(nth < 2000, "it does not come");
         }
         assert!(matches!(&plays.fail("gone")[..], [ToSound::Stop { .. }]));
         assert_eq!(plays.due(), None);
@@ -1003,7 +1038,7 @@ mod tests {
     fn off_does_not_wait_for_a_disk_that_stands_still() {
         let folder = tempfile::tempdir().unwrap();
         let setup = setup(folder.path(), Path::new("none"));
-        let (keep, _) = crate::open(&setup.settings).unwrap();
+        let (keep, ..) = crate::open(&setup.settings).unwrap();
         let (switch, _) = Switch::open(setup.on.clone()).unwrap();
         let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
         let (goes, stands) = mpsc::channel::<()>();
@@ -1064,6 +1099,7 @@ mod tests {
         let (events, child) = (server.events.clone(), Arc::clone(&server.child));
         let (surface, list) = (surface(&server.desk).await, server.list);
         let mut seen = surface.seen();
+        let mut status = server.status.subscribe();
         let thread = std::thread::spawn(move || server.run(&queue));
         let asked = events.clone();
         tokio::spawn(async move {
@@ -1106,19 +1142,69 @@ mod tests {
         events.send(Event::Ended(0)).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         until(true, 1);
+        let plays = || {
+            let now = mm_sound::Now {
+                plays: true,
+                ..mm_sound::Now::default()
+            };
+            events.send(Event::Said(1, FromSound::Now(now))).unwrap();
+        };
+        plays();
+        let counts = timeout(LONG, status.wait_for(|status| status.counts.is_some()));
+        assert_eq!(counts.await.unwrap().unwrap().crashes, 0);
+        let is_ready = |ready| {
+            move |seen: &wstack_mixer::follow::Seen| {
+                seen.state.as_ref().is_some_and(|s| s.mixer.ready == ready)
+            }
+        };
+        drop(
+            timeout(LONG, seen.wait_for(is_ready(true)))
+                .await
+                .unwrap()
+                .unwrap(),
+        );
         // One that ended soon after its start comes again only after a while.
         events.send(Event::Ended(1)).unwrap();
         until(false, 1);
-        let plays = FromSound::Now(mm_sound::Now {
-            plays: true,
-            ..mm_sound::Now::default()
-        });
-        events.send(Event::Said(1, plays)).unwrap();
-        let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
+        drop(
+            timeout(LONG, seen.wait_for(is_ready(false)))
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        plays();
+        let ready = seen.wait_for(is_ready(true));
         assert!(timeout(Duration::from_millis(300), ready).await.is_err());
         until(true, 2);
+        // Nobody counts for the one that comes.
+        let status = status.borrow().clone();
+        assert_eq!((status.crashes, status.counts), (1, None));
         events.send(Event::End).unwrap();
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn what_the_sound_counts_is_in_the_status() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, _jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new("none"))).unwrap();
+        assert_eq!(server.status.borrow().counts, None);
+        let now = mm_sound::Now {
+            plays: true,
+            because: None,
+            late: 3,
+            overloads: 4,
+            resets: 5,
+            broken: [("voice", 4), ("band", 1), ("voice", 2)]
+                .map(|(name, blocks)| (name.into(), blocks))
+                .into(),
+        };
+        server.heard(FromSound::Now(now), &Child::Waits);
+        let counts = serde_json::to_value(&server.status.borrow().counts).unwrap();
+        let wanted = serde_json::json!({
+            "late": 3, "overloads": 4, "resets": 5, "broken": {"voice": 6, "band": 1},
+        });
+        assert_eq!(counts, wanted);
     }
 
     /// Else what was on its way would be heard whenever the card is back.
@@ -1160,7 +1246,7 @@ mod tests {
         let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
         drop(timeout(LONG, ready).await.unwrap().unwrap());
         let mut playing = surface.play(song(list), 0).await.unwrap();
-        playing.send(&[0.5; 960]).await.unwrap();
+        playing.send(&[0.5; 9600]).await.unwrap();
         until(r#"{"feed":"#).await;
         stands(false, Some("the card is gone"));
         let mut head = playing.head();

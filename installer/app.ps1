@@ -26,15 +26,29 @@
     }
     # A version that is not heard where the one before was does not work, nor one without plug-ins that
     # were heard. One that was not heard before either, because it is off or has no card, is no worse.
+    # One that cannot use the last settings is, also when it is off: the hall would sound as it did before.
     BeforeStop = {
         param($App)
         # It says how it was until now.
         $status = Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
-        @{ plays = [bool]$status.plays; passed_by = @($status.passed_by) }
+        # 0.3.0 does not say with which settings it began, as it knows only one file.
+        $began = $status.PSObject.Properties['settings']
+        @{
+            version = $status.version; plays = [bool]$status.plays; passed_by = @($status.passed_by)
+            # The last settings are in one of these: what it has written itself, or what it began with.
+            settings = "settings.$($status.version).json", $(if ($began) { $began.Value.file } else { 'settings.json' })
+        }
     }
     Works = {
         param($App, $Status)
-        if (-not $App.Before -or -not $App.Before.plays) { return }
+        if (-not $App.Before) { return }
+        # Who goes back to an older one has to expect that.
+        $newer = "$($Status.settings.newer)"
+        if ([version]$Status.version -gt [version]$App.Before.version -and
+            @($App.Before.settings | Where-Object { $newer.Contains("${_}: ") })) {
+            return "it cannot use the last settings: $newer"
+        }
+        if (-not $App.Before.plays) { return }
         $past = @($Status.passed_by | Where-Object { $_ -notin $App.Before.passed_by })
         $worse = if (-not $Status.plays) { "it played before, and now: $($Status.because)" }
         elseif ($past) { "the plug-ins that are not heard any more are in: $($past -join ', ')" }

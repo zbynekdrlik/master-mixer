@@ -12,6 +12,10 @@ use crate::due::Beat;
 
 /// How often it is looked whether something came.
 const STEP: Duration = Duration::from_millis(20);
+/// It begins when there is this part of a second of it. A player that runs dry waits until
+/// it is further ahead than what comes at a time, so a beginning on the first little piece
+/// is followed by a gap.
+const ENOUGH: u64 = 10;
 /// So long after the last of its sound a surface that sends no more loses the strip.
 const LATE: Duration = Duration::from_secs(2);
 /// 12 dB more than a card can play, which a recording may have. What is louder has its
@@ -30,10 +34,14 @@ struct Way {
     play: u64,
     /// The number that the surface gives its first frame, once that came.
     first: Option<u64>,
+    /// What came before there was enough to begin with.
+    waits: Vec<f32>,
+    /// How many frames are that.
+    enough: u64,
     /// How many frames went to the sound, and how many of them were heard.
     sent: u64,
     heard: u64,
-    /// Since when nothing of it is left.
+    /// Since when nothing of it is left and nothing came.
     dry: Option<Instant>,
     /// The sound had no room for it.
     is_lost: bool,
@@ -59,7 +67,7 @@ impl Way {
         if self.is_lost {
             return failed("the sound had no room for it");
         }
-        let mut samples = Vec::new();
+        let waited = self.waits.len();
         let end = loop {
             match next() {
                 Fed::Sound(sound) => {
@@ -67,20 +75,30 @@ impl Way {
                         return failed("it is louder than sound can be");
                     }
                     self.first.get_or_insert(sound.first);
-                    self.sent += sound.samples.len() as u64 / 2;
-                    samples.extend(sound.samples);
+                    self.enough = u64::from(sound.rate) / ENOUGH;
+                    self.waits.extend(sound.samples);
                 }
                 // What is missing is silence, so the rest comes when it should.
                 Fed::Hole(frames) => {
-                    self.sent += frames;
-                    samples.resize(samples.len() + 2 * frames as usize, 0.0);
+                    let samples = self.waits.len() + 2 * frames as usize;
+                    self.waits.resize(samples, 0.0);
                 }
                 Fed::Nothing => break None,
                 Fed::End(end) => break Some(end),
             }
         };
+        let has_come = self.waits.len() > waited;
+        let frames = self.waits.len() as u64 / 2;
+        let is_enough = self.sent > 0 || end.is_some() || frames >= self.enough;
+        let samples = if is_enough {
+            self.sent += frames;
+            std::mem::take(&mut self.waits)
+        } else {
+            Vec::new()
+        };
         let is_dry = self.heard >= self.sent;
-        self.dry = is_dry.then(|| self.dry.unwrap_or(now));
+        let since = self.dry.filter(|_| !has_come);
+        self.dry = is_dry.then(|| since.unwrap_or(now));
         let goes = match end {
             Some(PlayEnd::Finished) if !is_dry => Goes::On,
             Some(_) => Goes::Ended,
@@ -192,10 +210,15 @@ mod tests {
 
     use super::*;
 
+    /// At a rate at which one frame is enough to begin with.
     fn sound(first: u64, samples: &[f32]) -> Fed {
+        sound_at(10, first, samples)
+    }
+
+    fn sound_at(rate: u32, first: u64, samples: &[f32]) -> Fed {
         Fed::Sound(Sound {
             number: 0,
-            rate: 48_000,
+            rate,
             channels: 2,
             first,
             samples: samples.to_vec(),
@@ -231,6 +254,40 @@ mod tests {
         // The place of the first one is the place of the whole.
         take(&mut way, vec![sound(106, &[0.3; 2])], &Fed::Nothing, now);
         assert_eq!((way.first, way.sent), (Some(100), 7));
+    }
+
+    /// The player would begin with it, run dry and wait for more: a gap right behind the
+    /// beginning.
+    #[test]
+    fn it_begins_only_with_enough_of_it() {
+        let now = Instant::now();
+        let piece = |nth: u64| sound_at(48_000, nth * 2400, &[0.1; 4800]);
+        let look = |way: &mut Way, fed, last| {
+            let (samples, goes) = take(way, fed, &last, now);
+            (samples.len() / 2, goes)
+        };
+        let mut way = Way::default();
+        assert_eq!(look(&mut way, vec![], Fed::Nothing), (0, Goes::On));
+        assert_eq!(look(&mut way, vec![piece(0)], Fed::Nothing), (0, Goes::On));
+        assert_eq!(way.heard(&head(0, Some(0))), Some(0));
+        let all = look(&mut way, vec![piece(1)], Fed::Nothing);
+        assert_eq!((all, way.sent), ((4800, Goes::On), 4800));
+        // From then on all goes at once.
+        let more = vec![sound_at(48_000, 4800, &[0.1; 2])];
+        assert_eq!(look(&mut way, more, Fed::Nothing), (1, Goes::On));
+        // So does all of one that is short.
+        let end = Fed::End(PlayEnd::Finished);
+        let short = look(&mut Way::default(), vec![piece(0)], end);
+        assert_eq!(short, (2400, Goes::On));
+        // Whoever sends no more loses the strip, also before it began. It has the whole time
+        // from the last that came.
+        let mut way = Way::default();
+        assert_eq!(look(&mut way, vec![], Fed::Nothing), (0, Goes::On));
+        let mut at = |fed, at| take(&mut way, fed, &Fed::Nothing, at).1;
+        assert_eq!(at(vec![piece(0)], now + LATE), Goes::On);
+        let short = Duration::from_millis(1);
+        assert_eq!(at(vec![], now + 2 * LATE - short), Goes::On);
+        assert_eq!(at(vec![], now + 2 * LATE), Goes::Fails(PlayEnd::Late));
     }
 
     #[test]

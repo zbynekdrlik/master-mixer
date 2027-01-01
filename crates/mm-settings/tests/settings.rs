@@ -96,9 +96,9 @@ fn what_is_written_is_read_back() {
     assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
 }
 
-/// Settings are in files, and an update can go back to the version before, which reads what
-/// this one wrote. So before this text changes, each version has to have a file of its own
-/// (zbynekdrlik/wstack#103).
+/// Settings are in files, and an update can go back to the version before. When this text
+/// changes, that one does not read what the newer one wrote, and the hall sounds as it did
+/// before the update. So it changes only for a reason.
 #[test]
 fn the_files_are_as_0_3_0_writes_them() {
     let compressor = serde_json::json!({
@@ -213,8 +213,9 @@ fn a_device_out_of_range_is_told_with_its_name() {
         }
     });
     assert_eq!(told.len(), 3, "{told:?}");
-    assert!(told[0].starts_with("strip voice, device gate: an attack"));
-    assert!(told[1].starts_with("strip voice, device comp: a ratio"));
+    // By their names, as what is beyond is told without a set-up file.
+    assert!(told[0].starts_with("strip voice, device comp: a ratio"));
+    assert!(told[1].starts_with("strip voice, device gate: an attack"));
     assert_eq!(told[2], "strip voice, device level: a gain of -36 dB");
 }
 

@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 authors = ["master-mixer contributors"]
 license = "MIT OR Apache-2.0"
@@ -11,12 +11,12 @@ repository = "https://github.com/zbynekdrlik/master-mixer"
 
 [workspace.dependencies]
 # What is done to the sound, all of astack from one tag.
-astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.21.0" }
-astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.21.0" }
-astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.21.0" }
-astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.21.0" }
-astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.21.0" }
-astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.21.0" }
+astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
+astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
+astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
+astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
+astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
+astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

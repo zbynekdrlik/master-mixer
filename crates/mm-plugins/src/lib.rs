@@ -5,7 +5,7 @@
 mod switch;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use astack_host::{
@@ -44,8 +44,6 @@ pub enum PluginError {
 /// Looks after the chains; without it they end.
 pub struct Plugins {
     all: Vec<Kept>,
-    /// It is gone when these are.
-    here: Arc<()>,
 }
 
 struct Kept {
@@ -114,17 +112,16 @@ pub struct Window {
     pub process: u32,
 }
 
-/// A plug-in whose window somebody wants. As long as there is this, its process is there.
+/// A plug-in whose window somebody wants.
 pub struct Editor {
     keeper: Arc<Keeper>,
     place: usize,
-    here: Weak<()>,
 }
 
 impl Editor {
     /// Opens its window, or finds the one that is open, and closes those of the other
-    /// plug-ins of its chain. Or closes it. Opening takes seconds, and up to a minute when
-    /// the plug-in hangs; nobody looks after its chain meanwhile (zbynekdrlik/astack#44).
+    /// plug-ins of its chain. Or closes it. Opening takes seconds. A plug-in that needs more
+    /// than ten ends its chain, which is then started again.
     ///
     /// # Errors
     ///
@@ -134,12 +131,7 @@ impl Editor {
         if !is_open {
             return self.keeper.close_window(self.place).map(|()| None);
         }
-        let opened = self.keeper.open_window(self.place);
-        // With this, the window goes too.
-        if self.here.strong_count() == 0 {
-            return Err(HostError::Down);
-        }
-        let opened = opened?;
+        let opened = self.keeper.open_window(self.place)?;
         Ok(Some(Window {
             handle: opened.handle,
             process: opened.process,
@@ -228,7 +220,6 @@ pub fn open(
         });
     Ok(Plugins {
         all: kept.collect::<Result<_, _>>()?,
-        here: Arc::default(),
     })
 }
 
@@ -309,7 +300,6 @@ impl Plugins {
         Some(Editor {
             keeper: Arc::clone(&kept.keeper),
             place,
-            here: Arc::downgrade(&self.here),
         })
     }
 
@@ -358,10 +348,13 @@ impl Plugins {
 }
 
 impl Drop for Plugins {
-    /// The chains end. Where one is switched whose start hangs, its thread has it until
-    /// that start is given up, and nobody waits so long.
+    /// The chains end, also one whose window is opened or that is started just now. Only
+    /// where a plug-in hangs while it is asked for something else, nobody waits so long.
     fn drop(&mut self) {
-        self.all.iter_mut().for_each(|kept| kept.switches.end());
+        for kept in &mut self.all {
+            kept.switches.end();
+            kept.keeper.end();
+        }
         let hangs = (0..ENDS).all(|_| {
             let is_busy = self.all.iter().any(|kept| kept.switches.is_busy());
             if is_busy {
@@ -370,7 +363,7 @@ impl Drop for Plugins {
             is_busy
         });
         if hangs {
-            tracing::error!("a chain of plug-ins is still being started, and is left alone");
+            tracing::error!("a chain of plug-ins does not end yet, and is left alone");
         }
     }
 }
@@ -384,11 +377,9 @@ fn passed_by(status: &Status, events: &[Event]) -> Option<&'static str> {
         Some(*how == Failure::TooSlow)
     };
     let rest = "they did not keep up and rest";
-    // Its keeper says that before it says which process it is.
-    let has_just_started = matches!(events.last(), Some(Event::Started { .. }));
     match (status, events.iter().rev().find_map(is_slow)) {
         (_, Some(false)) => Some(AGAIN),
-        (Status { process: None, .. }, _) if !has_just_started => Some(AGAIN),
+        (Status { process: None, .. }, _) => Some(AGAIN),
         (Status { resting: true, .. }, _) | (_, Some(true)) => Some(rest),
         _ => None,
     }
@@ -430,7 +421,8 @@ mod tests {
             (Some(1), false, vec![Event::Missed { quanta: 1 }], None),
             (None, true, vec![], again),
             (Some(1), true, vec![], rest),
-            (None, false, vec![started()], None),
+            // It has ended since it said so.
+            (None, false, vec![started()], again),
             (
                 None,
                 false,

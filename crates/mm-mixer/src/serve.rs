@@ -217,6 +217,9 @@ mod tests {
             because: None,
             passed_by: BTreeSet::new(),
             unsaved: None,
+            settings: crate::Begun::default(),
+            crashes: 0,
+            counts: None,
         };
         let beside = Beside {
             keys: Keys::new("a-key-that-only-this-test-has".into(), None).unwrap(),

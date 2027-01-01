@@ -39,7 +39,9 @@ const SILENCE: f64 = f64::NEG_INFINITY;
 const COMPUTER_FILE: &str = "site/computer.toml";
 const HALL_FILE: &str = "site/hall.toml";
 const KEYS: &str = "site/keys.json";
+/// As an import out of the set leaves them. The mixer writes its own beside them.
 const SETTINGS: &str = "data/settings.json";
+const OWN_SETTINGS: &str = concat!("data/settings.", env!("CARGO_PKG_VERSION"), ".json");
 const ON: &str = "data/on.json";
 const HALL: &str = r#"
 name = "Test"
@@ -159,9 +161,11 @@ impl Stage {
         installed.unwrap().setup
     }
 
+    /// What the mixer has written, and until then what there was.
     fn settings(&self) -> Settings {
-        let text = std::fs::read(self.path(SETTINGS)).unwrap();
-        serde_json::from_slice(&text).unwrap()
+        let text = std::fs::read(self.path(OWN_SETTINGS));
+        let text = text.or_else(|_| std::fs::read(self.path(SETTINGS)));
+        serde_json::from_slice(&text.unwrap()).unwrap()
     }
 
     /// What the mixer or the sound wrote into its log.
@@ -903,6 +907,70 @@ async fn settings_are_kept_while_it_plays_and_it_comes_back_with_them() {
     hall.hand.until_heard(VOICE, SILENCE).await;
 }
 
+/// The version after this one has written something that this one does not know.
+#[tokio::test]
+async fn an_update_that_is_taken_back_leaves_settings_to_play_with() {
+    let stage = Stage::new();
+    let before = std::fs::read_to_string(stage.path(SETTINGS)).unwrap();
+    let newer = "data/settings.99.0.0.json";
+    let unknown = before.replacen("{", "{\"new\":1,", 1);
+    stage.write(newer, &unknown);
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    // The hall sounds as it did before the update.
+    let begun = hall.mixer.status().settings;
+    let why = begun.newer.unwrap();
+    assert!(why.contains("settings.99.0.0.json: "), "{why}");
+    assert_eq!((&*begun.file, begun.own), ("settings.json", None));
+    hall.hand.all(vec![("band", What::Mute(true))]).await;
+    hall.end().await;
+    assert!(stage.settings().strips["band"].muted);
+    let text = |file| std::fs::read_to_string(stage.path(file)).unwrap();
+    assert_eq!((text(SETTINGS), text(newer)), (before, unknown));
+    // From now on its own ones are the last.
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, SILENCE).await;
+    let begun = hall.mixer.status().settings;
+    let own = OWN_SETTINGS.trim_start_matches("data/");
+    assert_eq!((&*begun.file, begun.newer), (own, None));
+    hall.end().await;
+    // And when another one that it can read has written since, something may be missing in that.
+    stage.write(newer, &text(SETTINGS));
+    let hall = Hall::new(&stage).await;
+    let begun = hall.mixer.status().settings;
+    assert_eq!(begun.file, "settings.99.0.0.json");
+    assert_eq!(begun.own.as_deref(), Some(own));
+}
+
+/// It reads, but the version after this one allows more.
+#[test]
+fn settings_that_do_not_fit_are_passed_by() {
+    let stage = Stage::new();
+    let mut settings = stage.settings();
+    settings.strips.get_mut("band").unwrap().fader_db = Some(99.0);
+    let newer = "data/settings.99.0.0.json";
+    stage.write(newer, &serde_json::to_string(&settings).unwrap());
+    let begun = Mixer::start(stage.setup()).unwrap().status().settings;
+    assert_eq!(begun.file, "settings.json");
+    let why = begun.newer.unwrap();
+    assert!(
+        why.starts_with("settings.99.0.0.json: ") && why.contains("99 dB"),
+        "{why}"
+    );
+}
+
+/// Somebody has changed the set-up file. What is heard then is for them to say, and not
+/// what there was some time ago.
+#[test]
+fn settings_of_another_set_up_are_told_and_not_passed_by() {
+    let stage = Stage::new();
+    let mut settings = stage.settings();
+    settings.strips.remove("band").unwrap();
+    stage.write(OWN_SETTINGS, &serde_json::to_string(&settings).unwrap());
+    let told = Mixer::start(stage.setup()).err().unwrap().to_string();
+    assert!(told.contains("strip band is not set"), "{told}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sound_that_hangs_is_started_again() {
@@ -939,8 +1007,15 @@ fn what_is_missing_is_told() {
     let why = |stage: &Stage| Mixer::start(stage.setup()).err().unwrap().to_string();
     let stage = Stage::new();
     stage.write(SETTINGS, "{");
-    let told = why(&stage);
-    assert!(told.starts_with("the settings do not read ("), "{told}");
+    // At every start, as it stays where it is.
+    for _ in 0..2 {
+        let told = why(&stage);
+        assert!(
+            told.contains("no settings that can be used")
+                && told.contains("settings.json: it ends"),
+            "{told}"
+        );
+    }
     let stage = Stage::new();
     std::fs::remove_file(stage.path(SETTINGS)).unwrap();
     let told = why(&stage);
@@ -1039,10 +1114,22 @@ async fn it_has_nothing_until_it_is_switched_on() {
         .until("the plug-in runs", |state| eq(state) == DeviceState::Runs)
         .await;
     hall.hand.until_ready().await;
-    let status = status(&hall.address).await;
+    let mut status = status(&hall.address).await;
+    // A computer with much to do may be late.
+    let counts = status.as_object_mut().unwrap().remove("counts").unwrap();
+    assert!(counts["late"].is_u64(), "{counts}");
+    let written = status["settings"].as_object_mut().unwrap();
+    let written = written.remove("written").unwrap();
+    // Down to the second, as 2027-01-01T20:44:10Z.
+    let written = written.as_str().unwrap();
+    assert!(
+        written.starts_with("20") && written.len() == 20,
+        "{written}"
+    );
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
-        "passed_by": [], "unsaved": null,
+        "passed_by": [], "unsaved": null, "crashes": 0,
+        "settings": {"file": "settings.json", "newer": null, "own": null},
     });
     assert_eq!(status, wanted);
     // Once more changes nothing.
@@ -1061,6 +1148,7 @@ async fn it_has_nothing_until_it_is_switched_on() {
     assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
     let status = hall.mixer.status();
     assert!(!status.on && !status.plays && status.because == because());
+    assert_eq!((status.crashes, status.counts), (0, None));
     let state = hall.hand.until("it is told", |state| !state.mixer.ready);
     assert_eq!(eq(&*state.await), off);
     hall.end().await;
