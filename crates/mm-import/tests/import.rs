@@ -915,11 +915,13 @@ fn a_strip_of_a_track_that_is_not_there_is_told() {
     );
 }
 
+/// A strip in front of the output.
+const REVERB: &str = "[[strip]]\nid = \"reverb\"\nname = \"Reverb\"\nkind = \"bus\"\n\
+                      strips = [\"voice@after-mute\"]\n\n[[output]]";
+
 /// The set-up file with a strip that takes the place of no track by itself.
 fn with_reverb() -> Site {
-    let reverb = "[[strip]]\nid = \"reverb\"\nname = \"Reverb\"\nkind = \"bus\"\n\
-                  strips = [\"voice@after-mute\"]\n\n[[output]]";
-    Site::parse(&SITE.replace("[[output]]", reverb)).unwrap()
+    Site::parse(&SITE.replace("[[output]]", REVERB)).unwrap()
 }
 
 /// Settings of these strips, written by hand for the track at this address.
@@ -988,6 +990,21 @@ fn what_is_written_by_hand_has_one_place() {
         }),
         ["tracks 3: it is not in the set that its settings were read from"]
     );
+}
+
+#[test]
+fn what_is_written_by_hand_is_no_return() {
+    let mut set = set();
+    set.tracks[3].is_return = true;
+    set.sends_before_fader.push(false);
+    let hand = by_hand("return_tracks 0", &["reverb"]);
+    let site = SITE.replace("return_tracks 0", "return_tracks 1");
+    let site = site.replace("[[output]]", REVERB);
+    let error = mm_import::import(&set, &Site::parse(&site).unwrap(), &BTreeMap::new(), &hand);
+    let error = error.unwrap_err();
+    let told = "return_tracks 0: a return cannot be written by hand, as what is sent to it is \
+                not compared";
+    assert!(error.problems().contains(&told.to_owned()), "{error}");
 }
 
 #[test]

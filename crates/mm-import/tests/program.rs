@@ -108,6 +108,13 @@ fn settings_written_by_hand_hold_as_long_as_their_track() {
         text(&told.stderr).trim_end(),
         "tracks 1: DeviceChain/Mixer/Volume/Manual is 2 and was 1"
     );
+
+    // Of two sets it says which one cannot be read.
+    let by_hand = by_hand.replace("read.als", "site.toml");
+    let told = call_by_hand(SET, &site, "", Some(&by_hand));
+    assert_eq!(told.status.code(), Some(1));
+    let told = text(&told.stderr);
+    assert!(told.contains("site.toml: this is no set of Live"), "{told}");
 }
 
 #[test]

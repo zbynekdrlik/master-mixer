@@ -114,6 +114,10 @@ pub fn import(
 
 /// Why what is written by hand does not hold any more.
 fn not_as_it_was(hand: &ByHand, address: &str, track: &Track) -> Vec<String> {
+    if track.is_return {
+        let problem = "a return cannot be written by hand, as what is sent to it is not compared";
+        return vec![problem.to_owned()];
+    }
     let was = ways::addresses(&hand.as_in);
     let Some((_, was)) = was.iter().find(|(there, _)| there == address) else {
         return vec!["it is not in the set that its settings were read from".to_owned()];

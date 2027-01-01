@@ -58,7 +58,7 @@ fn text(file: &Path) -> Result<String, String> {
 
 fn set_in(file: &Path) -> Result<Set, Box<dyn Error>> {
     let set = std::fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
-    Ok(Set::read(&set)?)
+    Ok(Set::read(&set).map_err(|error| format!("{}: {error}", file.display()))?)
 }
 
 fn by_hand(file: &Path) -> Result<BTreeMap<String, ByHand>, Box<dyn Error>> {

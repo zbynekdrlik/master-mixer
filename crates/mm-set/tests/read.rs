@@ -551,6 +551,15 @@ fn what_became_another_in_a_track_is_told() {
             "{chain}/Devices/Gate/Threshold/Manual is nothing and was 0.1"
         )]
     );
+    // What a device of Max keeps is a text.
+    let kept = |text: &str| with("<Branches>", &format!("<Blob>{text}</Blob><Branches>"));
+    let (one, other) = (kept("1A"), kept("\n 1B "));
+    assert_eq!(
+        other.tracks[0].changes(&one.tracks[0]),
+        [format!("{rack}/Blob has another text")]
+    );
+    let (one, other) = (kept("1A 2B"), kept("\n 1A\n 2B "));
+    assert_eq!(other.tracks[0].changes(&one.tracks[0]), [""; 0]);
 }
 
 #[test]
@@ -561,6 +570,11 @@ fn what_says_nothing_of_the_sound_is_no_change() {
         (r#"<StereoGain Id="1">"#, r#"<StereoGain Id="7">"#),
         (r#"<LomId Value="0" />"#, r#"<LomId Value="5" />"#),
         (r#"<UserName Value="Trim" />"#, r#"<UserName Value="In" />"#),
+        // Somebody clicked on it.
+        (
+            "<Branches>",
+            r#"<IsSelected Value="true" /><MacroColor.3 Value="5" /><Branches>"#,
+        ),
         // The state of a plug-in.
         ("1A0B", "1A0C"),
         // Where the file of a device lies.

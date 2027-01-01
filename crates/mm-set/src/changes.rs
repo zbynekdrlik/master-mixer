@@ -3,13 +3,45 @@
 use crate::besides::LOOKS;
 use crate::xml::Element;
 
-/// Live writes them anew when it looks for the file of a device in other places. The
-/// file's name and size stand beside them.
+/// What is shown, and what is selected in it. Beside [`LOOKS`], which a device has too.
+const SHOWN: [&str; 26] = [
+    "AreAdditionalAutomationLanesFolded",
+    "AreDevicesVisible",
+    "AreMacroControlsVisible",
+    "AreMacroVariationsControlsVisible",
+    "AreTakeLanesFolded",
+    "BranchesSplitterProportion",
+    "ChainSelectorRelativePosition",
+    "Color",
+    "IsBranchesListVisible",
+    "IsContentSelectedInDocument",
+    "IsHighlightedInSessionView",
+    "IsOutputCurveVisible",
+    "IsRangesEditorVisible",
+    "IsReturnBranchesListVisible",
+    "IsSelected",
+    "LaneHeight",
+    "MacroColor",
+    "PreferredContentViewMode",
+    "SelectedBand",
+    "SelectedDevice",
+    "SelectedEnvelope",
+    "SessionViewBranchWidth",
+    "ShowBranchesInSessionMixer",
+    "TrackUnfolded",
+    "ViewStateSessionTrackWidth",
+    "ViewsToRestoreWhenUnfolding",
+];
+
+/// Live writes them anew when it looks for the file of a device in other places. Its
+/// size, its checksum and its date stand beside them.
 const PLACES: [&str; 3] = ["Path", "RelativePath", "RelativePathType"];
 
-/// What is another in `now` than it `was`, in words: whatever has a value in the file,
-/// whether anybody knows what it does or not. The states of plug-ins are not compared:
-/// some save more than what they do to the sound.
+/// The state of a plug-in. Some save more than what they do to the sound.
+const STATE: &str = "Vst3Preset";
+
+/// What is another in `now` than it `was`, in words: whatever has a value or a text in
+/// the file, whether anybody knows what it does or not.
 pub(crate) fn changes(was: &Element, now: &Element) -> Vec<String> {
     let mut found = Vec::new();
     compare(was, now, "", &mut found);
@@ -21,6 +53,10 @@ fn compare(was: &Element, now: &Element, at: &str, found: &mut Vec<String>) {
     if one != other {
         let word = |value: Option<&str>| value.unwrap_or("nothing").to_owned();
         found.push(format!("{at} is {} and was {}", word(other), word(one)));
+    }
+    // Around its parts an element has the spaces of their lines.
+    if !(was.text.split_whitespace()).eq(now.text.split_whitespace()) {
+        found.push(format!("{at} has another text"));
     }
     let (one, other) = (parts(was), parts(now));
     if !(one.iter().map(|part| &part.tag)).eq(other.iter().map(|part| &part.tag)) {
@@ -45,7 +81,10 @@ fn compare(was: &Element, now: &Element, at: &str, found: &mut Vec<String>) {
 
 fn parts(element: &Element) -> Vec<&Element> {
     let tells = |part: &&Element| {
-        !LOOKS.contains(&part.tag.as_str()) && !PLACES.contains(&part.tag.as_str())
+        // Live counts some of them, such as `MacroColor.0`.
+        let name = part.tag.split('.').next().unwrap_or_default();
+        let mut no_sound = LOOKS.iter().chain(&SHOWN).chain(&PLACES);
+        name != STATE && !no_sound.any(|known| *known == name)
     };
     element.children.iter().filter(tells).collect()
 }
