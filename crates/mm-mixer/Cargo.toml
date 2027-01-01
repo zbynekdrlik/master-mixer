@@ -23,7 +23,8 @@ mm-sound = { path = "../mm-sound" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1"
 tracing = "0.1"
 wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
 wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
@@ -36,6 +37,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 astack-dynamics.workspace = true
 astack-testplug.workspace = true
 tempfile = "3"
+tokio = { version = "1", features = ["io-util"] }
 wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0", features = ["follow", "serve"] }
 
 [target.'cfg(windows)'.dev-dependencies]

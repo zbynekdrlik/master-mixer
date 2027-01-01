@@ -1,14 +1,15 @@
 //! The mixer of the hall. This file is three programs: the server, the sound and the
 //! processes of the plug-ins, which the server starts.
 
+// Its tasks start it where somebody works, and no window comes up for it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::error::Error;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
-use mm_mixer::{Mixer, Setup};
-use mm_sound::Card;
+use clap::{Parser, Subcommand};
+use mm_mixer::{Installed, Mixer};
 use tokio::net::TcpListener;
 
 const LOG: &str = "info";
@@ -18,8 +19,9 @@ const LOG: &str = "info";
 struct Arguments {
     #[command(subcommand)]
     role: Option<Role>,
-    #[command(flatten)]
-    server: Option<Server>,
+    /// The folder with what it is made of: site, data and logs
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -32,49 +34,14 @@ enum Role {
     },
 }
 
-#[derive(Args)]
-struct Server {
-    /// The set-up file
-    #[arg(long)]
-    set_up: PathBuf,
-    /// The settings. They are written there as they change
-    #[arg(long)]
-    settings: PathBuf,
-    /// Where a plug-in is installed, by the name it has in the set-up file
-    #[arg(long = "plugin", value_name = "NAME=FILE", value_parser = pair)]
-    plugins: Vec<(String, PathBuf)>,
-    /// Where surfaces are answered
-    #[arg(long, value_name = "ADDRESS:PORT")]
-    listen: SocketAddr,
-    /// The file with the keys of those that are let in:
-    /// {"write": "a key", "read": "another"}
-    #[arg(long, value_name = "FILE")]
-    keys: PathBuf,
-    /// The ASIO driver of the card. Without one a clock calls for the sound, and
-    /// nobody hears it
-    #[arg(long)]
-    card: Option<String>,
-    /// What every input hears all the time where there is no card, up to 1
-    #[arg(long, default_value_t = 0.0, conflicts_with = "card")]
-    hears: f32,
-    /// The folder of the logs. Without one they go to the console
-    #[arg(long)]
-    log: Option<PathBuf>,
-}
-
-fn pair(words: &str) -> Result<(String, PathBuf), String> {
-    let (name, file) = words.split_once('=').ok_or("there is no = in it")?;
-    Ok((name.to_owned(), file.into()))
-}
-
 fn main() -> ExitCode {
     if let Some(code) = astack_host::run_if_helper() {
         return code;
     }
     let arguments = Arguments::parse();
-    let ended = match (arguments.role, arguments.server) {
+    let ended = match (arguments.role, arguments.root) {
         (Some(Role::Sound { log }), _) => sound(log),
-        (None, Some(server)) => serve(server),
+        (None, Some(root)) => serve(&root),
         (None, None) => Err("nothing was said to play".into()),
     };
     match ended {
@@ -96,44 +63,29 @@ fn sound(log: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     Ok(ended?)
 }
 
-fn serve(server: Server) -> Result<(), Box<dyn Error>> {
-    let log = server.log;
-    let _log = wstack_log::start("mixer", env!("CARGO_PKG_VERSION"), log.as_deref(), LOG)?;
-    let card = match server.card {
-        Some(driver) => Card::Asio(driver),
-        None => Card::Clock {
-            hears: server.hears,
-        },
-    };
-    let setup = Setup {
-        program: std::env::current_exe()?,
-        set_up: server.set_up,
-        settings: server.settings,
-        plugins: server.plugins,
-        card,
-        log,
-    };
-    let ended = play(setup, server.listen, &server.keys);
+fn serve(root: &Path) -> Result<(), Box<dyn Error>> {
+    let log = mm_mixer::logs(root);
+    let _log = wstack_log::start("mixer", env!("CARGO_PKG_VERSION"), Some(&log), LOG)?;
+    let ended = play(root);
     if let Err(error) = &ended {
         tracing::error!(%error, "the mixer ends");
     }
     ended
 }
 
-fn play(setup: Setup, listen: SocketAddr, keys: &Path) -> Result<(), Box<dyn Error>> {
-    let keys = mm_mixer::keys(keys)?;
+fn play(root: &Path) -> Result<(), Box<dyn Error>> {
+    let installed = Installed::read(root, std::env::current_exe()?)?;
+    let keys = mm_mixer::keys(&installed.keys)?;
     let runtime = tokio::runtime::Runtime::new()?;
     // Before the sound: a second mixer must not get as far as the card.
-    let listener = runtime.block_on(TcpListener::bind(listen))?;
-    let mixer = Mixer::start(setup)?;
+    let listener = runtime.block_on(TcpListener::bind(installed.listen))?;
+    let mixer = Mixer::start(installed.setup)?;
     runtime.block_on(async {
         tokio::select! {
             ended = mixer.serve(listener, keys) => ended?,
-            told = mm_mixer::told_to_end() => {
-                told?;
-                tracing::info!("the mixer is told to end");
-            }
+            told = mm_mixer::told_to_end() => told?,
         }
+        tracing::info!("the mixer was told to end");
         Ok(())
     })
 }

@@ -1,15 +1,28 @@
 //! The mixer in the network.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
 
-use axum::Router;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::StatusCode;
+use axum::http::header::ORIGIN;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::serve::ListenerExt;
+use axum::{Json, Router};
 use serde::Deserialize;
 use tokio::net::TcpListener;
+use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Keys, WeakKey};
 
-use crate::Mixer;
+use crate::server::Event;
+use crate::{Mixer, Status};
+
+/// What was answered when the mixer ends is sent in this time.
+const SENT: Duration = Duration::from_millis(100);
 
 /// Why nobody can be let in.
 #[derive(Debug, thiserror::Error)]
@@ -56,15 +69,97 @@ pub fn keys(file: &Path) -> Result<Keys, KeyError> {
     Keys::new(written.write, written.read).map_err(|weak| KeyError::Weak(at(), weak))
 }
 
+/// What is asked beside the surfaces: by the installer, and by whoever lets the mixer
+/// play in the place of another program or the other way round.
+#[derive(Clone)]
+struct Beside {
+    status: watch::Receiver<Status>,
+    events: Sender<Event>,
+}
+
+impl Beside {
+    fn router(self) -> Router {
+        Router::new()
+            .route(
+                "/api/on",
+                post(async |State(to): State<Self>| to.switch(true).await),
+            )
+            .route(
+                "/api/off",
+                post(async |State(to): State<Self>| to.switch(false).await),
+            )
+            .route("/api/stop", post(async |State(to): State<Self>| to.stop()))
+            .layer(middleware::from_fn(only_from_here))
+            .route(
+                "/api/status",
+                get(async |State(to): State<Self>| to.status()),
+            )
+            .with_state(self)
+    }
+
+    fn status(&self) -> Response {
+        Json(self.status.borrow().clone()).into_response()
+    }
+
+    /// Off is answered when the sound has ended and the card is free; on at once.
+    async fn switch(&self, on: bool) -> Response {
+        let (done, is_done) = oneshot::channel();
+        // Without a server its answer never comes, which is an answer too.
+        let _ = self.events.send(Event::Switch(on, done));
+        match is_done.await {
+            Ok(Ok(())) => self.status(),
+            Ok(Err(why)) => (StatusCode::INTERNAL_SERVER_ERROR, why).into_response(),
+            Err(_) => gone(),
+        }
+    }
+
+    /// The program ends, as it does when it is told to in its console.
+    fn stop(&self) -> Response {
+        match self.events.send(Event::End) {
+            Ok(()) => self.status(),
+            Err(_) => gone(),
+        }
+    }
+}
+
+fn gone() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, "the mixer ends").into_response()
+}
+
+async fn only_from_here(
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let is_page = request.headers().contains_key(ORIGIN);
+    if !may_switch(from.ip(), is_page) {
+        tracing::warn!(%from, is_page, asked = %request.uri(), "refused");
+        let why = "only a program on the mixer's own computer may do this";
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
+    next.run(request).await
+}
+
+/// Until wstack says whose key may write (zbynekdrlik/wstack#96), only this computer
+/// itself may, and no page that somebody has open on it.
+fn may_switch(from: IpAddr, is_page: bool) -> bool {
+    !is_page && from.to_canonical().is_loopback()
+}
+
 impl Mixer {
-    /// Answers surfaces as long as there is a mixer.
+    /// Answers surfaces as long as there is a mixer, or until somebody ends it through
+    /// the network.
     ///
     /// # Errors
     ///
     /// Says why it ends.
     pub async fn serve(&self, listener: TcpListener, keys: Keys) -> Result<(), ServeError> {
         tracing::info!(address = %listener.local_addr()?, "surfaces are answered");
-        let router = self.desk.router(keys, &[], Router::new());
+        let beside = Beside {
+            status: self.status.clone(),
+            events: self.events.clone(),
+        };
+        let router = self.desk.router(keys, &[], beside.router());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
         // Else an answer waits until more is to be sent.
         let listener = listener.tap_io(|stream| {
@@ -75,8 +170,33 @@ impl Mixer {
         let mut runs = self.runs.clone();
         tokio::select! {
             ended = async { axum::serve(listener, service).await } => Ok(ended?),
-            // Nothing is ever said there, so this is its end.
-            _ = runs.changed() => Err(ServeError::Ended),
+            ended = async { runs.wait_for(|has_ended| *has_ended).await.is_ok() } => {
+                if !ended {
+                    return Err(ServeError::Ended);
+                }
+                tokio::time::sleep(SENT).await;
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_program_on_this_computer_may_switch() {
+        for (from, is_page, may) in [
+            ("127.0.0.1", false, true),
+            ("::1", false, true),
+            ("::ffff:127.0.0.1", false, true),
+            ("127.0.0.1", true, false),
+            ("192.0.2.7", false, false),
+            ("::ffff:192.0.2.7", false, false),
+        ] {
+            assert_eq!(may_switch(from.parse().unwrap(), is_page), may, "{from}");
         }
     }
 }

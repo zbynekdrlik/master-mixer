@@ -1,5 +1,6 @@
 //! The mixer as the card calls it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,8 @@ use mm_site::{Site, Source};
 /// decibels too loud on its way.
 const SHUT_MS: u64 = 10;
 const OPENS_MS: u64 = 5;
+/// So long it closes at the end, as a fader that is pulled down.
+const CLOSES_MS: u64 = 10;
 /// When the last plug-ins have to be back, as a part of a block's time, and how much
 /// of it each wave behind another one has. On the hall's computer, of 1333 µs, four
 /// microphones with dfb and Pro-Q 4 take 1005 at most and a wave of Pro-Q 4 takes 123
@@ -25,6 +28,30 @@ pub(crate) type Home = Arc<Mutex<Option<Sound>>>;
 
 fn lock(home: &Home) -> MutexGuard<'_, Option<Sound>> {
     home.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The end, as the card's thread and whoever wants it tell each other.
+#[derive(Clone, Default)]
+pub(crate) struct Curtain(Arc<(AtomicBool, AtomicBool)>);
+
+impl Curtain {
+    /// The outputs close from the next block on.
+    pub fn close(&self) {
+        self.0.0.store(true, Ordering::Relaxed);
+    }
+
+    fn closes(&self) -> bool {
+        self.0.0.load(Ordering::Relaxed)
+    }
+
+    fn fell(&self) {
+        self.0.1.store(true, Ordering::Relaxed);
+    }
+
+    /// A whole block was silent.
+    pub fn is_closed(&self) -> bool {
+        self.0.1.load(Ordering::Relaxed)
+    }
 }
 
 /// Which channels of the card the mixer has, counted from 0, and which strip hears
@@ -81,11 +108,21 @@ pub(crate) struct Hall {
     played: u64,
     shut: u64,
     opens: u64,
+    curtain: Curtain,
+    /// How many frames it takes to close, and how many of them are left.
+    closes: u64,
+    left: u64,
 }
 
 impl Hall {
     /// Takes the sound from home, for a card that was opened so.
-    pub fn leave(home: &Home, cables: &Cables, site: &Site, card: &Opened) -> Result<Self, String> {
+    pub fn leave(
+        home: &Home,
+        cables: &Cables,
+        site: &Site,
+        card: &Opened,
+        curtain: &Curtain,
+    ) -> Result<Self, String> {
         let has = (card.rate.round() as u32, card.buffer_frames as usize);
         if has != (site.rate, site.block) {
             return Err(format!(
@@ -95,6 +132,7 @@ impl Hall {
         }
         let sound = lock(home).take().ok_or("another card has the sound")?;
         let waits = waits(sound.engine.waves(), site.rate, site.block);
+        let frames = |ms| u64::from(site.rate) * ms / 1000;
         Ok(Self {
             until: Vec::with_capacity(waits.len()),
             sound: Some(sound),
@@ -102,14 +140,31 @@ impl Hall {
             cables: cables.clone(),
             waits,
             played: 0,
-            shut: u64::from(site.rate) * SHUT_MS / 1000,
-            opens: u64::from(site.rate) * OPENS_MS / 1000,
+            shut: frames(SHUT_MS),
+            opens: frames(OPENS_MS),
+            curtain: curtain.clone(),
+            closes: frames(CLOSES_MS),
+            left: frames(CLOSES_MS),
         })
     }
 
     /// How far it is open at a frame since the start, out of `opens`.
     fn opening(&self, frame: u64) -> u64 {
         frame.saturating_sub(self.shut).min(self.opens)
+    }
+}
+
+impl Hall {
+    fn close(&mut self, block: &mut Block<'_>) {
+        if self.left == 0 {
+            self.curtain.fell();
+        }
+        for nth in 0..block.outputs() {
+            for (gone, sample) in (1..).zip(block.output(nth)) {
+                *sample *= self.left.saturating_sub(gone) as f64 / self.closes as f64;
+            }
+        }
+        self.left = self.left.saturating_sub(block.frames() as u64);
     }
 }
 
@@ -152,6 +207,9 @@ impl Process for Hall {
                     *sample *= self.opening(frame) as f64 / self.opens as f64;
                 }
             }
+        }
+        if self.curtain.closes() {
+            self.close(block);
         }
     }
 }
@@ -271,7 +329,8 @@ mod tests {
     #[test]
     fn it_is_shut_at_first_and_then_plays_what_the_strips_hear() {
         let (site, home, cables) = start();
-        let mut hall = Hall::leave(&home, &cables, &site, &opened(&cables)).unwrap();
+        let mut hall =
+            Hall::leave(&home, &cables, &site, &opened(&cables), &Curtain::default()).unwrap();
         let heard = play(&mut hall, 20);
         let [left, right, voice, pilot, again] = &heard[..] else {
             unreachable!("five channels")
@@ -290,21 +349,50 @@ mod tests {
     }
 
     #[test]
+    fn at_the_end_it_closes_as_a_fader_does() {
+        let (site, home, cables) = start();
+        let curtain = Curtain::default();
+        let mut hall = Hall::leave(&home, &cables, &site, &opened(&cables), &curtain).unwrap();
+        let before = play(&mut hall, 20);
+        assert!((before[1][20 * BLOCK - 1] - 0.5).abs() < 1e-9);
+        curtain.close();
+        // 960 frames, which end in the eighth block.
+        let heard = play(&mut hall, 8);
+        assert!(!curtain.is_closed(), "nothing of it was silent");
+        for sound in &heard {
+            assert_eq!(sound[959..], [0.0; 65]);
+        }
+        assert!((heard[1][479] - 0.25).abs() < 1e-9, "{}", heard[1][479]);
+        let steps = heard[1].windows(2).map(|pair| pair[0] - pair[1]);
+        let largest = steps.fold(0.5 - heard[1][0], f64::max);
+        assert!(largest < 0.001, "{largest}");
+        assert!(
+            play(&mut hall, 1)
+                .iter()
+                .all(|sound| *sound == [0.0; BLOCK])
+        );
+        assert!(curtain.is_closed());
+    }
+
+    #[test]
     fn the_sound_goes_from_one_card_to_the_next() {
         let (site, home, cables) = start();
         let card = opened(&cables);
-        let first = Hall::leave(&home, &cables, &site, &card).unwrap();
-        let why = Hall::leave(&home, &cables, &site, &card).err().unwrap();
+        let first = Hall::leave(&home, &cables, &site, &card, &Curtain::default()).unwrap();
+        let why = Hall::leave(&home, &cables, &site, &card, &Curtain::default())
+            .err()
+            .unwrap();
         assert_eq!(why, "another card has the sound");
         drop(first);
-        let mut second = Hall::leave(&home, &cables, &site, &card).unwrap();
+        let mut second = Hall::leave(&home, &cables, &site, &card, &Curtain::default()).unwrap();
         assert!(play(&mut second, 20)[0][1900] > 0.24);
     }
 
     #[test]
     fn plug_ins_are_waited_for_from_the_beginning_of_a_block() {
         let (site, home, cables) = start();
-        let mut hall = Hall::leave(&home, &cables, &site, &opened(&cables)).unwrap();
+        let mut hall =
+            Hall::leave(&home, &cables, &site, &opened(&cables), &Curtain::default()).unwrap();
         hall.waits = vec![Duration::from_secs(100), Duration::from_secs(200)];
         let now = Instant::now();
         play(&mut hall, 2);
@@ -324,14 +412,16 @@ mod tests {
                 buffer_frames,
                 ..opened(&cables)
             };
-            let why = Hall::leave(&home, &cables, &site, &card).err().unwrap();
+            let why = Hall::leave(&home, &cables, &site, &card, &Curtain::default())
+                .err()
+                .unwrap();
             assert_eq!(
                 why,
                 format!("{told}, and the mixer is made for 128 at 96000")
             );
         }
         // It stayed at home.
-        Hall::leave(&home, &cables, &site, &opened(&cables)).unwrap();
+        Hall::leave(&home, &cables, &site, &opened(&cables), &Curtain::default()).unwrap();
     }
 
     #[test]

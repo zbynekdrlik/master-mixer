@@ -136,6 +136,7 @@ mod tests {
             program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/prints.sh").into(),
             set_up: "".into(),
             settings: "".into(),
+            on: "".into(),
             plugins: Vec::new(),
             card: Card::Clock { hears: 0.0 },
             log: None,
