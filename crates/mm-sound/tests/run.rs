@@ -202,3 +202,12 @@ fn what_cannot_begin_says_why() {
         assert!(error.to_string().starts_with(why), "{error}");
     }
 }
+
+#[test]
+fn it_ends_when_nobody_listens() {
+    let first = ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 })));
+    let Played { to, from, ended } = Played::new(&first);
+    drop(from);
+    ended.join().unwrap().unwrap();
+    drop(to);
+}

@@ -1135,6 +1135,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm-mixer"
+version = "0.2.0"
+dependencies = [
+ "astack-host",
+ "astack-testplug",
+ "clap",
+ "mm-mix",
+ "mm-plugins",
+ "mm-settings",
+ "mm-site",
+ "mm-sound",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "wstack-keep",
+ "wstack-log",
+]
+
+[[package]]
 name = "mm-play"
 version = "0.2.0"
 dependencies = [
@@ -2727,6 +2747,25 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+
+[[package]]
+name = "wstack-keep"
+version = "0.32.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.32.0#5e7e4409cb890726ef475af6b40466ab60bf6411"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "wstack-log"
+version = "0.32.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.32.0#5e7e4409cb890726ef475af6b40466ab60bf6411"
+dependencies = [
+ "tracing",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "x11rb"

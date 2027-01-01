@@ -1,6 +1,6 @@
 //! From the first line to the last.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -37,7 +37,7 @@ pub enum SoundError {
     Fault,
 }
 
-/// Plays what the first line says until `from` ends.
+/// Plays what the first line says until `from` or `to` ends.
 ///
 /// # Errors
 ///
@@ -77,7 +77,11 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
                 }
             }
         })?;
-    follow(&asks, controls, &site, &played, &mut to)
+    match follow(&asks, controls, &site, &played, &mut to) {
+        // Nobody listens any more, which may be seen before nobody speaks any more.
+        Err(SoundError::Pipe(error)) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        ended => ended,
+    }
 }
 
 fn follow(

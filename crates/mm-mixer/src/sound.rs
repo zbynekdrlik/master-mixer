@@ -1,0 +1,107 @@
+//! The child with the sound.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use mm_sound::ToSound;
+
+use crate::{Event, Setup};
+
+/// The first argument of this program when it is the sound.
+pub const ROLE: &str = "sound";
+
+/// How long it may take to end by itself. A driver that is not closed properly may
+/// not open again.
+const ENDS: Duration = Duration::from_secs(3);
+const LOOK: Duration = Duration::from_millis(10);
+
+pub(crate) struct Sound {
+    child: Child,
+    /// Its input ends with this.
+    words: Option<Sender<ToSound>>,
+}
+
+impl Sound {
+    /// Starts it. What it says comes out of `events` under this number.
+    pub fn start(setup: &Setup, number: u64, events: Sender<Event>) -> std::io::Result<Self> {
+        let mut command = Command::new(&setup.program);
+        command.arg(ROLE);
+        if let Some(log) = &setup.log {
+            command.arg("--log").arg(log);
+        }
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn()?;
+        let (words, said) = mpsc::channel();
+        if let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) {
+            // Threads of their own, as one that hangs takes nothing.
+            std::thread::spawn(move || write(to, &said));
+            std::thread::spawn(move || {
+                for line in BufReader::new(from).lines().map_while(Result::ok) {
+                    match serde_json::from_str(&line) {
+                        Ok(word) => drop(events.send(Event::Said(number, word))),
+                        // A driver may print too.
+                        Err(_) => tracing::warn!(line, "the sound said something else"),
+                    }
+                }
+                drop(events.send(Event::Ended(number)));
+            });
+        }
+        Ok(Self {
+            child,
+            words: Some(words),
+        })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn say(&self, word: ToSound) {
+        if let Some(words) = &self.words {
+            // When it is gone, its end is on its way here.
+            let _ = words.send(word);
+        }
+    }
+
+    /// Ends it, and says how it ended.
+    pub fn end(mut self) -> String {
+        self.close()
+    }
+
+    fn close(&mut self) -> String {
+        self.words = None;
+        let until = Instant::now() + ENDS;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return status.to_string(),
+                Ok(None) if Instant::now() < until => std::thread::sleep(LOOK),
+                _ => break,
+            }
+        }
+        let killed = self.child.kill().and_then(|()| self.child.wait());
+        killed.map_or_else(|error| error.to_string(), |_| "it was killed".to_owned())
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn write(mut to: ChildStdin, words: &Receiver<ToSound>) {
+    for word in words {
+        let line = match serde_json::to_string(&word) {
+            Ok(line) => line,
+            Err(error) => {
+                tracing::error!(%error, "a word to the sound cannot be written");
+                continue;
+            }
+        };
+        if writeln!(to, "{line}").and_then(|()| to.flush()).is_err() {
+            return;
+        }
+    }
+}

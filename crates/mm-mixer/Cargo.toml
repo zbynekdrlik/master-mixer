@@ -1,0 +1,30 @@
+[package]
+name = "mm-mixer"
+description = "The mixer of the hall: the server, and the sound and the plug-ins as its children"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-host.workspace = true
+clap = { version = "4", features = ["derive"] }
+mm-mix = { path = "../mm-mix" }
+mm-plugins = { path = "../mm-plugins" }
+mm-settings = { path = "../mm-settings" }
+mm-site = { path = "../mm-site" }
+mm-sound = { path = "../mm-sound" }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
+wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
+
+[dev-dependencies]
+astack-testplug.workspace = true
+tempfile = "3"
