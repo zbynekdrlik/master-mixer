@@ -266,6 +266,17 @@ mod tests {
 
         /// Plays so many blocks and takes what was heard only then.
         fn play(&mut self, blocks: usize) -> Vec<Heard> {
+            self.pass(blocks);
+            let told = self.listening.take(&mut self.controls).into_iter();
+            let heard = told.filter_map(|word| match word {
+                FromSound::Heard(heard) => Some(heard),
+                _ => None,
+            });
+            heard.collect()
+        }
+
+        /// Plays so many blocks, and nobody takes what was heard.
+        fn pass(&mut self, blocks: usize) {
             for _ in 0..blocks {
                 for nth in 1..=STRIPS {
                     let strip = self.controls.strip(&format!("s{nth}")).unwrap();
@@ -277,12 +288,6 @@ mod tests {
                 self.sound.engine.process(self.start, BLOCK, &[]);
                 self.start += BLOCK as u64;
             }
-            let told = self.listening.take(&mut self.controls).into_iter();
-            let heard = told.filter_map(|word| match word {
-                FromSound::Heard(heard) => Some(heard),
-                _ => None,
-            });
-            heard.collect()
         }
     }
 
@@ -346,6 +351,41 @@ mod tests {
         played.want(2..=SOUNDS + 1);
         (0..40).for_each(|_| drop(played.play(1)));
         assert_eq!(strips(played.play(1)), [9, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn nothing_of_the_place_before_is_heard_when_the_taker_was_held_up() {
+        for blocks in [1, 10, 29, 31, 45, 75] {
+            let mut played = Played::new();
+            played.want(5..=12);
+            (0..40).for_each(|_| drop(played.play(1)));
+            played.pass(blocks);
+            played.want(1..=8);
+            for heard in (0..60).flat_map(|_| played.play(1)) {
+                let loud = STEP * strip(&heard) as f32 + 1e-6;
+                assert!(
+                    heard.samples.iter().all(|sample| *sample <= loud),
+                    "{} after {blocks}",
+                    heard.at
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_that_stood_still_leaves_a_hole_as_long_as_that() {
+        let mut played = Played::new();
+        played.want(1..=1);
+        let before = played.play(1).remove(0);
+        let end = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < end {
+            assert_eq!(played.play(0), []);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let after = played.play(1).remove(0);
+        let stood = after.first - before.first;
+        assert!((9_500..90_000).contains(&stood), "{stood}");
+        assert!(before.began_us.abs_diff(after.began_us) < 20_000);
     }
 
     #[test]

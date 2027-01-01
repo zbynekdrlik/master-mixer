@@ -415,8 +415,11 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
                     from = given.sound[0].from;
                 }
                 Live::Frame(Frame::Loudness { places, .. }) => {
-                    // Of the band before the fader, which the voice does not touch.
-                    loud = places.get(2).filter(|loud| loud.short.is_finite()).copied();
+                    // Of the band before the fader, which the voice does not touch. In
+                    // the first three seconds nobody knows, and that is no silence.
+                    let band = places.get(2).copied();
+                    assert_ne!(band.map(|loud| loud.short), Some(f32::NEG_INFINITY));
+                    loud = band.filter(|loud| loud.short.is_finite());
                 }
                 Live::Frame(Frame::Sound(sound)) => {
                     let nth = numbers
@@ -481,6 +484,42 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
         ) {}
     };
     timeout(LONG, goes_on).await.unwrap();
+}
+
+#[tokio::test]
+async fn every_place_can_be_heard_at_once() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    let hand = &mut hall.hand;
+    hand.until_heard(VOICE, BAND).await;
+    let places = (hand.state().strips.iter())
+        .flat_map(|strip| {
+            strip
+                .sound
+                .iter()
+                .map(|place| (strip.id.clone(), place.id.clone()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(places.len(), 12);
+    let sound = places.into_iter().map(|(strip, place)| Wish {
+        strip,
+        place,
+        to: Use::Recording,
+    });
+    hand.surface.wish(Wishes {
+        sound: sound.collect(),
+        ..Wishes::default()
+    });
+    let mut heard = std::collections::BTreeSet::new();
+    let all = async {
+        while heard.len() < 12 {
+            if let Live::Frame(Frame::Sound(sound)) = hand.live.recv().await.unwrap() {
+                heard.insert(sound.number);
+            }
+        }
+    };
+    let all = timeout(LONG, all).await;
+    assert!(all.is_ok(), "{heard:?}");
 }
 
 #[tokio::test]
@@ -791,22 +830,31 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     #[cfg(target_os = "linux")]
     {
         let state = |state: &State| state.at["voice"].devices["eq"].state.clone();
-        assert_eq!(state(&hand.state()), DeviceState::Runs);
-        let end = Instant::now() + LONG;
-        while state(&hand.state()) == DeviceState::Runs {
-            assert!(Instant::now() < end, "it is not told");
-            let mixer = child.0.id().to_string();
+        let again = DeviceState::PassedBy("their process is started again".into());
+        let mixer = child.0.id().to_string();
+        let to_hosts = |signal: &str| {
             let hosts = Command::new("pgrep")
                 .args(["-P", &mixer, "-f", " host "])
                 .output();
             for host in String::from_utf8(hosts.unwrap().stdout).unwrap().lines() {
                 // It may have gone just now.
-                drop(Command::new("kill").args(["-KILL", host]).output());
+                drop(Command::new("kill").args([signal, host]).output());
             }
+        };
+        assert_eq!(state(&hand.state()), DeviceState::Runs);
+        // One that hangs is there again soon, and it is told all the same.
+        to_hosts("-STOP");
+        hand.until("it is told", |now| state(now) == again).await;
+        hand.until("it runs again", |now| state(now) == DeviceState::Runs)
+            .await;
+        hand.until_heard(VOICE, SILENCE).await;
+        let end = Instant::now() + LONG;
+        while state(&hand.state()) == DeviceState::Runs {
+            assert!(Instant::now() < end, "it is not told");
+            to_hosts("-KILL");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let why = "their process is started again".to_owned();
-        assert_eq!(state(&hand.state()), DeviceState::PassedBy(why));
+        assert_eq!(state(&hand.state()), again);
         hand.until_heard(VOICE - 7.96, SILENCE).await;
         says(r#"the plug-ins strip="voice" event=crashed"#);
     }
