@@ -3,8 +3,9 @@
 use std::io::{Read, Result};
 
 /// It is taken away from there. The libraries of a card's driver ask at their start what
-/// the standard input is, and Windows answers that for a pipe only when nobody reads
-/// from it just then: so the card would open when the next word comes, or never.
+/// the standard input is. An older Windows, as the hall has one, may answer that for a
+/// pipe only when nobody reads from it just then: so the card would open when the next
+/// word comes, or never.
 ///
 /// # Errors
 ///
@@ -49,36 +50,30 @@ mod tests {
     use super::*;
 
     const NAME: &str = "input::tests::a_library_is_told_at_once_what_the_input_is";
-    /// Says to this test that it is the child, and how it reads.
-    const READS: &str = "MM_MIXER_TEST_READS";
-
-    /// What a library does at its start, while somebody reads.
-    fn asks(mut from: impl Read + Send + 'static) -> Option<u32> {
-        std::thread::spawn(move || from.read(&mut [0]));
-        std::thread::sleep(Duration::from_millis(500));
-        let (told, answer) = mpsc::channel();
-        std::thread::spawn(move || {
-            // SAFETY: both only look at a handle that this process has.
-            told.send(unsafe { GetFileType(GetStdHandle(STD_INPUT_HANDLE)) })
-        });
-        answer.recv_timeout(Duration::from_secs(3)).ok()
-    }
+    /// Says to this test that it is the child.
+    const IS_CHILD: &str = "MM_MIXER_TEST_IS_CHILD";
 
     #[test]
     fn a_library_is_told_at_once_what_the_input_is() {
-        match std::env::var(READS).as_deref() {
-            Ok("as it is") => return assert_eq!(asks(std::io::stdin()), None),
-            Ok(_) => return assert_eq!(asks(input().unwrap()), Some(FILE_TYPE_CHAR)),
-            Err(_) => {}
+        if std::env::var(IS_CHILD).is_ok() {
+            let mut from = input().unwrap();
+            std::thread::spawn(move || from.read(&mut [0]));
+            std::thread::sleep(Duration::from_millis(500));
+            // As a library does at its start.
+            let (told, answer) = mpsc::channel();
+            std::thread::spawn(move || {
+                // SAFETY: both only look at a handle that this process has.
+                told.send(unsafe { GetFileType(GetStdHandle(STD_INPUT_HANDLE)) })
+            });
+            let answer = answer.recv_timeout(Duration::from_secs(3));
+            return assert_eq!(answer, Ok(FILE_TYPE_CHAR));
         }
-        for reads in ["as it is", "taken away"] {
-            let mut child = Command::new(std::env::current_exe().unwrap());
-            child.args(["--exact", NAME]).env(READS, reads);
-            // The pipe stays open and nothing comes.
-            let mut child = child.stdin(Stdio::piped()).spawn().unwrap();
-            let pipe = child.stdin.take();
-            assert!(child.wait().unwrap().success(), "{reads}");
-            drop(pipe);
-        }
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", NAME]).env(IS_CHILD, "yes");
+        // The pipe stays open and nothing comes.
+        let mut child = child.stdin(Stdio::piped()).spawn().unwrap();
+        let pipe = child.stdin.take();
+        assert!(child.wait().unwrap().success());
+        drop(pipe);
     }
 }

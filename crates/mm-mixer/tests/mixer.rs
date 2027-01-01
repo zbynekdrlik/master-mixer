@@ -155,6 +155,7 @@ impl Stage {
 /// A surface, and what it drives.
 struct Hall {
     mixer: Arc<Mixer>,
+    address: String,
     served: JoinHandle<()>,
     hand: Hand,
 }
@@ -170,6 +171,7 @@ impl Hall {
         let hand = Hand::new(&address).await;
         Self {
             mixer,
+            address,
             served,
             hand,
         }
@@ -403,13 +405,14 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
         sound: vec![wish("before-fader"), wish("after-fader")],
         ..Wishes::default()
     });
-    let mut numbers = Vec::new();
+    let (mut numbers, mut from) = (Vec::new(), None);
     let (mut loud, mut heard) = (None, [0, 0]);
     let all = async {
         while loud.is_none() || heard.iter().any(|heard| *heard < 50) {
             match hand.live.recv().await.unwrap() {
                 Live::Given(given) => {
                     numbers = given.sound.iter().map(|wanted| wanted.number).collect();
+                    from = given.sound[0].from;
                 }
                 Live::Frame(Frame::Loudness { places, .. }) => {
                     // Of the band before the fader, which the voice does not touch.
@@ -438,6 +441,29 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
     };
     timeout(LONG, all).await.unwrap();
     assert!((loud.unwrap().short - -3.0).abs() < 1.0, "{loud:?}");
+
+    // Whoever comes later is told a later sample, and when that was.
+    let mut later = Hand::new(&hall.address).await;
+    later.surface.wish(Wishes {
+        sound: vec![wish("before-fader")],
+        ..Wishes::default()
+    });
+    let moment = async {
+        loop {
+            if let Some(Live::Given(given)) = later.live.recv().await
+                && let Some(from) = given.sound.first().and_then(|wanted| wanted.from)
+            {
+                return from;
+            }
+        }
+    };
+    let (from, moment) = (from.unwrap(), timeout(LONG, moment).await.unwrap());
+    let ms = (moment.sample - from.sample) as f64 / 48.0;
+    let by_the_clock = (moment.at_ms - from.at_ms) as f64;
+    assert!(
+        ms >= 400.0 && (ms - by_the_clock).abs() < 100.0,
+        "{ms} {by_the_clock}"
+    );
 
     // After a crash it goes on by itself.
     let first = hall.mixer.child();
@@ -475,6 +501,12 @@ async fn a_step_is_done_whole_or_as_far_as_it_goes() {
     assert_eq!(hand.state().at["band"].mute, Some(Value::is(false)));
     hand.all(vec![("voice", What::Mute(true))]).await;
     hand.until_heard(SILENCE, BAND).await;
+    let end = Instant::now() + LONG;
+    while !stage.settings().strips["voice"].muted {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!stage.settings().strips["band"].muted);
     assert_eq!(hand.set(Rule::Each, step()).await, Ok(vec![1]));
     hand.until_heard(SILENCE, SILENCE).await;
     assert_eq!(hand.state().at["voice"].devices["eq"].on, Value::is(true));
@@ -508,6 +540,19 @@ async fn a_ramp_goes_there_in_its_time_and_a_finger_ends_it() {
     assert_eq!(band.fader, Some(Value::by(Level::Db(-20.0), "scene")));
     assert_eq!(band.ramp.as_ref().unwrap().end, Some(End::Reached));
 
+    // A mute is no finger on the fader.
+    let fader = |state: &State, strip: &str| {
+        let fader = state.at[strip].fader.as_ref().and_then(Value::get);
+        fader.copied().unwrap()
+    };
+    hand.all(vec![
+        ("voice", What::Mute(true)),
+        ("voice", What::Mute(false)),
+    ])
+    .await;
+    let before = fader(&hand.state(), "voice");
+    hand.until("it goes on", |state| fader(state, "voice") != before)
+        .await;
     hand.all(vec![("voice", What::Fader(Level::Db(-3.0)))])
         .await;
     let voice = &hand.state().at["voice"];
@@ -516,10 +561,24 @@ async fn a_ramp_goes_there_in_its_time_and_a_finger_ends_it() {
     hand.until_heard(VOICE - 3.0, BAND - 20.0).await;
     // It stays there.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let fader = Some(Value::by(Level::Db(-3.0), "test"));
-    assert_eq!(hand.state().at["voice"].fader, fader);
+    let stays = Some(Value::by(Level::Db(-3.0), "test"));
+    assert_eq!(hand.state().at["voice"].fader, stays);
+    // The next one begins where the fader is, and where it ends is kept too.
+    let ramp = hand
+        .surface
+        .ramp(list, "scene", "band", Level::Db(-40.0), 400);
+    ramp.await.unwrap();
+    let moves = |state: &State| fader(state, "band") != Level::Db(-20.0);
+    let state = hand.until("it moves", moves).await;
+    let first = fader(&state, "band");
+    assert!(
+        matches!(first, Level::Db(db) if (-40.0..-20.0).contains(&db)),
+        "{first:?}"
+    );
+    hand.until("its end", |state| fader(state, "band") == Level::Db(-40.0))
+        .await;
     hall.end().await;
-    assert_eq!(stage.settings().strips["band"].fader_db, Some(-20.0));
+    assert_eq!(stage.settings().strips["band"].fader_db, Some(-40.0));
 }
 
 #[tokio::test]
@@ -670,6 +729,28 @@ fn says(stage: &Stage, words: &str) -> String {
         assert!(Instant::now() < end, "{words}: {log}");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[tokio::test]
+async fn the_second_key_sees_everything_and_sets_nothing() {
+    let stage = Stage::new();
+    let may_read = "a-key-for-whoever-only-looks";
+    let keys = format!("{{\"write\": \"{KEY}\", \"read\": \"{may_read}\"}}");
+    stage.write("keys.json", &keys);
+    let hall = Hall::new(&stage).await;
+    let list = hall.hand.state().mixer.set_up.version;
+    let address = format!("http://{}", hall.address);
+    let (looks, _live) = Surface::open(&address, may_read, "looks").unwrap();
+    let mut seen = looks.seen();
+    let there = timeout(LONG, seen.wait_for(|seen| seen.state.is_some())).await;
+    drop(there.unwrap().unwrap());
+    let write = Write {
+        strip: "band".into(),
+        what: What::Mute(true),
+    };
+    let answer = looks.set(list, "looks", Rule::All, vec![write]).await;
+    assert!(answer.is_err(), "{answer:?}");
+    assert_eq!(hall.hand.state().at["band"].mute, Some(Value::is(false)));
 }
 
 #[tokio::test]

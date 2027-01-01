@@ -239,6 +239,25 @@ mod tests {
     }
 
     #[test]
+    fn a_strip_stands_as_its_settings_say() {
+        let settings = StripSettings {
+            trim_db: 3.0,
+            pan: -0.5,
+            fader_db: None,
+            muted: true,
+            devices: Default::default(),
+        };
+        let wanted = Now {
+            fader: Some(Value::is(Level::Down)),
+            mute: Some(Value::is(true)),
+            trim: Some(Value::is(3.0)),
+            pan: Some(Value::is(-0.5)),
+            ..Now::default()
+        };
+        assert_eq!(now(&settings), wanted);
+    }
+
+    #[test]
     fn silence_has_no_end_downwards() {
         let silence = f32::NEG_INFINITY;
         let told = peaks(&[[1.0, 0.1], [0.0, 10.0]]);

@@ -22,7 +22,10 @@ use crate::{MixerError, Setup, desk, lock};
 
 /// The sound tells levels 30 times a second. After so long without a word it hangs.
 const SILENT: Duration = Duration::from_secs(2);
-/// The same before its first word.
+/// So much longer it is waited then: when this thread stood still itself, or the whole
+/// program, what was said meanwhile is on its way here.
+const LATE: Duration = Duration::from_millis(300);
+/// As [`SILENT`], before its first word.
 const STARTING: Duration = Duration::from_secs(10);
 /// One that ended sooner than this after its start is not started again at once, as
 /// it would most likely end again.
@@ -69,6 +72,8 @@ enum Child {
         since: Instant,
         /// When it has to have said something.
         speaks: Instant,
+        /// It has not, and there is only [`LATE`] left.
+        is_late: bool,
     },
     Comes(Instant),
 }
@@ -163,8 +168,11 @@ impl Server {
             Ok(Event::Job(job)) => self.work(job, child),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
-                if let Child::Runs { speaks, .. } = child {
-                    *speaks = after(SILENT);
+                if let Child::Runs {
+                    speaks, is_late, ..
+                } = child
+                {
+                    (*speaks, *is_late) = (after(SILENT), false);
                     self.heard(word);
                 }
             }
@@ -174,12 +182,16 @@ impl Server {
                     *child = self.ended(*since);
                 }
             }
-            // Only now is nothing left that it said: this thread may have stood still.
+            // Nothing is left to read of what it said.
             Err(RecvTimeoutError::Timeout) => match child {
+                Child::Runs {
+                    speaks, is_late, ..
+                } if is_due(*speaks) && !*is_late => (*speaks, *is_late) = (after(LATE), true),
                 Child::Runs {
                     sound,
                     since,
                     speaks,
+                    ..
                 } if is_due(*speaks) => {
                     tracing::error!("the sound says nothing any more and is started again");
                     sound.kill();
@@ -313,6 +325,7 @@ impl Server {
                     sound,
                     since,
                     speaks: after(STARTING),
+                    is_late: false,
                 }
             }
             Err(error) => {
@@ -488,9 +501,21 @@ mod tests {
             panic!("it was ended")
         };
         assert!(!is_due(*speaks) && *speaks <= after(SILENT));
+        // And what it said may come a little later yet.
         stood_still(&mut child);
         assert!(server.turn(&mut child, &queue));
-        assert!(matches!(child, Child::Comes(_)));
+        let said = Event::Said(1, FromSound::Levels(Vec::new()));
+        server.events.send(said).unwrap();
+        assert!(server.turn(&mut child, &queue));
+        // But not much later.
+        stood_still(&mut child);
+        let (began, mut turns) = (Instant::now(), 0);
+        while matches!(child, Child::Runs { .. }) {
+            assert!(server.turn(&mut child, &queue));
+            turns += 1;
+        }
+        assert!(began.elapsed() >= LATE && began.elapsed() < SILENT);
+        assert!(turns > 1);
         assert_eq!(lock(&server.child).process, None);
     }
 

@@ -256,7 +256,7 @@ fn levels_come_thirty_times_a_second_and_loudness_five() {
             FromSound::Heard(heard) => {
                 let ms = heard.first / 96;
                 let first = *first.get_or_insert(ms);
-                if ms >= first + 1000 {
+                if ms >= first + 1500 {
                     break ms - first;
                 }
             }
@@ -266,8 +266,14 @@ fn levels_come_thirty_times_a_second_and_loudness_five() {
         }
     };
     // They may be fewer on a busy computer, but not more.
-    assert!((1..=ms / 30 + 2).contains(&levels), "{levels} in {ms}");
-    assert!((1..=ms / 200 + 2).contains(&louds), "{louds} in {ms}");
+    assert!(
+        (ms / 90..=ms / 30 + 2).contains(&levels),
+        "{levels} in {ms} ms"
+    );
+    assert!(
+        (ms / 600..=ms / 200 + 2).contains(&louds),
+        "{louds} in {ms} ms"
+    );
 }
 
 /// A pipe that breaks in this way at its second word.
