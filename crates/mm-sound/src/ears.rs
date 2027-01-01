@@ -406,6 +406,20 @@ mod tests {
     }
 
     #[test]
+    fn a_count_begins_with_what_comes_from_then_on() {
+        let mut played = Played::new();
+        played.want(1..=1);
+        // Nobody took it, and the two words come together.
+        played.pass(100);
+        played.listening.want(&mut played.by_hand.controls, &[]);
+        played.pass(1);
+        played.want(1..=1);
+        let heard = played.play(20).remove(0);
+        assert_eq!((heard.wish, heard.first), (2, 0));
+        assert_eq!(heard.samples.len(), 2 * 20 * BLOCK);
+    }
+
+    #[test]
     fn whoever_wants_what_is_not_there_is_told() {
         let mut played = Played::new();
         for (place, wanted) in [("s1@after-mute", 0), ("nobody@after-mute", 1)] {
