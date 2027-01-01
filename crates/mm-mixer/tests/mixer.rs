@@ -1511,6 +1511,50 @@ async fn a_surface_is_told_which_window_was_opened() {
     assert_eq!(process_of(again), 0);
 }
 
+/// Nobody but the plug-in knows of it, and it is there after a crash and after an update.
+#[cfg(windows)]
+#[tokio::test]
+async fn what_is_turned_in_its_window_stays() {
+    use astack_window::{Hand as Pointer, Input, Spot, Window};
+    let stage = Stage::new();
+    let start = || {
+        let mut program = program(&stage);
+        program.env(astack_testplug::WINDOW, "");
+        Program(program.spawn().unwrap())
+    };
+    let mut child = start();
+    let at = address(&stage);
+    let mut hand = Hand::new(&at).await;
+    hand.until_heard(VOICE, BAND).await;
+    let (number, opened) = window(&at, "open", "eq").await;
+    assert_eq!(number, 200, "{opened}");
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    let handle = opened["handle"].as_u64().unwrap();
+    let process = process_of(handle);
+    // Its slider goes over 200 pixels, and stood in the middle.
+    let mut pointer = Pointer::new(Window { handle, process }).unwrap();
+    let quarter = Spot { x: 50, y: 10 };
+    for input in [Input::Press(quarter), Input::Release(quarter)] {
+        pointer.act(&input).unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    drop(pointer);
+    let turned = VOICE - 6.02;
+    hand.until_heard(turned, BAND).await;
+    assert_eq!(window(&at, "close", "eq").await, (200, "null".into()));
+    says(&stage, "what was turned in its window is kept");
+
+    signal(process, "-KILL");
+    says(&stage, r#"the plug-ins strip="voice" event=crashed"#);
+    hand.until_heard(turned, BAND).await;
+    assert_eq!(ask(&at, "POST /api/stop", "").await.0, 200);
+    assert!(child.0.wait().unwrap().success());
+    std::fs::remove_dir_all(stage.path("logs")).unwrap();
+    let _child = start();
+    let mut hand = Hand::new(&address(&stage)).await;
+    hand.until_heard(turned, BAND).await;
+}
+
 #[cfg(windows)]
 fn minimise(window: u64) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindow};

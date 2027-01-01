@@ -374,6 +374,10 @@ fn a_window_is_opened_and_closed() {
     assert!(!why.contains("do not run"), "{why}");
     eq.close().unwrap();
     assert_eq!(eq.to_string(), "voice: eq");
+    // Its own, and not those of the other one in the chain.
+    let wanted = chain("").plugins.remove(1).state.0;
+    let saved = eq.save().unwrap().unwrap().0;
+    assert!(saved.starts_with(&wanted), "{saved:?}");
     // Only the one of these plug-ins is this one.
     assert!(eq == plugins.editor("voice", "eq").unwrap());
     let others = tempfile::tempdir().unwrap();
@@ -383,6 +387,7 @@ fn a_window_is_opened_and_closed() {
     let down = "the plug-ins do not run just now";
     assert_eq!(eq.open().err().unwrap().to_string(), down);
     assert_eq!(eq.close().err().unwrap().to_string(), down);
+    assert_eq!(eq.save().err().unwrap().to_string(), down);
 }
 
 fn one_that_cannot_be_loaded_is_passed_by() {

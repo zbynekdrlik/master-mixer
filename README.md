@@ -69,5 +69,8 @@ window is open at a time: opening another one closes it, whatever strip that is 
 sends the same to `/api/window/keep` every few seconds, because 10 seconds after the last word it is
 closed. The answer is that of opening, or 410 when it is not open any more.
 
+What somebody turned in a window is in the mixer's settings once the window is closed, whoever
+closed it, and is loaded with them from then on. A crash of the plug-ins while it is open loses it.
+
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).

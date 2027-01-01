@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use astack_host::Door;
 use mm_mix::Plan;
 use mm_plugins::{Editor, Plugins, State};
-use mm_settings::{Change, Settings, What};
+use mm_settings::{Change, PluginState, Settings, Values, What};
 use mm_site::{Site, Sort, Tap};
 use mm_sound::{FromSound, Heard, Start, ToSound, Wanted};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -62,6 +62,8 @@ pub(crate) enum Event {
     Switch(bool, oneshot::Sender<Result<(), String>>),
     /// Somebody wants the window of a plug-in.
     Editor(Which, oneshot::Sender<Result<Editor, NoWindow>>),
+    /// The window of this plug-in was open, and it is set like this now.
+    Turned(Which, PluginState),
     End,
 }
 
@@ -276,6 +278,7 @@ impl Server {
                 let _ = done.send(self.switch(on, child));
             }
             Ok(Event::Editor(which, to)) => drop(to.send(self.editor(which))),
+            Ok(Event::Turned(which, state)) => self.turned(&which, state),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
                 if let Child::Runs {
@@ -310,6 +313,20 @@ impl Server {
             Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return false,
         }
         true
+    }
+
+    /// The plug-in has it already, and gets it again when it is loaded anew.
+    fn turned(&mut self, which: &Which, state: PluginState) {
+        let strip = self.settings.strips.get_mut(&which.strip);
+        let device = strip.and_then(|strip| strip.devices.get_mut(&which.device));
+        match device.map(|device| &mut device.values) {
+            Some(Values::Plugin(is)) if *is != state => {
+                tracing::info!(?which, "what was turned in its window is kept");
+                *is = state;
+                self.kept.changed(&self.settings);
+            }
+            _ => {}
+        }
     }
 
     fn editor(&self, which: Which) -> Result<Editor, NoWindow> {
@@ -752,7 +769,6 @@ mod tests {
     }
 
     /// The same with a plug-in in the voice.
-    #[cfg(unix)]
     fn with_eq(folder: &Path, program: &Path) -> Setup {
         let mut setup = setup(folder, program);
         let file = astack_testplug::install(folder).unwrap();
@@ -1252,6 +1268,31 @@ mod tests {
             [&heard[0], &heard[2]].map(|heard| heard["voice"]),
             [false, true]
         );
+    }
+
+    #[test]
+    fn what_is_turned_in_a_window_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_eq(folder.path(), Path::new("none"));
+        let file = setup.settings.clone();
+        let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
+        let eq = |server: &Server| server.settings.strips["voice"].devices["eq"].clone();
+        let before = server.settings.clone();
+        let mut turn = |strip: &str, device: &str, bytes: &[u8]| {
+            let (strip, device) = (strip.into(), device.into());
+            server.turned(&Which { strip, device }, PluginState(bytes.to_vec()));
+            server.settings.clone()
+        };
+        for (strip, device) in [("voice", "none"), ("none", "eq")] {
+            assert_eq!(turn(strip, device, b"turned"), before);
+        }
+        turn("voice", "eq", b"turned");
+        let wanted = Values::Plugin(PluginState(b"turned".to_vec()));
+        assert_eq!((eq(&server).on, eq(&server).values), (true, wanted));
+        drop(server);
+        let (_, settings, _) = crate::open(&file).unwrap();
+        let (is, was) = (&settings.strips["voice"], &before.strips["voice"]);
+        assert_ne!(is.devices["eq"], was.devices["eq"]);
     }
 
     #[test]

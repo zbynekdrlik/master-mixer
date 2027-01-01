@@ -16,13 +16,13 @@ astack-core.workspace = true
 astack-host.workspace = true
 astack-window.workspace = true
 mm-mix = { path = "../mm-mix" }
+mm-settings = { path = "../mm-settings" }
 mm-site = { path = "../mm-site" }
 thiserror = "2"
 tracing = "0.1"
 
 [dev-dependencies]
 astack-testplug.workspace = true
-mm-settings = { path = "../mm-settings" }
 tempfile = "3"
 
 # It is the process of a chain once more, so its `main` is its own.
