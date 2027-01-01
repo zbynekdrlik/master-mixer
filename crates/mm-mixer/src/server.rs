@@ -874,7 +874,8 @@ mod tests {
         let heard = folder.path().join("heard");
         let end = Instant::now() + LONG;
         let words = loop {
-            let words = std::fs::read_to_string(&heard).unwrap();
+            // Its program makes the file, and may not have come to that.
+            let words = std::fs::read_to_string(&heard).unwrap_or_default();
             if words.lines().count() == 3 {
                 break words;
             }
