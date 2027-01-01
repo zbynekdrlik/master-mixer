@@ -15,6 +15,7 @@ workspace = true
 astack-host.workspace = true
 axum = "0.8.9"
 clap = { version = "4", features = ["derive"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 mm-mix = { path = "../mm-mix" }
 mm-plugins = { path = "../mm-plugins" }
 mm-settings = { path = "../mm-settings" }

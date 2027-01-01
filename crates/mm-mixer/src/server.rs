@@ -142,7 +142,7 @@ impl Server {
         let set_up = std::fs::read_to_string(&setup.set_up)
             .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
         let site = Site::parse(&set_up)?;
-        let (keep, settings, older) = crate::open(&setup.settings)?;
+        let (keep, settings, begun) = crate::open(&setup.settings)?;
         let (switch, on) = Switch::open(setup.on.clone())?;
         // What does not fit is told now, and not when somebody switches it on.
         Plan::new(&site, &settings, &[])?;
@@ -153,7 +153,8 @@ impl Server {
             because: None,
             passed_by: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
-            older,
+            settings: begun,
+            crashes: 0,
             counts: None,
         };
         let status = watch::Sender::new(status);
@@ -339,6 +340,7 @@ impl Server {
             self.look_at_plugins();
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
+            self.status.send_modify(|status| status.counts = None);
             self.tell_plugins(&off());
             if is_any_there(&mut self.stuck) {
                 let why = format!("{STAYS}, so the card may not be free");
@@ -554,6 +556,10 @@ impl Server {
             other => return *child = other,
         }
         lock(&self.child).process = None;
+        self.status.send_modify(|status| {
+            status.crashes += 1;
+            status.counts = None;
+        });
         let why = "the sound ended and is started again";
         drop(self.plays.fail(why));
         self.tell(Err(why.into()));
@@ -586,7 +592,6 @@ impl Server {
                 tracing::info!(?now, "the sound");
                 self.status.send_modify(|status| {
                     status.counts = Some(Counts {
-                        starts: self.starts,
                         late: now.late,
                         overloads: now.overloads,
                         resets: now.resets,
@@ -1075,6 +1080,7 @@ mod tests {
         let (events, child) = (server.events.clone(), Arc::clone(&server.child));
         let (surface, list) = (surface(&server.desk).await, server.list);
         let mut seen = surface.seen();
+        let mut status = server.status.subscribe();
         let thread = std::thread::spawn(move || server.run(&queue));
         let asked = events.clone();
         tokio::spawn(async move {
@@ -1117,17 +1123,27 @@ mod tests {
         events.send(Event::Ended(0)).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         until(true, 1);
+        let plays = || {
+            let now = mm_sound::Now {
+                plays: true,
+                ..mm_sound::Now::default()
+            };
+            events.send(Event::Said(1, FromSound::Now(now))).unwrap();
+        };
+        plays();
+        let counts = timeout(LONG, status.wait_for(|status| status.counts.is_some()));
+        assert_eq!(counts.await.unwrap().unwrap().crashes, 0);
+        seen.mark_unchanged();
         // One that ended soon after its start comes again only after a while.
         events.send(Event::Ended(1)).unwrap();
         until(false, 1);
-        let plays = FromSound::Now(mm_sound::Now {
-            plays: true,
-            ..mm_sound::Now::default()
-        });
-        events.send(Event::Said(1, plays)).unwrap();
+        plays();
         let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
         assert!(timeout(Duration::from_millis(300), ready).await.is_err());
         until(true, 2);
+        // Nobody counts for the one that comes.
+        let status = status.borrow().clone();
+        assert_eq!((status.crashes, status.counts), (1, None));
         events.send(Event::End).unwrap();
         thread.join().unwrap();
     }
@@ -1138,7 +1154,6 @@ mod tests {
         let (mut server, _jobs, _queue) =
             Server::new(setup(folder.path(), Path::new("none"))).unwrap();
         assert_eq!(server.status.borrow().counts, None);
-        server.starts = 2;
         let now = mm_sound::Now {
             plays: true,
             because: None,
@@ -1150,7 +1165,7 @@ mod tests {
         server.heard(FromSound::Now(now), &Child::Waits);
         let counts = serde_json::to_value(&server.status.borrow().counts).unwrap();
         let wanted = serde_json::json!({
-            "starts": 2, "late": 3, "overloads": 4, "resets": 5, "broken": {"voice": 6},
+            "late": 3, "overloads": 4, "resets": 5, "broken": {"voice": 6},
         });
         assert_eq!(counts, wanted);
     }

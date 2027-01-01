@@ -217,7 +217,8 @@ mod tests {
             because: None,
             passed_by: BTreeSet::new(),
             unsaved: None,
-            older: None,
+            settings: crate::Begun::default(),
+            crashes: 0,
             counts: None,
         };
         let beside = Beside {

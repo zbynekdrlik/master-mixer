@@ -134,7 +134,14 @@ from = "voice@after-mute"
     Wait-Until 'and it plays' { Test-Plays }
 
     Write-Host '=== What is worse than before'
-    $how = { param($Plays, $PassedBy) [pscustomobject]@{ plays = $Plays; because = 'no card'; passed_by = @($PassedBy) } }
+    # What the status says, and what is kept of it.
+    $how = {
+        param($Plays, $PassedBy, $Newer, $Version = '1.0.0')
+        [pscustomobject]@{
+            version = $Version; plays = $Plays; because = 'no card'; passed_by = @($PassedBy)
+            newer = $Newer; settings = [pscustomobject]@{ newer = $Newer }
+        }
+    }
     $works = { param($Before, $Now) & $app.Works ([pscustomobject]@{ Before = $Before }) $Now }
     Assert (-not (& $app.Works ([pscustomobject]@{ Before = $null }) (& $how $false))) 'nothing, for the first one'
     Assert (-not (& $works (& $how $false) (& $how $false))) 'nothing, for one that was not heard'
@@ -146,6 +153,11 @@ from = "voice@after-mute"
     Assert (-not (& $app.Works $same (& $how $true 'b'))) 'nothing, when the same plug-ins are missing'
     Assert ((& $app.Works $same (& $how $true 'c')) -match ' in: c$') 'one that fails later'
     Assert ((& $app.Works $same (& $how $true 'b')) -match 'not played for 5 s') 'and the time begins anew'
+
+    $new = & $how $false -Newer 'settings.1.0.0.json: why' -Version '2.0.0'
+    Assert ((& $works (& $how $false) $new) -eq 'it cannot use the last settings: settings.1.0.0.json: why') 'older settings, also when it is off'
+    Assert (-not (& $works (& $how $false -Newer 'another') $new)) 'nothing, when they were older before'
+    Assert (-not (& $works (& $how $false -Version '2.0.0') $new)) 'nothing, on the way back'
 
     Write-Host '=== A version that plays without a plug-in'
     Rename-Item $vst 'gone.vst3'

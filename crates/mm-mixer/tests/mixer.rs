@@ -918,11 +918,10 @@ async fn an_update_that_is_taken_back_leaves_settings_to_play_with() {
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
     // The hall sounds as it did before the update.
-    let older = hall.mixer.status().older.unwrap();
-    assert!(
-        older.contains("settings.99.0.0.json") && older.contains("settings.json"),
-        "{older}"
-    );
+    let begun = hall.mixer.status().settings;
+    let why = begun.newer.unwrap();
+    assert!(why.contains("settings.99.0.0.json: "), "{why}");
+    assert_eq!((&*begun.file, begun.own), ("settings.json", None));
     hall.hand.all(vec![("band", What::Mute(true))]).await;
     hall.end().await;
     assert!(stage.settings().strips["band"].muted);
@@ -931,7 +930,16 @@ async fn an_update_that_is_taken_back_leaves_settings_to_play_with() {
     // From now on its own ones are the last.
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, SILENCE).await;
-    assert_eq!(hall.mixer.status().older, None);
+    let begun = hall.mixer.status().settings;
+    let own = OWN_SETTINGS.trim_start_matches("data/");
+    assert_eq!((&*begun.file, begun.newer), (own, None));
+    hall.end().await;
+    // And when another one that it can read has written since, something may be missing in that.
+    stage.write(newer, &text(SETTINGS));
+    let hall = Hall::new(&stage).await;
+    let begun = hall.mixer.status().settings;
+    assert_eq!(begun.file, "settings.99.0.0.json");
+    assert_eq!(begun.own.as_deref(), Some(own));
 }
 
 #[cfg(unix)]
@@ -974,7 +982,8 @@ fn what_is_missing_is_told() {
     for _ in 0..2 {
         let told = why(&stage);
         assert!(
-            told.contains("no settings that read") && told.contains("settings.json: it ends"),
+            told.contains("no settings that can be used")
+                && told.contains("settings.json: it ends"),
             "{told}"
         );
     }
@@ -1079,10 +1088,19 @@ async fn it_has_nothing_until_it_is_switched_on() {
     let mut status = status(&hall.address).await;
     // A computer with much to do may be late.
     let counts = status.as_object_mut().unwrap().remove("counts").unwrap();
-    assert_eq!(counts["starts"], 1, "{counts}");
+    assert!(counts["late"].is_u64(), "{counts}");
+    let written = status["settings"].as_object_mut().unwrap();
+    let written = written.remove("written").unwrap();
+    // Down to the second, as 2027-01-01T20:44:10Z.
+    let written = written.as_str().unwrap();
+    assert!(
+        written.starts_with("20") && written.len() == 20,
+        "{written}"
+    );
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
-        "passed_by": [], "unsaved": null, "older": null,
+        "passed_by": [], "unsaved": null, "crashes": 0,
+        "settings": {"file": "settings.json", "newer": null, "own": null},
     });
     assert_eq!(status, wanted);
     // Once more changes nothing.
@@ -1101,6 +1119,7 @@ async fn it_has_nothing_until_it_is_switched_on() {
     assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
     let status = hall.mixer.status();
     assert!(!status.on && !status.plays && status.because == because());
+    assert_eq!((status.crashes, status.counts), (0, None));
     let state = hall.hand.until("it is told", |state| !state.mixer.ready);
     assert_eq!(eq(&*state.await), off);
     hall.end().await;

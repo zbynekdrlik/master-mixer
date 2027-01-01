@@ -86,8 +86,8 @@ pub enum MixerError {
     Site(#[from] SiteError),
     #[error("{0}: there are no settings. mm-import makes them out of a copy of the set")]
     NoSettings(PathBuf),
-    #[error("there are no settings that read: {0}")]
-    Unreadable(String),
+    #[error("there are no settings that can be used: {0}")]
+    Unusable(String),
     #[error(transparent)]
     Plan(#[from] PlanError),
     #[error(transparent)]
@@ -123,19 +123,35 @@ pub struct Status {
     /// Why the settings, or whether it is on, are not in their files. After a restart the
     /// hall would sound as it did before.
     pub unsaved: Option<String>,
-    /// Why the settings are not the last ones: another version wrote those, and this one
-    /// cannot read them.
-    pub older: Option<String>,
-    /// As the sound told them last, once a second at most. None before the first one.
+    /// What it began with.
+    pub settings: Begun,
+    /// How often the sound ended by itself and was started again, since the mixer was
+    /// started.
+    pub crashes: u64,
+    /// As the sound told them last, once a second at most, since it was started. None while
+    /// there is no sound.
     pub counts: Option<Counts>,
+}
+
+/// The settings that were there when the mixer was started. Each version writes a file of
+/// its own, as an update may be taken back, and begins with the newest that it can use.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Begun {
+    /// The name of their file.
+    pub file: String,
+    /// When that was written.
+    pub written: String,
+    /// Files that were written later, each with the reason why it cannot be used. So the
+    /// hall may sound as it did some time ago.
+    pub newer: Option<String>,
+    /// The file that this version wrote itself, when it did not write last. What the others
+    /// do not know is there and not heard.
+    pub own: Option<String>,
 }
 
 /// What may have been heard as a click or a gap.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Counts {
-    /// Which sound since the mixer was started: what is above 1 ended and was started
-    /// again. All others count from its beginning.
-    pub starts: u64,
     /// Blocks that the card called for more than a block too late, since it was opened.
     pub late: u64,
     /// How often the card said that a block came too late, since it was opened.
@@ -221,26 +237,41 @@ fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
     child.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The last settings that this version can read, and why they are not the last ones. Each
-/// version writes a file of its own beside `file`, as an update may be taken back.
-fn open(file: &Path) -> Result<(Keep, Settings, Option<String>), MixerError> {
+/// The newest settings that this version can use, and what is to be known of them.
+fn open(file: &Path) -> Result<(Keep, Settings, Begun), MixerError> {
+    let no = |error| MixerError::File(file.to_path_buf(), error);
     let found = Keep::of_version::<Settings>(file, env!("CARGO_PKG_VERSION"), PACE);
-    let (keep, newest) = found.map_err(|error| MixerError::File(file.to_path_buf(), error))?;
-    let unread: Vec<String> = (newest.unread.iter())
-        .map(|one| format!("{}: {}", one.file.display(), one.why))
-        .collect();
-    let unread = unread.join("; ");
-    let (Some(settings), Some(from)) = (newest.state, newest.from) else {
-        return Err(if unread.is_empty() {
-            MixerError::NoSettings(file.to_path_buf())
-        } else {
-            MixerError::Unreadable(unread)
-        });
+    let (keep, newest) = found.map_err(no)?;
+    let name = |file: &Path| {
+        let name = file.file_name().unwrap_or(file.as_os_str());
+        name.to_string_lossy().into_owned()
     };
-    tracing::info!(from = %from.display(), own = ?newest.own, "the settings");
-    let older = (!unread.is_empty()).then(|| format!("{unread}; so {} is taken", from.display()));
-    if let Some(older) = &older {
-        tracing::error!(older, "the last settings do not read");
+    let newer: Vec<String> = (newest.unread.iter())
+        .map(|one| format!("{}: {}", name(&one.file), one.why))
+        .collect();
+    let newer = (!newer.is_empty()).then(|| newer.join("; "));
+    let (Some(settings), Some(from)) = (newest.state, newest.from) else {
+        return Err(newer.map_or_else(
+            || MixerError::NoSettings(file.to_path_buf()),
+            MixerError::Unusable,
+        ));
+    };
+    let begun = Begun {
+        file: name(&from),
+        written: written(&from).map_err(no)?,
+        newer,
+        own: newest.own.as_deref().map(name),
+    };
+    tracing::info!(?begun, "the settings");
+    if let Some(newer) = &begun.newer {
+        tracing::error!(newer, "the last settings cannot be used");
     }
-    Ok((keep, settings, older))
+    Ok((keep, settings, begun))
+}
+
+/// Down to the second.
+fn written(file: &Path) -> std::io::Result<String> {
+    let at = std::fs::metadata(file)?.modified()?;
+    let at = jiff::Timestamp::try_from(at).map_err(std::io::Error::other)?;
+    Ok(format!("{at:.0}"))
 }

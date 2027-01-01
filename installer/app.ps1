@@ -26,15 +26,25 @@
     }
     # A version that is not heard where the one before was does not work, nor one without plug-ins that
     # were heard. One that was not heard before either, because it is off or has no card, is no worse.
+    # One that cannot use the last settings is, also when it is off: the hall would sound as it did before.
     BeforeStop = {
         param($App)
         # It says how it was until now.
         $status = Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
-        @{ plays = [bool]$status.plays; passed_by = @($status.passed_by) }
+        @{
+            version = $status.version; plays = [bool]$status.plays; passed_by = @($status.passed_by)
+            newer = $status.settings.newer
+        }
     }
     Works = {
         param($App, $Status)
-        if (-not $App.Before -or -not $App.Before.plays) { return }
+        if (-not $App.Before) { return }
+        # On the way back that is how it has to be: the new one may have written settings of its own.
+        $isNew = $Status.version -ne $App.Before.version
+        if ($isNew -and $Status.settings.newer -and -not $App.Before.newer) {
+            return "it cannot use the last settings: $($Status.settings.newer)"
+        }
+        if (-not $App.Before.plays) { return }
         $past = @($Status.passed_by | Where-Object { $_ -notin $App.Before.passed_by })
         $worse = if (-not $Status.plays) { "it played before, and now: $($Status.because)" }
         elseif ($past) { "the plug-ins that are not heard any more are in: $($past -join ', ')" }
