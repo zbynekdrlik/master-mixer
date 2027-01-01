@@ -107,7 +107,7 @@ fn follow(
     played: &Played,
     to: &mut impl Write,
 ) -> Result<(), SoundError> {
-    let mut fades = Fades::default();
+    let mut fades = Fades::new(site.rate, site.block);
     let mut due = Instant::now();
     let mut takes: u64 = 0;
     let mut told: Option<(Instant, Now)> = None;

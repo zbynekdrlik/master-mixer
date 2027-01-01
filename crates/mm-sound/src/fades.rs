@@ -9,14 +9,17 @@ use std::time::{Duration, Instant};
 use mm_mix::Controls;
 use mm_settings::{Change, What};
 
-/// So many blocks after it was told where a fader is, the sound has taken that.
+/// A fader that is told where it is gets there in so many ms of sound, and what is told is
+/// taken after so many blocks.
+const GLIDES_MS: u32 = 10;
 const TAKEN: u64 = 2;
 /// After so many looks without a block the card stands still. One or two are chance.
 const STILL: u32 = 3;
 
-#[derive(Default)]
 pub(crate) struct Fades {
     all: BTreeMap<String, Going>,
+    /// So many blocks after it was told where a fader is, it is there.
+    glides: u64,
     /// How many blocks were played at the last look, and how many looks ago that was.
     blocks: u64,
     still: u32,
@@ -55,6 +58,16 @@ impl Fade {
 }
 
 impl Fades {
+    pub fn new(rate: u32, block: usize) -> Self {
+        let frames = u64::from(rate * GLIDES_MS / 1000);
+        Self {
+            all: BTreeMap::new(),
+            glides: frames.div_ceil(block as u64) + TAKEN,
+            blocks: 0,
+            still: 0,
+        }
+    }
+
     /// The next look at it begins it. The one before of this strip is over.
     pub fn begin(&mut self, strip: String, fade: Fade) {
         let told = Told::Nothing;
@@ -72,20 +85,19 @@ impl Fades {
         let blocks = controls.graph.blocks();
         let is_still = std::mem::replace(&mut self.blocks, blocks) == blocks;
         self.still = if is_still { self.still + 1 } else { 0 };
-        let stands = self.still >= STILL;
+        let (stands, glides) = (self.still >= STILL, self.glides);
         self.all.retain(|strip, Going { fade, told }| {
             let rest = fade.rest(now);
             let done = match *told {
                 Told::Goes if !stands => Ok(()),
-                Told::Is(at) if blocks >= at + TAKEN => {
+                Told::Is(at) if !stands && blocks >= at + glides => {
                     *told = Told::Goes;
                     controls.fade(strip, fade.to, rest)
                 }
-                before => {
-                    *told = match before {
-                        Told::Is(_) => before,
-                        _ => Told::Is(blocks),
-                    };
+                // It is on its way there, which every further word would begin anew.
+                Told::Is(_) if !stands && !rest.is_zero() => Ok(()),
+                _ => {
+                    *told = Told::Is(blocks);
                     controls.change(&[Change {
                         strip: strip.clone(),
                         what: What::FaderDb(Some(fade.level(now))),
@@ -106,7 +118,7 @@ mod tests {
     use astack_graph::Place;
 
     use super::*;
-    use crate::by_hand::Played;
+    use crate::by_hand::{BLOCK, Played};
 
     const LOOK: Duration = Duration::from_millis(10);
 
@@ -120,7 +132,7 @@ mod tests {
     /// was, in dB, and NaN without a block.
     fn heard(from: f64, to: f64, blocks: impl Fn(u32) -> usize) -> Vec<f64> {
         let mut played = Played::new(1);
-        let mut fades = Fades::default();
+        let mut fades = Fades::new(96_000, BLOCK);
         let began = Instant::now();
         let long = Duration::from_millis(600);
         let fade = Fade {
@@ -144,12 +156,13 @@ mod tests {
         looks.collect()
     }
 
-    /// From this look on it is where a fade of 60 dB is then.
+    /// From this look on it is where a fade of 60 dB is then, or was three looks before,
+    /// as it takes so long until the sound has the rest of it.
     fn is_there(heard: &[f64], from: f64, to: f64, first: usize) {
         for (nth, heard) in heard.iter().enumerate().skip(first) {
             let share = ((nth + 1) as f64 / 60.0).min(1.0);
             let is = from + (to - from) * share;
-            assert!((is - heard).abs() < 3.0, "{heard} at {nth} and not {is}");
+            assert!((is - heard).abs() <= 4.0, "{heard} at {nth} and not {is}");
         }
     }
 
@@ -180,7 +193,7 @@ mod tests {
                     _ => all(nth),
                 });
                 is_there(&heard[..10], from, to, 5);
-                is_there(&heard, from, to, 43);
+                is_there(&heard, from, to, 44);
             }
         }
     }
@@ -188,7 +201,7 @@ mod tests {
     #[test]
     fn whoever_takes_the_fader_has_it() {
         let mut played = Played::new(2);
-        let mut fades = Fades::default();
+        let mut fades = Fades::new(96_000, BLOCK);
         let began = Instant::now();
         for strip in ["s1", "s2", "nobody"] {
             let fade = Fade {
