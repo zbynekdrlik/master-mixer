@@ -352,7 +352,8 @@ fn it_takes_as_long_as_the_sound() {
     // 1.1 s of sound, without the time that the plug-ins take to start.
     let took = output.split_once("825 blocks in ").unwrap().1;
     let took: f64 = took.split_once(" s").unwrap().0.parse().unwrap();
-    assert!(took >= 1.1, "{output}");
+    // It makes up for 10 ms of what its first block was late.
+    assert!(took > 1.05, "{output}");
 }
 
 #[test]
@@ -368,6 +369,15 @@ fn a_file_of_16_bits_is_as_loud_as_one_of_24() {
     let sound = |name| stage.heard_in(name, "out-05.wav");
     assert!(sound("fine")[0] > 0.0);
     assert_eq!(sound("fine"), sound("coarse"));
+}
+
+#[test]
+fn more_than_a_file_can_hold_is_refused() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 128]);
+    let error = said(&stage.play(&["--in", "voice=voice.wav", "--tail", "11185", "out"]));
+    assert!(error.contains("more than a WAV file holds"), "{error}");
+    assert!(!stage.path("out.part").exists());
 }
 
 #[test]

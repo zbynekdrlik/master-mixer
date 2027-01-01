@@ -90,6 +90,14 @@ fn text(file: &Path) -> Result<String, String> {
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let site = Site::parse(&text(&args.set_up)?)?;
     let settings: Settings = serde_json::from_str(&text(&args.settings)?)?;
+    // It has its name once it is a result.
+    let name = args.to.file_name().ok_or("the folder needs a name")?;
+    let part = (args.to).with_file_name(format!("{}.part", name.display()));
+    for folder in [&args.to, &part] {
+        if folder.exists() {
+            return Err(format!("{}: it is there already", folder.display()).into());
+        }
+    }
     let mut inputs: Vec<Recorded> = Vec::new();
     for (strip, file) in &args.inputs {
         if inputs.iter().any(|input| input.strip == *strip) {
@@ -97,6 +105,13 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             return Err(format!("{file}: strip {strip} has another file already").into());
         }
         inputs.push(Recorded::open(file, strip, &site)?);
+    }
+    let longest = inputs.iter().map(Recorded::frames).max().unwrap_or(0);
+    let blocks = |frames: u64| frames.div_ceil(site.block as u64);
+    let silence = blocks(u64::from(site.rate) * SILENCE_MS / 1000);
+    let sound = blocks(longest + u64::from(args.tail) * u64::from(site.rate));
+    if sound * site.block as u64 > files::MOST_FRAMES {
+        return Err("that is more than a WAV file holds".into());
     }
     let plan = Plan::new(&site, &settings, &args.places)?;
     let (chains, plugins) = hosted::open(&plan.chains(), &args.plugins, &site)?;
@@ -110,25 +125,18 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         println!("no sound was given for {}", silent.join(", "));
     }
 
-    if args.to.exists() {
-        return Err(format!("{}: it is there already", args.to.display()).into());
-    }
-    // It has its name once it is a result.
-    let mut part = args.to.clone().into_os_string();
-    part.push(".part");
-    let part = PathBuf::from(part);
     std::fs::create_dir(&part).map_err(|error| format!("{}: {error}", part.display()))?;
     let mut written = Written::create(&part, &mixer, &args.places, site.rate)?;
 
-    let longest = inputs.iter().map(Recorded::frames).max().unwrap_or(0);
-    let blocks = |frames: u64| frames.div_ceil(site.block as u64);
-    let silence = blocks(u64::from(site.rate) * SILENCE_MS / 1000);
-    let sound = blocks(longest + u64::from(args.tail) * u64::from(site.rate));
     let heard = Duration::from_secs_f64(site.block as f64 / f64::from(site.rate));
     let mut pace = Pace::new(if args.fast { Duration::ZERO } else { heard });
+    let mut began = Instant::now();
     for block in 0..silence + sound {
         pace.wait();
         let is_sound = block >= silence;
+        if block == silence {
+            began = Instant::now();
+        }
         if is_sound {
             for input in &mut inputs {
                 let strip = mixer.strip(&input.strip).ok_or("no such strip")?;
@@ -141,10 +149,14 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
             written.write(&mut mixer, site.block)?;
         }
     }
+    // The last block is heard out too.
+    pace.wait();
+    let took = began.elapsed().as_secs_f64();
     written.finish()?;
     check(&mixer, &plugins, silence + sound)?;
-    std::fs::rename(&part, &args.to)?;
-    println!("{sound} blocks, and every one went through all plug-ins");
+    std::fs::rename(&part, &args.to)
+        .map_err(|error| format!("{} is whole, but keeps its name: {error}", part.display()))?;
+    println!("{sound} blocks in {took:.2} s, and every one went through all plug-ins");
     Ok(())
 }
 
