@@ -1,0 +1,17 @@
+[package]
+name = "mm-site"
+description = "The set-up file of the mixer: which strips, devices and outputs there are, and never how they are set"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "1"
