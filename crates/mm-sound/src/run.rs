@@ -14,10 +14,11 @@ use crate::card::Played;
 use crate::hall::Cables;
 use crate::wire::{FromSound, Now, Start, ToSound};
 
-/// How often levels are told. Surfaces get them 30 times a second.
+/// How often levels are told, and looked whether it plays. Surfaces get them 30 times
+/// a second.
 const LEVELS: Duration = Duration::from_millis(33);
-/// How often it is looked how it stands.
-const LOOK: Duration = Duration::from_secs(1);
+/// How often it is told at most that a number went up.
+const COUNTS: Duration = Duration::from_secs(1);
 
 /// Why it ended by itself.
 #[derive(Debug, thiserror::Error)]
@@ -92,28 +93,31 @@ fn follow(
     to: &mut impl Write,
 ) -> Result<(), SoundError> {
     let mut levels = Instant::now();
-    let mut look = Instant::now();
-    let mut told = None;
+    let mut told: Option<(Instant, Now)> = None;
     loop {
         match asks.recv_timeout(levels.saturating_duration_since(Instant::now())) {
             Ok(line) => change(&mut controls, &line),
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let now = Instant::now();
-        if levels <= now {
-            levels = now + LEVELS;
-            tell(to, &FromSound::Levels(heard(&controls, site)))?;
+        let at = Instant::now();
+        if at < levels {
+            continue;
         }
-        if look <= now {
-            look = now + LOOK;
-            let now = Some(stands(&played.status(), controls.broken())?);
-            if now != told {
-                told.clone_from(&now);
-                now.map_or(Ok(()), |now| tell(to, &FromSound::Now(now)))?;
-            }
+        levels = at + LEVELS;
+        tell(to, &FromSound::Levels(heard(&controls, site)))?;
+        let now = stands(&played.status(), controls.broken())?;
+        if (told.as_ref()).is_none_or(|(before, told)| is_news(told, &now, at - *before)) {
+            tell(to, &FromSound::Now(now.clone()))?;
+            told = Some((at, now));
         }
     }
+}
+
+/// Whether it is told how it stands, so long after it was told the last time.
+fn is_news(told: &Now, now: &Now, after: Duration) -> bool {
+    let plays = |now: &Now| (now.plays, now.because.clone());
+    plays(told) != plays(now) || (told != now && after >= COUNTS)
 }
 
 /// The server knows what can be, so what cannot is an error of ours. The sound goes
@@ -195,5 +199,26 @@ mod tests {
             stands(&status, Vec::new()),
             Err(SoundError::Fault)
         ));
+    }
+
+    #[test]
+    fn a_number_waits_and_a_stop_does_not() {
+        let plays = Now {
+            plays: true,
+            ..Now::default()
+        };
+        let late = Now {
+            late: 1,
+            ..plays.clone()
+        };
+        let stops = Now {
+            because: Some("the card is gone".into()),
+            ..plays.clone()
+        };
+        assert!(is_news(&plays, &Now::default(), Duration::ZERO));
+        assert!(is_news(&plays, &stops, Duration::ZERO));
+        assert!(!is_news(&plays, &late, COUNTS - LEVELS));
+        assert!(is_news(&plays, &late, COUNTS));
+        assert!(!is_news(&plays, &plays, COUNTS));
     }
 }
