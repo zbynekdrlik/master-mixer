@@ -192,10 +192,15 @@ mod tests {
 
     use super::*;
 
+    /// At a rate at which one frame is enough to begin with.
     fn sound(first: u64, samples: &[f32]) -> Fed {
+        sound_at(10, first, samples)
+    }
+
+    fn sound_at(rate: u32, first: u64, samples: &[f32]) -> Fed {
         Fed::Sound(Sound {
             number: 0,
-            rate: 48_000,
+            rate,
             channels: 2,
             first,
             samples: samples.to_vec(),
@@ -231,6 +236,32 @@ mod tests {
         // The place of the first one is the place of the whole.
         take(&mut way, vec![sound(106, &[0.3; 2])], &Fed::Nothing, now);
         assert_eq!((way.first, way.sent), (Some(100), 7));
+    }
+
+    /// The player would begin with it, run dry and wait for more: a gap right behind the
+    /// beginning.
+    #[test]
+    fn it_begins_only_with_enough_of_it() {
+        let (mut way, now) = (Way::default(), Instant::now());
+        let piece = |nth: u64| sound_at(48_000, nth * 2400, &[0.1; 4800]);
+        let none = (Vec::new(), Goes::On);
+        assert_eq!(take(&mut way, vec![], &Fed::Nothing, now), none);
+        assert_eq!(take(&mut way, vec![piece(0)], &Fed::Nothing, now), none);
+        // What is not heard yet is not told as heard.
+        assert_eq!(way.heard(&head(0, Some(0))), Some(0));
+        let (samples, _) = take(&mut way, vec![piece(1)], &Fed::Nothing, now);
+        assert_eq!((samples.len(), way.sent), (9600, 4800));
+        // From then on all goes at once, and so does one that is short.
+        let more = vec![sound_at(48_000, 4800, &[0.1; 2])];
+        assert_eq!(take(&mut way, more, &Fed::Nothing, now).0.len(), 2);
+        let all = Fed::End(PlayEnd::Finished);
+        let (samples, goes) = take(&mut Way::default(), vec![piece(0)], &all, now);
+        assert_eq!((samples.len(), goes), (4800, Goes::On));
+        // Whoever sends no more loses the strip, also before it began.
+        let mut way = Way::default();
+        assert_eq!(take(&mut way, vec![piece(0)], &Fed::Nothing, now), none);
+        let late = take(&mut way, vec![], &Fed::Nothing, now + LATE).1;
+        assert_eq!(late, Goes::Fails(PlayEnd::Late));
     }
 
     #[test]
