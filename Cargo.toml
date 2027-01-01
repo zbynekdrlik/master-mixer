@@ -11,11 +11,11 @@ repository = "https://github.com/zbynekdrlik/master-mixer"
 
 [workspace.dependencies]
 # What is done to the sound, all of astack from one tag.
-astack-core = { git = "https://github.com/zbynekdrlik/astack", rev = "592a076" }
-astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", rev = "592a076" }
-astack-graph = { git = "https://github.com/zbynekdrlik/astack", rev = "592a076" }
-astack-host = { git = "https://github.com/zbynekdrlik/astack", rev = "592a076" }
-astack-testplug = { git = "https://github.com/zbynekdrlik/astack", rev = "592a076" }
+astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.19.0" }
+astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.19.0" }
+astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.19.0" }
+astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.19.0" }
+astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.19.0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
