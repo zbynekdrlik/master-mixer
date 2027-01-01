@@ -685,7 +685,6 @@ mod tests {
     }
 
     /// The same with a strip that a surface can play into.
-    #[cfg(unix)]
     fn with_song(folder: &Path, program: &Path) -> Setup {
         let setup = setup(folder, program);
         let add = |file: &str, from: &str, to: &str| {
@@ -699,6 +698,16 @@ mod tests {
             r#"{"song":{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{}},"voice""#;
         add("settings.json", r#"{"voice""#, song);
         setup
+    }
+
+    fn song(set_up: u64) -> wstack_mixer::Play {
+        wstack_mixer::Play {
+            set_up,
+            strip: "song".into(),
+            by: "test".into(),
+            rate: 48_000,
+            channels: 2,
+        }
     }
 
     /// A surface that sees the mixer already.
@@ -770,6 +779,46 @@ mod tests {
             assert!(answer.is_err(), "{rule:?}: {answer:?}");
             assert_eq!(server.settings, before, "{rule:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn what_is_played_goes_on_to_the_sound_when_it_is_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_song(folder.path(), Path::new(""));
+        let (server, mut jobs, _queue) = Server::new(setup).unwrap();
+        let surface = surface(&server.desk).await;
+        let mut plays = Plays::default();
+        let began = Instant::now();
+        assert_eq!(plays.due(), None);
+        let (playing, ()) = tokio::join!(surface.play(song(server.list), 0), async {
+            let job = loop {
+                let job = timeout(LONG, jobs.recv()).await.unwrap();
+                if let Some(Job::Play(job)) = job {
+                    break job;
+                }
+            };
+            let word = plays.begin(job, began);
+            assert!(matches!(word, ToSound::Play { strip, play: 1 } if strip == "song"));
+        });
+        assert_eq!(plays.due(), Some(began));
+        assert!(plays.step(began).is_empty());
+        assert_eq!(plays.due(), Some(began + Duration::from_millis(20)));
+        let mut playing = playing.unwrap();
+        playing.send(&[0.5; 4]).await.unwrap();
+        // Until it has come. It is not looked at before it is time.
+        for nth in 1.. {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let now = began + Duration::from_millis(20) * nth;
+            assert!(plays.step(now - Duration::from_millis(1)).is_empty());
+            let words = plays.step(now);
+            if let [ToSound::Feed { strip, samples }] = &words[..] {
+                assert_eq!((strip.as_str(), &samples[..]), ("song", &[0.5; 4][..]));
+                break;
+            }
+            assert!(nth < 2000, "{words:?}");
+        }
+        assert!(matches!(&plays.fail("gone")[..], [ToSound::Stop { .. }]));
+        assert_eq!(plays.due(), None);
     }
 
     /// It says nothing. What is said to it comes into `heard` in the folder.
@@ -988,14 +1037,7 @@ mod tests {
         let mut seen = surface.seen();
         let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
         drop(timeout(LONG, ready).await.unwrap().unwrap());
-        let play = wstack_mixer::Play {
-            set_up: list,
-            strip: "song".into(),
-            by: "test".into(),
-            rate: 48_000,
-            channels: 2,
-        };
-        let mut playing = surface.play(play, 0).await.unwrap();
+        let mut playing = surface.play(song(list), 0).await.unwrap();
         playing.send(&[0.5; 960]).await.unwrap();
         until(r#"{"feed":"#).await;
         stands(false, Some("the card is gone"));
