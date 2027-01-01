@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use astack_host::{DirectChain, Event};
+use astack_host::DirectChain;
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
 use mm_plugins::{Look, PluginError, Plugins, enter, open};
@@ -324,7 +324,7 @@ fn nothing_is_left_of_what_was_opened() {
         let plugins = opened(folder.path(), "astack-testplug").unwrap();
         let started = plugins.look().flat_map(|look| look.events);
         let mut processes = started.filter_map(|event| match event {
-            Event::Started { process, .. } => Some(process),
+            astack_host::Event::Started { process, .. } => Some(process),
             _ => None,
         });
         let process = processes.next().unwrap();
