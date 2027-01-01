@@ -103,6 +103,7 @@ fn serve(server: Server) -> Result<(), Box<dyn Error>> {
         Some(driver) => Card::Asio(driver),
         None => Card::Clock {
             hears: server.hears,
+            opens_ms: 0,
         },
     };
     let setup = Setup {

@@ -85,9 +85,13 @@ mod tests {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", NAME]).env(IS_CHILD, "yes");
         // The pipe stays open and nothing comes.
-        let mut child = child.stdin(Stdio::piped()).spawn().unwrap();
+        let child = child.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = child.spawn().unwrap();
         let pipe = child.stdin.take();
-        assert!(child.wait().unwrap().success());
+        let ended = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout);
+        let is_done = ended.status.success() && said.contains("1 passed");
+        assert!(is_done, "{said}");
         drop(pipe);
     }
 }

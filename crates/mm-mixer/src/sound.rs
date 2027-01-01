@@ -137,7 +137,10 @@ mod tests {
             set_up: "".into(),
             settings: "".into(),
             plugins: Vec::new(),
-            card: Card::Clock { hears: 0.0 },
+            card: Card::Clock {
+                hears: 0.0,
+                opens_ms: 0,
+            },
             log: None,
         };
         let (events, said) = mpsc::channel();

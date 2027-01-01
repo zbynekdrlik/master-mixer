@@ -41,8 +41,13 @@ pub enum Card {
     /// The name of its ASIO driver.
     Asio(String),
     /// None: a clock calls for the sound and nobody hears it. Each input hears a
-    /// square wave of 1 kHz that is this high.
-    Clock { hears: f32 },
+    /// square wave of 1 kHz that is this high. A card takes its time to open, and so
+    /// does this.
+    Clock {
+        hears: f32,
+        #[serde(default)]
+        opens_ms: u32,
+    },
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]

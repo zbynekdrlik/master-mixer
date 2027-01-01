@@ -337,7 +337,10 @@ mod tests {
     #[test]
     fn whoever_drops_the_card_gets_the_sound_back() {
         let (site, home, cables) = start();
-        let card = crate::wire::Card::Clock { hears: 0.5 };
+        let card = crate::wire::Card::Clock {
+            hears: 0.5,
+            opens_ms: 0,
+        };
         let played = crate::card::Played::start(card, &site, cables, Arc::clone(&home)).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
         while lock(&home).is_some() {

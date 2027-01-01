@@ -442,7 +442,10 @@ mod tests {
             set_up: folder.join("hall.toml"),
             settings: folder.join("settings.json"),
             plugins: Vec::new(),
-            card: mm_sound::Card::Clock { hears: 0.5 },
+            card: mm_sound::Card::Clock {
+                hears: 0.5,
+                opens_ms: 0,
+            },
             log: Some(folder.to_owned()),
         }
     }

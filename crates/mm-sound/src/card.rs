@@ -36,8 +36,9 @@ impl Played {
             Box::new(move |opened| Ok(Box::new(Hall::leave(&home, &cables, &site, opened)?)));
         match card {
             Card::Asio(driver) => Self::of(asio, driver, channels, make),
-            Card::Clock { hears } => {
-                let clock = move || Clock::new(rate, block, hears);
+            Card::Clock { hears, opens_ms } => {
+                let opens = Duration::from_millis(opens_ms.into());
+                let clock = move || Clock::new(rate, block, hears, opens);
                 Self::of(clock, "clock".into(), channels, make)
             }
         }
