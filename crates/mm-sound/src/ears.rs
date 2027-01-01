@@ -440,8 +440,9 @@ mod tests {
             played.listening.loud()
         };
         assert_eq!(pass(2900), None);
-        let loud = pass(200).unwrap();
-        assert!(loud.iter().all(|loud| loud.short.is_some()), "{loud:?}");
+        // A sound that stays where it is, as here, is silence, and that is known.
+        let silence = Loud::default();
+        assert_eq!(pass(200), Some(vec![silence; 2 * STRIPS]));
         assert_eq!(pass(0), None);
         assert!(pass(100).is_some());
     }
