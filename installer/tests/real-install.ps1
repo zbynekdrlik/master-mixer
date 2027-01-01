@@ -144,7 +144,7 @@ from = "voice@after-mute"
     Assert ((& $app.Works $same (& $how $true 'b')) -match 'not played for 5 s') 'it is looked at for a while'
     $same.WellSince = (Get-Date).AddSeconds(-6)
     Assert (-not (& $app.Works $same (& $how $true 'b'))) 'nothing, when the same plug-ins are missing'
-    Assert (& $app.Works $same (& $how $true 'c')) 'one that fails later'
+    Assert ((& $app.Works $same (& $how $true 'c')) -match ' in: c$') 'one that fails later'
     Assert ((& $app.Works $same (& $how $true 'b')) -match 'not played for 5 s') 'and the time begins anew'
 
     Write-Host '=== A version that plays without a plug-in'
