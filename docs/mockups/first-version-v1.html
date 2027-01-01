@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixér sály: návrh prvej verzie</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d2226;--soft:#5a646b;--line:#d9d7cf;--ok:#1f7a4d;--okbg:#e4f2ea;--warn:#9a5b00;--warnbg:#fbf0dc;--acc:#1b5e8c;--accbg:#e3eef6}
+@media (prefers-color-scheme:dark){:root{--bg:#14181b;--card:#1d2327;--ink:#e9ecee;--soft:#a3adb4;--line:#343c42;--ok:#7fd3a5;--okbg:#18352a;--warn:#f0bd6a;--warnbg:#3a2c14;--acc:#8fc6ee;--accbg:#172f40}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:780px;margin:0 auto;padding:28px 18px 64px}
+h1{font-size:1.75rem;line-height:1.2;margin:0 0 6px}
+h2{font-size:1.22rem;margin:40px 0 10px;line-height:1.3}
+p{margin:0 0 12px}.soft{color:var(--soft)}
+.sum{background:var(--accbg);border-left:5px solid var(--acc);padding:14px 16px;border-radius:6px;margin:18px 0}
+.two{display:grid;gap:14px;grid-template-columns:1fr 1fr}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card h3{margin:0 0 8px;font-size:1.02rem}
+ul{margin:0;padding-left:20px}li{margin:5px 0}
+.tag{display:inline-block;font-size:.8rem;font-weight:600;padding:2px 9px;border-radius:99px;background:var(--okbg);color:var(--ok)}
+.tag.n{background:var(--warnbg);color:var(--warn)}
+.flow{display:grid;gap:8px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+.box b{display:block}.box.main{border:2px solid var(--acc)}
+.arr{text-align:center;color:var(--soft);line-height:1}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-top:1px solid var(--line)}
+tr:first-child th{border-top:0}th{font-size:.9rem;color:var(--soft)}
+ol{margin:0;padding-left:22px}ol li{margin:9px 0}
+@media (max-width:600px){.two{grid-template-columns:1fr}th,td{padding:9px 9px;font-size:.95rem}}
+</style>
+</head>
+<body>
+<main>
+<h1>Mixér sály: návrh prvej verzie</h1>
+<p class="soft">Náhrada za master Ableton v Spišskej. Verzia 1, 1. januára 2027. Zatiaľ nie je napísaný žiadny kód a na počítači v sále sa nič nezmenilo.</p>
+
+<div class="sum"><b>Čo dostaneš:</b> sála má znieť ako dnes, ovláda sa ďalej z tabletov cez fohmixer, mikrofóny nebudú meškať viac než dnes a pád mixéra sálu neumlčí. Ableton ostane pripravený ako záloha.</div>
+
+<h2>Cesta zvuku</h2>
+<div class="flow">
+<div class="box"><b>Vstupy</b>4 ručné mikrofóny, kapela, počítačová grafika, externý pult</div>
+<div class="arr">▼</div>
+<div class="box main"><b>Nový mixér</b>Mikrofóny: filter dfb, ekvalizér, gate, kompresor. Potom fadery a celková hlasitosť sály.</div>
+<div class="arr">▼</div>
+<div class="box"><b>Výstupy</b>Reproduktory, subwoofer, strop, slúchadlový mixér, smixer, intercom, strižňa</div>
+</div>
+
+<h2>Čo ostáva a čo odíde</h2>
+<div class="two">
+<div class="card"><h3><span class="tag">Ostáva</span></h3><ul>
+<li>všetky vstupy a výstupy, ktoré dnes niekto používa</li>
+<li>ekvalizér sály s voľbou miesta</li>
+<li>dfb, a to na všetkých štyroch mikrofónoch</li>
+<li>odposluch, nahrávanie hlasu, prehranie nahrávky do sály</li>
+</ul></div>
+<div class="card"><h3><span class="tag n">Odíde</span></h3><ul>
+<li>9 podkladov, v sete sú vypnuté</li>
+<li>druhá cesta grafiky, naposledy použitá v novembri</li>
+<li>reverb tretieho mikrofónu, je stlmený</li>
+<li>výstup pre tlmočníkov a ďalšie výstupy, ktoré nikto neodoberá</li>
+</ul></div>
+</div>
+<p class="soft" style="margin-top:10px">Čokoľvek z pravého stĺpca sa dá neskôr doplniť.</p>
+
+<h2>Kde pobeží</h2>
+<p>Navrhujem vlastný linuxový počítač, podobný tomu, na ktorom beží mixér do slúchadiel, len výkonnejší.</p>
+<table>
+<tr><th></th><th>Vlastný počítač (odporúčam)</th><th>Dnešný počítač v sále</th></tr>
+<tr><td>Oneskorenie bez dfb</td><td>1 až 1,3 ms</td><td>3,6 ms ako dnes</td></tr>
+<tr><td>Oneskorenie s dfb</td><td>asi 4 ms (výpočet)</td><td>asi 4,9 ms ako dnes</td></tr>
+<tr><td>Porucha počítača</td><td>zálohou je Ableton na druhom</td><td>stíchne sála aj kapela</td></tr>
+<tr><td>Ekvalizér</td><td>náš, na našej stránke</td><td>mohol by ostať Pro-Q 4</td></tr>
+<tr><td>Nákup</td><td>jeden počítač, typ navrhnem po meraní</td><td>nič</td></tr>
+</table>
+
+<h2>Čo bude v sále počuť pri poruche</h2>
+<p>Mixér budú dva programy. Malý drží pripojenie na Dante, veľký robí zvuk. Keď veľký vypadne, malý hneď pustí jednoduchý núdzový mix.</p>
+<table>
+<tr><th>Čo sa stane</th><th>Čo počuť</th></tr>
+<tr><td>Spadne alebo sa aktualizuje hlavný program</td><td>Krátky prechod. Mikrofóny, kapela a grafika idú ďalej. Mikrofóny s dfb budú o niečo tichšie, aby nepískali.</td></tr>
+<tr><td>Vypadne tablet alebo sieť k nemu</td><td>Nič, hlasitosti ostanú.</td></tr>
+<tr><td>Spadne malý program</td><td>Ticho aspoň 2 sekundy, podľa prijímača aj 8 alebo viac.</td></tr>
+<tr><td>Zastaví sa celý počítač</td><td>Ticho, kým sa jedným potvrdením neprepne na Ableton. Ako dlho to trvá, treba zmerať.</td></tr>
+</table>
+
+<h2>Z čoho sa poskladá</h2>
+<div class="two">
+<div class="card"><h3><span class="tag">Už máme</span></h3><ul>
+<li>gate, kompresor, limiter, hlasitosť (astack)</li>
+<li>pripojenie na Dante (dstack)</li>
+<li>filter dfb ako knižnica</li>
+<li>prihlásenie, odposluch, vzhľad (wstack)</li>
+<li>nahrávač a porovnanie dvoch mixov (smixer)</li>
+<li>nastavenie linuxového počítača (iemmixer)</li>
+</ul></div>
+<div class="card"><h3><span class="tag n">Treba doplniť</span></h3><ul>
+<li>jadro mixéra, spoločné aj pre smixer (astack)</li>
+<li>väčší ekvalizér s dynamickými pásmami (astack)</li>
+<li>dva kompresory pre strop (astack)</li>
+<li>spoločná reč tabletu a mixéra (wstack)</li>
+<li>malý program s núdzovým mixom (tu)</li>
+</ul></div>
+</div>
+
+<h2>Ako prebehne skúška a prechod</h2>
+<ol>
+<li><b>Na nahrávkach.</b> Rovnaký zvuk pustíme cez Ableton aj nový mixér a porovnáme ich v číslach.</li>
+<li><b>Potichu popri Abletone.</b> Nový mixér počúva celé bohoslužby, ale do sály nehrá.</li>
+<li><b>V prázdnej sále.</b> Prepneme tam a späť, zmeriame výpadok a poruchy vyskúšame naschvál.</li>
+<li><b>Na bohoslužbe.</b> Ableton beží popri ňom a návrat je jedno potvrdenie.</li>
+<li><b>Koniec zálohy.</b> Ableton vypneme, až keď o tom rozhodneš.</li>
+</ol>
+
+<h2>Čo ešte nevieme</h2>
+<ul>
+<li>koľko výkonu potrebujú štyri filtre dfb naraz</li>
+<li>ako dlho je ticho pri prepnutí prijímačov na iný mixér</li>
+<li>ako presne náš ekvalizér napodobní dnešný Pro-Q 4</li>
+</ul>
+<p style="margin-top:12px">Všetko zmeriame skôr, než mixér prvýkrát zahrá do sály.</p>
+</main>
+</body>
+</html>
