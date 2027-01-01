@@ -136,7 +136,11 @@ impl Editor {
     }
 
     fn keeper(&self) -> Result<Arc<Keeper>, HostError> {
-        self.keeper.upgrade().ok_or(HostError::Down)
+        let keeper = self.keeper.upgrade().ok_or(HostError::Down)?;
+        // While its plug-ins are loaded an answer would take as long as that.
+        (keeper.status().process.is_some())
+            .then_some(keeper)
+            .ok_or(HostError::Down)
     }
 }
 

@@ -96,8 +96,8 @@ impl Windows {
     /// does not.
     pub fn new(events: Sender<Event>) -> Self {
         let (asks, asked) = mpsc::channel();
-        let is_open = |window: &Window| is_there(&window.area());
-        std::thread::spawn(move || attend(&asked, STAYS, Editor::open, Editor::close, is_open));
+        let look = |window: &Window| Is::of(&window.area());
+        std::thread::spawn(move || attend(&asked, STAYS, Editor::open, Editor::close, look));
         Self { events, asks }
     }
 
@@ -122,10 +122,24 @@ impl Windows {
     }
 }
 
-/// This asks the desktop and not the plug-in, which does not answer while it has a dialog
-/// open, and would be ended for that.
-fn is_there(looked: &Result<Area, WindowError>) -> bool {
-    !matches!(looked, Err(WindowError::Gone))
+/// How a window is on the desktop. The plug-in is not asked: it does not answer while it
+/// has a dialog open, and would be ended for that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Is {
+    There,
+    /// Nobody gets a picture of it.
+    Minimised,
+    Gone,
+}
+
+impl Is {
+    fn of(looked: &Result<Area, WindowError>) -> Self {
+        match looked {
+            Err(WindowError::Gone) => Self::Gone,
+            Err(WindowError::Minimised) => Self::Minimised,
+            _ => Self::There,
+        }
+    }
 }
 
 struct Opened<T> {
@@ -142,11 +156,11 @@ fn attend<T: PartialEq + Display>(
     stays: Duration,
     open: impl Fn(&T) -> Result<Window, HostError>,
     close: impl Fn(&T) -> Result<(), HostError>,
-    is_open: impl Fn(&Window) -> bool,
+    look: impl Fn(&Window) -> Is,
 ) {
     let end = |Opened { of, window, .. }: &Opened<T>, why| {
         // When it is gone, its plug-ins may just be loading, and would answer only then.
-        if !is_open(window) {
+        if look(window) == Is::Gone {
             return Ok(());
         }
         let closed = close(of);
@@ -178,17 +192,21 @@ fn attend<T: PartialEq + Display>(
         }
         // It is put back when it stays.
         let same = opened.take_if(|is| is.of == of);
-        let same = same.filter(|same| is_open(&same.window));
+        let same = same.map(|same| (look(&same.window), same));
+        let same = same.filter(|(is, _)| *is != Is::Gone);
         let shown = match (want, same) {
-            (Want::Open | Want::Keep, Some(same)) => {
+            (Want::Open, Some((Is::There, same))) | (Want::Keep, Some((_, same))) => {
                 let shown = same.window.into();
                 let until = Instant::now() + stays;
                 opened = Some(Opened { until, ..same });
                 Ok(Some(shown))
             }
             (Want::Keep, None) => Err(NoWindow::Closed),
-            (Want::Open, None) => {
-                if let Some(other) = opened.take() {
+            // The plug-in brings one back that is minimised.
+            (Want::Open, same) => {
+                if let Some((_, same)) = same {
+                    opened = Some(same);
+                } else if let Some(other) = opened.take() {
                     drop(end(&other, "another one is wanted"));
                 }
                 match open(&of) {
@@ -204,7 +222,7 @@ fn attend<T: PartialEq + Display>(
                     }
                 }
             }
-            (Want::Close, Some(same)) => end(&same, "somebody closes it")
+            (Want::Close, Some((_, same))) => end(&same, "somebody closes it")
                 .map(|()| None)
                 .map_err(NoWindow::from),
             (Want::Close, None) => Ok(None),
@@ -226,6 +244,7 @@ mod tests {
     #[derive(Default)]
     struct Desktop {
         open: Vec<u64>,
+        is_minimised: bool,
         asked: Vec<(u64, &'static str)>,
     }
 
@@ -245,7 +264,10 @@ mod tests {
                 if *of == 0 {
                     return Err(HostError::Down);
                 }
-                there.open.push(*of);
+                if !there.open.contains(of) {
+                    there.open.push(*of);
+                }
+                there.is_minimised = false;
                 assert_eq!(there.open.len(), 1, "one at a time");
                 let (handle, process) = (*of, 1);
                 Ok(Window { handle, process })
@@ -258,9 +280,15 @@ mod tests {
                 Ok(())
             };
             let there = Arc::clone(&desktop);
-            let is_open =
-                move |window: &Window| there.lock().unwrap().open.contains(&window.handle);
-            std::thread::spawn(move || attend(&asked, stays, open, close, is_open));
+            let look = move |window: &Window| {
+                let there = there.lock().unwrap();
+                match (there.open.contains(&window.handle), there.is_minimised) {
+                    (false, _) => Is::Gone,
+                    (true, true) => Is::Minimised,
+                    (true, false) => Is::There,
+                }
+            };
+            std::thread::spawn(move || attend(&asked, stays, open, close, look));
             Self { asks, desktop }
         }
 
@@ -370,13 +398,32 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_is_minimised_is_there() {
+    fn whoever_opens_one_that_is_minimised_gets_it_back() {
+        let surface = Surface::new(LONG);
+        assert_eq!(surface.ask(1, Want::Open), Ok(1));
+        surface.desktop.lock().unwrap().is_minimised = true;
+        surface.asked();
+        // It may be wanted so.
+        assert_eq!(surface.ask(1, Want::Keep), Ok(1));
+        assert_eq!(surface.asked(), []);
+        assert_eq!(surface.ask(1, Want::Open), Ok(1));
+        assert_eq!(surface.asked(), [(1, "open")]);
+        assert_eq!(surface.ask(1, Want::Open), Ok(1));
+        assert_eq!(surface.asked(), []);
+        // It makes room for another one as every other.
+        surface.desktop.lock().unwrap().is_minimised = true;
+        assert_eq!(surface.ask(2, Want::Open), Ok(2));
+        assert_eq!(surface.asked(), [(1, "close"), (2, "open")]);
+    }
+
+    #[test]
+    fn the_desktop_says_how_a_window_is() {
         for (looked, is) in [
-            (Ok(Area::default()), true),
-            (Err(WindowError::Minimised), true),
-            (Err(WindowError::Gone), false),
+            (Ok(Area::default()), Is::There),
+            (Err(WindowError::Minimised), Is::Minimised),
+            (Err(WindowError::Gone), Is::Gone),
         ] {
-            assert_eq!(is_there(&looked), is, "{looked:?}");
+            assert_eq!(Is::of(&looked), is, "{looked:?}");
         }
     }
 }

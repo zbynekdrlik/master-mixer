@@ -1,10 +1,10 @@
 //! A surface for the command line: it shows how the mixer stands, sets one value, and
 //! records the sound at places of the mixer, also where a mute shuts the way out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -23,6 +23,8 @@ use wstack_mixer::{Frame, Given, Moment, Rule, Sound, State, Use, Wanted, Wish, 
 const PATIENCE: Duration = Duration::from_secs(5);
 /// The mixer lets the sound of a place rise from silence, which is over by then.
 const RISES_MS: f64 = 100.0;
+/// A WAV file says in 32 bits how long it is, and has a little before the sound.
+const MOST_BYTES: u64 = u32::MAX as u64 - 1024;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -30,9 +32,9 @@ struct Arguments {
     /// The folder in which the mixer is installed: its port and its key are there
     #[arg(long, default_value = r"C:\ProgramData\master-mixer")]
     root: PathBuf,
-    /// Where the mixer answers, when it is not on this computer
+    /// Where the mixer answers on this computer, when it is not as installed
     #[arg(long)]
-    at: Option<String>,
+    port: Option<u16>,
     #[command(subcommand)]
     what: What,
 }
@@ -49,9 +51,10 @@ enum What {
         to: Vec<String>,
     },
     /// Writes the sound at places into a folder, a file for each. All begin at the same
-    /// moment, as the mixer tells it: to a few milliseconds. It fails when a sample is missing
+    /// moment, as the mixer tells it: to a few milliseconds. It fails when a sample is missing,
+    /// and leaves `.part` files then
     Record {
-        #[arg(long)]
+        #[arg(long, value_parser = seconds)]
         seconds: f64,
         #[arg(long)]
         into: PathBuf,
@@ -59,6 +62,12 @@ enum What {
         #[arg(required = true)]
         places: Vec<Tap>,
     },
+}
+
+fn seconds(text: &str) -> Result<f64, &'static str> {
+    let seconds = text.parse().ok();
+    let seconds = seconds.filter(|seconds: &f64| seconds.is_finite() && *seconds > 0.0);
+    seconds.ok_or("it is a number above 0")
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -72,18 +81,25 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(Arguments { root, at, what }: Arguments) -> Result<(), Box<dyn Error>> {
+async fn run(Arguments { root, port, what }: Arguments) -> Result<(), Box<dyn Error>> {
     let installed = Installed::read(&root, PathBuf::new())?;
     let key = mm_mixer::write_key(&installed.keys)?;
-    let at = at.unwrap_or_else(|| format!("http://127.0.0.1:{}", installed.listen.port()));
+    // To no other computer: the key would be read on the way.
+    let port = port.unwrap_or(installed.listen.port());
+    let at = format!("http://127.0.0.1:{port}");
     let (surface, live) = Surface::open(&at, &key, "mm-hand")?;
     let state = state(&surface).await?;
     match what {
         What::Show => show(&state)?,
         What::Set { strip, to } => {
             let list = state.mixer.set_up.version;
-            let writes = vec![write(strip, &to)?];
+            let writes = vec![write(strip.clone(), &to)?];
             surface.set(list, "mm-hand", Rule::All, writes).await?;
+            let state = self::state(&surface).await?;
+            show_strip(&state, &strip)?;
+            if let Some(why) = &state.mixer.because {
+                println!("nobody hears it: {why}");
+            }
         }
         What::Record {
             seconds,
@@ -92,6 +108,13 @@ async fn run(Arguments { root, at, what }: Arguments) -> Result<(), Box<dyn Erro
         } => {
             if let Some(why) = &state.mixer.because {
                 return Err(why.clone().into());
+            }
+            let mut before = HashSet::new();
+            if let Some(twice) = places
+                .iter()
+                .find(|place| !before.insert(place.to_string()))
+            {
+                return Err(format!("{twice} is named twice").into());
             }
             record(&surface, live, seconds, &into, &places).await?;
         }
@@ -115,10 +138,11 @@ async fn state(surface: &Surface) -> Result<std::sync::Arc<State>, Box<dyn Error
 
 fn show(state: &State) -> serde_json::Result<()> {
     println!("{}", serde_json::to_string(&state.mixer)?);
-    for strip in &state.strips {
-        let now = serde_json::to_string(&state.at.get(&strip.id))?;
-        println!("{}: {now}", strip.id);
-    }
+    (state.strips.iter()).try_for_each(|strip| show_strip(state, &strip.id))
+}
+
+fn show_strip(state: &State, strip: &str) -> serde_json::Result<()> {
+    println!("{strip}: {}", serde_json::to_string(&state.at.get(strip))?);
     Ok(())
 }
 
@@ -128,7 +152,9 @@ fn write(strip: String, to: &[String]) -> Result<Write, Box<dyn Error>> {
     for word in to {
         let (name, value) = word.split_once('=').ok_or("it is written name=value")?;
         let value = serde_json::from_str(value).unwrap_or_else(|_| value.into());
-        all.insert(name.into(), value);
+        if all.insert(name.into(), value).is_some() {
+            return Err(format!("{name} is said twice").into());
+        }
     }
     Ok(serde_json::from_value(all.into())?)
 }
@@ -160,7 +186,8 @@ async fn record(
     let writes = std::thread::spawn(move || Recording::new(into, names, seconds).run(&sounds));
     let mut given = Given::default();
     while !writes.is_finished() {
-        match timeout(PATIENCE, live.recv()).await? {
+        let next = timeout(PATIENCE, live.recv()).await;
+        match next.map_err(|_| format!("no sound came for {PATIENCE:?}"))? {
             Some(Live::Given(now)) => {
                 let failed = now.sound.iter().find_map(|wanted| wanted.failed.as_ref());
                 if let Some(why) = failed.or(now.error.as_ref()) {
@@ -191,10 +218,24 @@ async fn record(
 enum NotWhole {
     #[error("{0}: {1} samples are missing")]
     Hole(String, u64),
+    #[error("{0}: the mixer began anew")]
+    Anew(String),
+    #[error("{0}: a WAV file does not hold that much")]
+    TooLong(String),
     #[error("{0}: {1}")]
     File(PathBuf, hound::Error),
     #[error("the sound ended too soon")]
     Short,
+}
+
+/// What came of one place.
+struct Heard {
+    from: Moment,
+    first: u64,
+    /// The sample that comes next.
+    next: u64,
+    rate: u32,
+    channels: u8,
 }
 
 /// The sounds of some places, from the first moment on that all of them have in full. Each
@@ -223,78 +264,135 @@ impl Recording {
     }
 
     fn run(&self, sounds: &mpsc::Receiver<(usize, Moment, Sound)>) -> Result<(), NotWhole> {
+        let mut heard = BTreeMap::new();
         // What came before each place had some.
         let mut before = Vec::new();
-        let mut firsts = BTreeMap::new();
-        while firsts.len() < self.names.len() {
-            let (nth, from, sound) = sounds.recv().map_err(|_| NotWhole::Short)?;
-            let first = sound.first as f64 - from.sample as f64;
-            let per_ms = f64::from(sound.rate) / 1000.0;
-            let begins = from.at_ms as f64 + first / per_ms + RISES_MS;
-            firsts
-                .entry(nth)
-                .or_insert((begins, from, sound.rate, sound.channels));
-            before.push((nth, sound));
+        while heard.len() < self.names.len() {
+            before.push(self.hear(&mut heard, sounds)?);
         }
-        let begins = firsts.values().map(|(begins, ..)| *begins);
+        let begins = heard.values().map(Heard::is_there_at);
         let begins = begins.fold(f64::NEG_INFINITY, f64::max);
         let mut tracks = Vec::new();
-        for (name, (_, from, rate, channels)) in self.names.iter().zip(firsts.values()) {
-            let past = (begins - from.at_ms as f64) * f64::from(*rate) / 1000.0;
-            let first = from.sample.saturating_add_signed(past.round() as i64);
-            tracks.push(self.track(name, first, *rate, *channels)?);
+        for (name, heard) in self.names.iter().zip(heard.values()) {
+            tracks.push(self.track(name, begins, heard)?);
         }
-        let more = std::iter::from_fn(|| sounds.recv().ok());
-        let more = more.map(|(nth, _, sound)| (nth, sound));
-        for (nth, sound) in before.into_iter().chain(more) {
-            tracks[nth].write(&self.names[nth], &sound)?;
-            if tracks.iter().all(|track| track.next == track.end) {
-                return tracks.into_iter().try_for_each(|Track { file, path, .. }| {
-                    (file.finalize()).map_err(|error| NotWhole::File(path, error))
-                });
-            }
+        let mut before = before.into_iter();
+        while tracks.iter().any(|track| track.next < track.end) {
+            let (nth, sound) = match before.next() {
+                Some(piece) => piece,
+                None => self.hear(&mut heard, sounds)?,
+            };
+            tracks[nth].write(&sound)?;
         }
-        Err(NotWhole::Short)
+        // They have their names once all are whole.
+        let paths = tracks.into_iter().map(Track::finish);
+        for path in paths.collect::<Result<Vec<_>, _>>()? {
+            let named = std::fs::rename(part(&path), &path);
+            named.map_err(|error| NotWhole::File(path, error.into()))?;
+        }
+        Ok(())
     }
 
-    fn track(&self, name: &str, first: u64, rate: u32, channels: u8) -> Result<Track, NotWhole> {
+    /// The next piece, which goes on where the one before of its place ended.
+    fn hear(
+        &self,
+        heard: &mut BTreeMap<usize, Heard>,
+        sounds: &mpsc::Receiver<(usize, Moment, Sound)>,
+    ) -> Result<(usize, Sound), NotWhole> {
+        let (nth, from, sound) = sounds.recv().map_err(|_| NotWhole::Short)?;
+        let (first, rate, channels) = (sound.first, sound.rate, sound.channels);
+        let place = heard.entry(nth).or_insert(Heard {
+            from,
+            first,
+            next: first,
+            rate,
+            channels,
+        });
+        let name = || self.names[nth].clone();
+        if first > place.next {
+            return Err(NotWhole::Hole(name(), first - place.next));
+        }
+        // After a crash the mixer counts from 0 again. It tells another moment for that, as it
+        // does after a hole.
+        if from != place.from || first < place.next {
+            return Err(NotWhole::Anew(name()));
+        }
+        place.next += (sound.samples.len() / usize::from(channels)) as u64;
+        Ok((nth, sound))
+    }
+
+    fn track(&self, name: &str, begins: f64, heard: &Heard) -> Result<Track, NotWhole> {
         let path = self.into.join(format!("{}.wav", name.replace(' ', "-")));
         let spec = WavSpec {
-            channels: channels.into(),
-            sample_rate: rate,
+            channels: heard.channels.into(),
+            sample_rate: heard.rate,
             bits_per_sample: 32,
             sample_format: SampleFormat::Float,
         };
+        let frames = (self.seconds * f64::from(heard.rate)).round() as u64;
+        let bytes = frames.saturating_mul(4 * u64::from(heard.channels));
+        if bytes > MOST_BYTES {
+            return Err(NotWhole::TooLong(name.into()));
+        }
+        let failed = |error| NotWhole::File(path.clone(), error);
         // What was recorded before stays.
-        let file = File::create_new(&path).map_err(hound::Error::from);
-        let file = file.and_then(|file| WavWriter::new(BufWriter::new(file), spec));
+        if path.exists() {
+            return Err(failed(
+                std::io::Error::from(ErrorKind::AlreadyExists).into(),
+            ));
+        }
+        let file = WavWriter::create(part(&path), spec).map_err(failed)?;
+        let next = heard.at(begins);
         Ok(Track {
-            file: file.map_err(|error| NotWhole::File(path.clone(), error))?,
+            file,
             path,
-            next: first,
-            end: first + (self.seconds * f64::from(rate)).round() as u64,
+            next,
+            end: next + frames,
         })
     }
 }
 
+fn part(path: &Path) -> PathBuf {
+    path.with_added_extension("part")
+}
+
+impl Heard {
+    /// In ms since 1970.
+    fn is_there_at(&self) -> f64 {
+        let past = self.first as f64 - self.from.sample as f64;
+        self.from.at_ms as f64 + past * 1000.0 / f64::from(self.rate) + RISES_MS
+    }
+
+    /// The sample of this moment.
+    fn at(&self, ms: f64) -> u64 {
+        let past = (ms - self.from.at_ms as f64) * f64::from(self.rate) / 1000.0;
+        self.from.sample.saturating_add_signed(past.round() as i64)
+    }
+}
+
 impl Track {
-    fn write(&mut self, name: &str, sound: &Sound) -> Result<(), NotWhole> {
+    /// What is of this recording in a piece that goes on where the one before ended.
+    fn write(&mut self, sound: &Sound) -> Result<(), NotWhole> {
         let channels = usize::from(sound.channels);
-        let end = sound.first + (sound.samples.len() / channels) as u64;
-        if end <= self.next || self.next == self.end {
-            return Ok(());
+        for (at, frame) in (sound.first..).zip(sound.samples.chunks_exact(channels)) {
+            if at != self.next || at == self.end {
+                continue;
+            }
+            for sample in frame {
+                let written = self.file.write_sample(*sample);
+                written.map_err(|error| NotWhole::File(self.path.clone(), error))?;
+            }
+            self.next += 1;
         }
-        if sound.first > self.next {
-            return Err(NotWhole::Hole(name.into(), sound.first - self.next));
-        }
-        let end = end.min(self.end);
-        let [from, to] = [self.next, end].map(|at| (at - sound.first) as usize * channels);
-        for sample in &sound.samples[from..to] {
-            let written = self.file.write_sample(*sample);
-            written.map_err(|error| NotWhole::File(self.path.clone(), error))?;
-        }
-        self.next = end;
         Ok(())
+    }
+
+    /// The path that it is to have.
+    fn finish(self) -> Result<PathBuf, NotWhole> {
+        match self.file.finalize() {
+            Ok(()) => Ok(self.path),
+            Err(error) => Err(NotWhole::File(self.path, error)),
+        }
     }
 }
 
@@ -318,59 +416,120 @@ mod tests {
         }
     }
 
-    /// Records a tenth of a second of these, each of the first place or of the second one.
+    const NAMES: [&str; 2] = ["hand1@in", "pa@behind my eq"];
     /// Number 1000 of the second place was when number 0 of the first one was.
-    fn record(into: &Path, sounds: Vec<(usize, Sound)>) -> Result<[Vec<f32>; 2], String> {
+    const FROM: [Moment; 2] = [
+        Moment {
+            sample: 0,
+            at_ms: 70_000,
+        },
+        Moment {
+            sample: 1002,
+            at_ms: 70_020,
+        },
+    ];
+
+    /// Records so many seconds of these, each of the first place or of the second one.
+    fn record(
+        into: &Path,
+        seconds: f64,
+        sounds: Vec<(usize, Moment, Sound)>,
+    ) -> Result<(), String> {
         let (to, from) = mpsc::channel();
-        for (nth, sound) in sounds {
-            let (sample, at_ms) = [(0, 70_000), (1002, 70_020)][nth];
-            to.send((nth, Moment { sample, at_ms }, sound)).unwrap();
-        }
+        sounds.into_iter().for_each(|sound| to.send(sound).unwrap());
         drop(to);
-        let names = ["hand1@in", "pa@behind my eq"];
-        let recording = Recording::new(into.into(), names.map(str::to_owned).into(), 0.1);
-        recording.run(&from).map_err(|why| why.to_string())?;
-        Ok(["hand1@in.wav", "pa@behind-my-eq.wav"].map(|name| {
-            let mut file = WavReader::open(into.join(name)).unwrap();
-            assert_eq!((file.spec().channels, file.spec().sample_rate), (2, 100));
-            file.samples().map(Result::unwrap).collect()
-        }))
+        let recording = Recording::new(into.into(), NAMES.map(str::to_owned).into(), seconds);
+        recording.run(&from).map_err(|why| why.to_string())
+    }
+
+    fn pieces<const N: usize>(all: [(usize, u64, u64); N]) -> Vec<(usize, Moment, Sound)> {
+        all.map(|(nth, first, frames)| (nth, FROM[nth], sound(first, frames)))
+            .into()
+    }
+
+    fn files(folder: &Path) -> Vec<String> {
+        let all = std::fs::read_dir(folder).unwrap();
+        let mut all: Vec<_> = all
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        all.sort();
+        all
     }
 
     #[test]
     fn all_begin_with_the_first_moment_that_each_has_in_full() {
         let folder = tempfile::tempdir().unwrap();
         // The second one begins later, and is there in full 10 samples after that.
-        let sounds = vec![
-            (0, sound(3, 2)),
-            (0, sound(5, 12)),
-            (1, sound(1006, 11)),
-            (1, sound(1017, 8)),
-            (0, sound(17, 7)),
+        let sounds = pieces([
+            (0, 3, 2),
+            (0, 5, 12),
+            (1, 1006, 11),
+            (1, 1017, 8),
+            (0, 17, 7),
             // More than is wanted, and what comes when one is complete.
-            (1, sound(1025, 3)),
-            (1, sound(1028, 1)),
-            (0, sound(24, 5)),
-        ];
-        let written = record(folder.path(), sounds.clone()).unwrap();
-        assert_eq!(written, [16, 1016].map(|first| sound(first, 10).samples));
-        let why = record(folder.path(), sounds).unwrap_err();
+            (1, 1025, 3),
+            (1, 1028, 1),
+            (0, 24, 5),
+        ]);
+        assert_eq!(record(folder.path(), 0.1, sounds.clone()), Ok(()));
+        let names = ["hand1@in.wav", "pa@behind-my-eq.wav"];
+        assert_eq!(files(folder.path()), names);
+        for (name, first) in names.into_iter().zip([16, 1016]) {
+            let mut file = WavReader::open(folder.path().join(name)).unwrap();
+            assert_eq!((file.spec().channels, file.spec().sample_rate), (2, 100));
+            let samples: Vec<f32> = file.samples().map(Result::unwrap).collect();
+            assert_eq!(samples, sound(first, 10).samples);
+        }
+        let why = record(folder.path(), 0.1, sounds).unwrap_err();
         assert!(why.contains("hand1@in.wav"), "what is there stays: {why}");
+        assert_eq!(files(folder.path()), names);
     }
 
     #[test]
-    fn what_has_a_hole_is_no_recording() {
-        let all = (0, sound(0, 20));
+    fn what_is_not_whole_has_no_name_of_a_recording() {
+        let begin = [(0, 0, 15), (1, 1000, 14)];
+        let with = |more: (usize, u64, u64)| pieces([begin[0], begin[1], more]);
+        let again = |nth, sample, first| {
+            let at_ms = 75_000;
+            (nth, Moment { sample, at_ms }, sound(first, 30))
+        };
+        let anew = "hand1@in: the mixer began anew";
         for (sounds, why) in [
+            (with((1, 1016, 9)), "pa@behind my eq: 2 samples are missing"),
             (
-                vec![all.clone(), (1, sound(1000, 14)), (1, sound(1016, 9))],
-                "pa@behind my eq: 2 samples are missing",
+                [pieces(begin), vec![again(0, 16, 16)]].concat(),
+                "hand1@in: 1 samples are missing",
             ),
-            (vec![all.clone()], "the sound ended too soon"),
-            (vec![all, (1, sound(1000, 19))], "the sound ended too soon"),
+            // Also where the numbers would fit again.
+            (with((0, 0, 30)), anew),
+            ([pieces(begin), vec![again(0, 0, 0)]].concat(), anew),
+            ([pieces(begin), vec![again(0, 15, 15)]].concat(), anew),
+            (with((0, 15, 5)), "the sound ended too soon"),
+            (pieces([begin[0]]), "the sound ended too soon"),
         ] {
             let folder = tempfile::tempdir().unwrap();
-            assert_eq!(record(folder.path(), sounds).unwrap_err(), why);
+            assert_eq!(record(folder.path(), 0.1, sounds), Err(why.into()));
+            let files = files(folder.path());
+            assert!(files.iter().all(|name| name.ends_with(".wav.part")));
+        }
+    }
+
+    #[test]
+    fn a_recording_fits_into_its_file() {
+        // 800 bytes a second.
+        let most = (MOST_BYTES / 800) as f64;
+        let why = [
+            (most, "the sound ended too soon"),
+            (most + 1.0, "hand1@in: a WAV file does not hold that much"),
+        ];
+        for (seconds, why) in why {
+            let folder = tempfile::tempdir().unwrap();
+            let sounds = pieces([(0, 0, 1), (1, 1000, 1)]);
+            assert_eq!(record(folder.path(), seconds, sounds), Err(why.into()));
+        }
+        assert_eq!(seconds("0.5"), Ok(0.5));
+        for no in ["0", "-1", "NaN", "inf", "long"] {
+            assert!(seconds(no).is_err(), "{no}");
         }
     }
 
@@ -393,5 +552,11 @@ mod tests {
         }
         assert_eq!(words("mute"), Err("it is written name=value".into()));
         assert!(words("loud=1").is_err());
+        for (to, name) in [
+            ("mute=true mute=false", "mute"),
+            ("mute=true strip=cg", "strip"),
+        ] {
+            assert_eq!(words(to), Err(format!("{name} is said twice")));
+        }
     }
 }

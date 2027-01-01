@@ -688,11 +688,12 @@ async fn somebody_at_the_command_line_sets_and_records() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
-    let (root, at) = (stage.folder.path(), format!("http://{}", hall.address));
+    let root = stage.folder.path();
+    let port = hall.address.split(':').next_back().unwrap().to_owned();
     // What it says, or why it fails.
     let hand = async |words: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mm-hand"));
-        command.arg("--root").arg(root).args(["--at", &at]);
+        command.arg("--root").arg(root).args(["--port", &port]);
         command.current_dir(root).args(words.split(' '));
         let ended = tokio::task::spawn_blocking(move || command.output());
         let ended = ended.await.unwrap().unwrap();
@@ -703,35 +704,49 @@ async fn somebody_at_the_command_line_sets_and_records() {
             Err(text(ended.stderr))
         }
     };
-    for words in ["set band fader=-20", "set hall mute=true"] {
-        assert_eq!(hand(words).await, Ok(String::new()), "{words}");
-    }
+    let set = hand("set band fader=-20").await.unwrap();
+    assert!(set.starts_with("band: ") && set.contains("-20"), "{set}");
+    assert_eq!(set.lines().count(), 1, "{set}");
+    hand("set hall mute=true").await.unwrap();
     let shown = hand("show").await.unwrap();
     let lines: Vec<_> = shown.lines().collect();
     assert_eq!(lines.len(), 4, "{shown}");
     assert!(lines[0].contains(r#""ready":true"#), "{shown}");
-    assert!(lines[2].starts_with("band: ") && lines[2].contains("-20"));
+    assert_eq!(lines[2], set);
     // It glides there.
     hall.hand.until_heard(VOICE, BAND - 20.0).await;
 
     let places = "band@in band@after-fader hall@after-mute";
-    let mut nth = 0;
-    let record = loop {
-        nth += 1;
-        std::fs::create_dir(stage.path(&nth.to_string())).unwrap();
-        let record = format!("record --seconds 0.5 --into {nth} {places}");
-        match hand(&record).await {
-            Ok(_) => break record,
-            // A busy computer holds up the clock that stands in for the card.
-            Err(why) => assert!(nth < 20 && why.contains("samples are missing"), "{why}"),
+    // A busy computer holds up the clock that stands in for the card, and then samples are
+    // missing. So it is tried again, into another folder, as long as it says that.
+    let record = async |seconds: f64, begun: &(dyn Fn(&str) + Sync)| {
+        for nth in 1..=10 {
+            let into = format!("{seconds}-{nth}");
+            std::fs::create_dir(stage.path(&into)).unwrap();
+            let words = format!("record --seconds {seconds} --into {into} {places}");
+            let (ended, ()) = tokio::join!(hand(&words), async {
+                let file = stage.path(&format!("{into}/band@in.wav.part"));
+                let whole = stage.path(&format!("{into}/band@in.wav"));
+                let end = Instant::now() + LONG;
+                while !file.exists() && !whole.exists() && Instant::now() < end {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                begun(&into);
+            });
+            if !matches!(&ended, Err(why) if why.contains("samples are missing")) {
+                return (ended, into, words);
+            }
         }
+        panic!("there is a hole in each");
     };
+    let (ended, into, words) = record(0.3, &|_| {}).await;
+    assert_eq!(ended, Ok(String::new()));
     for (place, level) in places.split(' ').zip([0.5, 0.05, 0.0]) {
-        let file = stage.path(&format!("{nth}/{place}.wav"));
+        let file = stage.path(&format!("{into}/{place}.wav"));
         let mut file = hound::WavReader::open(file).unwrap();
         assert_eq!(file.spec().sample_rate, 48_000);
         let samples: Vec<f32> = file.samples().map(Result::unwrap).collect();
-        assert_eq!(samples.len(), 2 * 24_000, "{place}");
+        assert_eq!(samples.len(), 2 * 14_400, "{place}");
         let is = |sample: &f32| (sample.abs() - level).abs() < 1e-3;
         assert!(samples.iter().all(is), "{place}: {:?}", &samples[..4]);
     }
@@ -740,12 +755,31 @@ async fn somebody_at_the_command_line_sets_and_records() {
         let why = hand(words).await.unwrap_err();
         assert!(why.contains(part), "{words}: {why}");
     };
-    fails(&record, "band@in.wav").await;
+    fails(&words, "band@in.wav").await;
+    fails("record --seconds 1 --into . band@in band@in", "named twice").await;
     fails("record --seconds 1 --into . nobody@in", "nobody").await;
     fails("set nobody mute=true", "nobody").await;
     fails("set band loud=1", "loud").await;
+    // The sound crashes meanwhile, and the one that comes then counts from 0 again.
+    let crash = |_: &str| {
+        if let Some(process) = hall.mixer.child().process {
+            signal(process, "-KILL");
+        }
+    };
+    let (ended, into, _) = record(8.0, &crash).await;
+    assert!(
+        ended.clone().unwrap_err().contains("the mixer began anew"),
+        "{ended:?}"
+    );
+    assert!(!stage.path(&format!("{into}/band@in.wav")).exists());
+
     assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
     fails("record --seconds 1 --into . band@in", "switched off").await;
+    let set = hand("set band mute=true").await.unwrap();
+    assert!(
+        set.contains("nobody hears it: the mixer is switched off"),
+        "{set}"
+    );
     hall.end().await;
     fails("show", "").await;
 }
@@ -1448,6 +1482,10 @@ async fn a_surface_is_told_which_window_was_opened() {
     let closed = (410, "its window is not open any more".to_owned());
     // Another one takes its place.
     let first = opened("voice").await;
+    // Somebody minimises it at the computer, and then a surface opens it.
+    minimise(first);
+    assert_eq!(opened("voice").await, first);
+    assert!(!is_minimised(first));
     let second = opened("second").await;
     assert_eq!(process_of(first), 0);
     assert_eq!(window(&address, "keep", "eq").await, closed);
@@ -1462,6 +1500,27 @@ async fn a_surface_is_told_which_window_was_opened() {
     let again = opened("voice").await;
     assert_eq!(window(&address, "close", "eq").await, (200, "null".into()));
     assert_eq!(process_of(again), 0);
+}
+
+#[cfg(windows)]
+fn minimise(window: u64) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindow};
+    // SAFETY: a handle that is none shows nothing.
+    #[allow(unsafe_code, reason = "Windows has no other way")]
+    unsafe {
+        ShowWindow(window as usize as _, SW_SHOWMINNOACTIVE);
+    }
+    assert!(is_minimised(window));
+}
+
+#[cfg(windows)]
+fn is_minimised(window: u64) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    // SAFETY: a handle that is none is not minimised.
+    #[allow(unsafe_code, reason = "Windows has no other way to ask")]
+    unsafe {
+        IsIconic(window as usize as _) != 0
+    }
 }
 
 /// 0 when there is no such window.

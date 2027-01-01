@@ -59,7 +59,8 @@ cd C:\ProgramData\master-mixer\app\0.3.2
 ```
 
 A recording is the sound as the mixer has it, in 32 bit, also where a mute shuts the way out. It
-fails when a sample is missing.
+fails when a sample is missing, also because the sound crashed and began anew; what is there by then
+is called `.wav.part`.
 
 The same callers open the window of a plug-in, to show and work it elsewhere, and close it:
 `POST /api/window/open` and `/api/window/close` with `{"strip": "…", "device": "…"}` as JSON. Opening
