@@ -163,7 +163,11 @@ impl<'a> Plan<'a> {
         let mut channels = Vec::new();
         for output in &self.site.outputs {
             let from = at(&strips, &output.from.strip)?.at(self.place(&output.from)?);
-            channels.extend(Channel::of(layout.output(from, None), &output.card));
+            channels.extend(Channel::of(
+                layout.output(from, None),
+                &output.card,
+                self.site.block,
+            ));
         }
         let mut places = Vec::new();
         for tap in self.also {

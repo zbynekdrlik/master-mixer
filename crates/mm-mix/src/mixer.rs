@@ -55,6 +55,8 @@ pub struct Channel {
     pub card: u16,
     pub output: OutputId,
     side: Side,
+    /// The longest block.
+    block: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,20 +68,27 @@ enum Side {
 }
 
 impl Channel {
-    pub(crate) fn of(output: OutputId, card: &[u16]) -> Vec<Self> {
+    pub(crate) fn of(output: OutputId, card: &[u16], block: usize) -> Vec<Self> {
         let sides: &[Side] = match card {
             [_] => &[Side::Both],
             _ => &[Side::Left, Side::Right],
         };
         let channels = card.iter().zip(sides);
-        let channels = channels.map(|(&card, &side)| Self { card, output, side });
+        let channels = channels.map(|(&card, &side)| Self {
+            card,
+            output,
+            side,
+            block,
+        });
         channels.collect()
     }
 
-    /// What the channel plays of the block that was computed last, as far as
-    /// `into` is long.
+    /// What the channel plays of the block that was computed last, and silence for
+    /// what is longer than a block.
     pub fn read(&self, engine: &Engine, into: &mut [f64]) {
-        let [left, right] = engine.output(self.output, into.len());
+        into.fill(0.0);
+        let frames = into.len().min(self.block);
+        let [left, right] = engine.output(self.output, frames);
         for (to, (left, right)) in into.iter_mut().zip(left.iter().zip(right)) {
             *to = match self.side {
                 Side::Left => *left,

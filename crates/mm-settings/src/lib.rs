@@ -97,6 +97,11 @@ impl StripSettings {
                 Some(settings) => {
                     let problem = settings.values.problem(&device.sort);
                     problems.extend(problem.map(|problem| format!("{who}: {problem}")));
+                    if let (Values::Gate(gate), None) = (&settings.values, &device.key)
+                        && gate.keyed
+                    {
+                        problems.push(format!("{who}: it goes by a key, and has none"));
+                    }
                 }
                 None => problems.push(format!("{who} is not set")),
             }

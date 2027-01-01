@@ -43,7 +43,11 @@ pub fn open(
         let (door, keeper) =
             Door::open(&program, &plugins, &direct).map_err(|error| format!("{chain}: {error}"))?;
         for (name, plugin) in keeper.names().iter().zip(&chain.plugins) {
-            if !name.starts_with(&plugin.name) {
+            // Behind its name is its version.
+            let is_it = name
+                .rsplit_once(' ')
+                .map_or(name.as_str(), |(name, _)| name);
+            if is_it != plugin.name {
                 return Err(format!("{chain}: the file has {name}, not {}", plugin.name).into());
             }
         }
@@ -82,7 +86,8 @@ impl Plugins {
 /// Of so many blocks, those that were not heard from the plug-ins; `None` as long
 /// as not every one is counted.
 fn past(status: &Status, blocks: u64) -> Option<u64> {
-    (status.quanta >= blocks).then_some(status.dry)
+    // Each one either came back or was heard without them.
+    (status.done + status.dry >= blocks).then_some(status.dry)
 }
 
 #[cfg(test)]

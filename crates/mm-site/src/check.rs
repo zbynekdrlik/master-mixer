@@ -76,7 +76,9 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
             ));
         }
         problems.extend(device.key.iter().filter_map(|key| of_tap(site, &who, key)));
-        if let (Some(_), Sort::Own(Own::Gain | Own::Limiter)) = (&device.key, &device.sort) {
+        if let (Some(_), Sort::Own(Own::Gain | Own::Compressor | Own::Limiter)) =
+            (&device.key, &device.sort)
+        {
             problems.push(format!("{who}: it has no second input for its key"));
         }
     }

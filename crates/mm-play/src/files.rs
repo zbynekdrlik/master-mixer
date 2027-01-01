@@ -12,6 +12,9 @@ use mm_site::{Site, Source, Tap};
 
 /// The recorded sound of a strip.
 pub struct Recorded {
+    /// The strip that it is for.
+    pub strip: String,
+    name: String,
     file: WavReader<BufReader<File>>,
     /// What a sample is multiplied by; 1 for those that are fractions already.
     unit: f64,
@@ -38,35 +41,44 @@ impl Recorded {
             ))
             .into());
         }
+        if file.duration() == 0 {
+            return Err(who(&"there is no sound in it").into());
+        }
         let unit = match spec.sample_format {
             SampleFormat::Float => 1.0,
             SampleFormat::Int => 0.5f64.powi(i32::from(spec.bits_per_sample) - 1),
         };
-        Ok(Self { file, unit })
+        Ok(Self {
+            strip: strip.id.clone(),
+            name: path.display().to_string(),
+            file,
+            unit,
+        })
     }
 
     pub fn frames(&self) -> u64 {
         self.file.duration().into()
     }
 
-    fn sample(&mut self) -> Option<hound::Result<f64>> {
+    /// The next one; behind the end there is silence.
+    fn sample(&mut self) -> Result<f64, String> {
         let sample = match self.file.spec().sample_format {
-            SampleFormat::Float => self.file.samples::<f32>().next()?.map(f64::from),
-            SampleFormat::Int => self.file.samples::<i32>().next()?.map(f64::from),
+            SampleFormat::Float => (self.file.samples::<f32>().next()).map(|s| s.map(f64::from)),
+            SampleFormat::Int => (self.file.samples::<i32>().next()).map(|s| s.map(f64::from)),
         };
-        Some(sample.map(|sample| sample * self.unit))
+        match sample {
+            Some(Ok(sample)) => Ok(sample * self.unit),
+            Some(Err(error)) => Err(format!("{}: {error}", self.name)),
+            None => Ok(0.0),
+        }
     }
 
-    /// The next block; behind the end it is silent.
-    pub fn read(&mut self, [left, right]: [&mut [f64]; 2]) -> hound::Result<()> {
+    /// The next block.
+    pub fn read(&mut self, [left, right]: [&mut [f64]; 2]) -> Result<(), String> {
         let is_stereo = self.file.spec().channels == 2;
         for (left, right) in left.iter_mut().zip(right) {
-            *left = self.sample().transpose()?.unwrap_or(0.0);
-            *right = if is_stereo {
-                self.sample().transpose()?.unwrap_or(0.0)
-            } else {
-                *left
-            };
+            *left = self.sample()?;
+            *right = if is_stereo { self.sample()? } else { *left };
         }
         Ok(())
     }

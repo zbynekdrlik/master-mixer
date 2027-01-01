@@ -358,7 +358,7 @@ fn a_gate_goes_by_its_key() {
 fn a_level_gets_to_another_one_without_a_click() {
     let mut level = Level::new(0.0, true, 96_000);
     // 10 ms of sound at 1, and where it is at their end.
-    let mut play = |level: &mut Level| {
+    let play = |level: &mut Level| {
         let (mut left, mut right) = ([1.0; 960], [1.0; 960]);
         level.process([&mut left, &mut right], [&[], &[]]);
         assert_eq!(left, right);
