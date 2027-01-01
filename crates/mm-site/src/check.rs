@@ -7,6 +7,9 @@ use crate::{Own, Place, Site, Sort, Source, Strip, StripKind, Tap};
 const RATES: [u32; 2] = [48_000, 96_000];
 const BLOCKS: [usize; 5] = [16, 32, 64, 128, 256];
 
+/// The last one that Windows takes in one group.
+const LAST_PROCESSOR: u32 = 63;
+
 /// So low that it is as good as silence.
 const LOWEST_DB: f64 = -100.0;
 
@@ -23,6 +26,19 @@ pub(crate) fn problems(site: &Site) -> Vec<String> {
         problems.push(format!(
             "the block is {}, and 16, 32, 64, 128 and 256 are possible",
             site.block
+        ));
+    }
+    let processors = &site.processors;
+    if processors.iter().any(Vec::is_empty) {
+        problems.push("the processors for a chain are none".to_owned());
+    }
+    for processor in processors
+        .iter()
+        .flatten()
+        .filter(|one| **one > LAST_PROCESSOR)
+    {
+        problems.push(format!(
+            "there is no processor {processor}: they count from 0 to {LAST_PROCESSOR}"
         ));
     }
     let mut ids = HashSet::new();

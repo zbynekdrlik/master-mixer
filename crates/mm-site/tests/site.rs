@@ -49,6 +49,22 @@ fn the_small_hall_is_read_as_it_is_written() {
         tap("voice", Place::Behind("eq".to_owned()))
     );
     assert_eq!(site.pilot, Some(vec![7, 8]));
+    assert!(site.processors.is_empty());
+}
+
+#[test]
+fn chains_have_processors_that_can_be_there() {
+    let with = |lists: &str| format!("pilot = [7, 8]\nprocessors = {lists}");
+    let text = SMALL.replace("pilot = [7, 8]", &with("[[8, 9], [0, 63]]"));
+    let site = Site::parse(&text).unwrap();
+    assert_eq!(site.processors, [[8, 9], [0, 63]]);
+    assert_eq!(
+        problems("pilot = [7, 8]", &with("[[8], [], [9, 64]]")),
+        [
+            "the processors for a chain are none",
+            "there is no processor 64: they count from 0 to 63"
+        ]
+    );
 }
 
 #[test]

@@ -35,8 +35,8 @@ const BAND: f64 = -6.02;
 const SILENCE: f64 = f64::NEG_INFINITY;
 const HALL: &str = r#"
 name = "Test"
-rate = 96000
-block = 128
+rate = 48000
+block = 256
 
 [[strip]]
 id = "voice"
@@ -391,6 +391,8 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
     assert_eq!(places, ["in", "before-fader", "after-fader", "after-mute"]);
     hand.all(vec![("band", What::Fader(Level::Db(-20.0)))])
         .await;
+    // It glides there.
+    hand.until_heard(VOICE, BAND - 20.0).await;
     let wish = |place: &str| Wish {
         strip: "band".into(),
         place: place.into(),
@@ -418,7 +420,7 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
                         .iter()
                         .position(|number| *number == Some(sound.number));
                     let nth = nth.unwrap();
-                    assert_eq!((sound.rate, sound.channels), (96_000, 2));
+                    assert_eq!((sound.rate, sound.channels), (48_000, 2));
                     let high = [0.5, 0.05][nth];
                     // It comes in from silence, so the first ones are quieter.
                     let is = |sample: &f32| (sample.abs() - high).abs() < 1e-3;

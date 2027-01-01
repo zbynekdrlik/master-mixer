@@ -14,9 +14,11 @@ use mm_site::{Site, Source};
 const SHUT_MS: u64 = 10;
 const OPENS_MS: u64 = 5;
 /// When the last plug-ins have to be back, as a part of a block's time, and how much
-/// of it each wave behind another one has.
-const LAST: f64 = 0.85;
-const WAVE: f64 = 0.2;
+/// of it each wave behind another one has. On the hall's computer, of 1333 µs, four
+/// microphones with dfb and Pro-Q 4 take 1005 at most and a wave of Pro-Q 4 takes 123
+/// (#2, 1.1.2027); these here are 1067 and 133.
+const LAST: f64 = 0.9;
+const WAVE: f64 = 0.1;
 
 /// Where the sound is while no card plays it.
 pub(crate) type Home = Arc<Mutex<Option<Sound>>>;
@@ -348,12 +350,14 @@ mod tests {
 
     #[test]
     fn the_last_plug_ins_have_the_longest() {
-        let ms = |waves| -> Vec<u128> {
+        let ms = |waves| -> Vec<f64> {
             let waits = waits(waves, 1000, 100).into_iter();
-            waits.map(|wait| wait.as_millis()).collect()
+            waits
+                .map(|wait| (wait.as_secs_f64() * 1e3).round())
+                .collect()
         };
-        assert_eq!(ms(3), [45, 65, 85]);
-        assert_eq!(ms(0), []);
-        assert_eq!(ms(6)[0], 0);
+        assert_eq!(ms(3), [70.0, 80.0, 90.0]);
+        assert_eq!(ms(0), [0.0; 0]);
+        assert_eq!(ms(11)[0], 0.0);
     }
 }

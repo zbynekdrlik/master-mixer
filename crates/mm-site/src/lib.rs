@@ -31,6 +31,11 @@ pub struct Site {
     /// the breaks in the mixer's sound. It has no level to be set, so that nobody
     /// can turn it down and take the silence for no breaks.
     pub pilot: Option<Vec<u16>>,
+    /// Where the chains of plug-ins are computed: the first chain on the first ones
+    /// of these processors, the next one on the next, and then from the beginning.
+    /// Empty: on any. Chains that are computed at the same time and share their
+    /// processors take longer than a block.
+    pub processors: Vec<Vec<u32>>,
 }
 
 /// An input or a bus: a beginning, a row of devices, and then pan, fader and

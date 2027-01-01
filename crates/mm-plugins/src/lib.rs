@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use astack_host::{Direct, DirectChain, Door, HostError, Keeper, Plugin, Room, SavedState, Status};
+use astack_host::{
+    Direct, DirectChain, Door, HostError, Keeper, Plugin, Room, RoomError, SavedState, Status,
+};
 use mm_mix::Chain;
 use mm_site::Site;
 
@@ -26,6 +28,8 @@ pub enum PluginError {
     },
     #[error("{0}: {1}")]
     Host(String, HostError),
+    #[error("{0}: {1}")]
+    Room(String, RoomError),
     #[error("{doors} chains of plug-ins are open, and there are {chains}")]
     Doors { doors: usize, chains: usize },
 }
@@ -55,7 +59,7 @@ pub fn open(
     files: &[(String, PathBuf)],
     site: &Site,
 ) -> Result<Plugins, PluginError> {
-    let kept = chains.iter().map(|chain| {
+    let kept = chains.iter().enumerate().map(|(nth, chain)| {
         let plugins = chain.plugins.iter().map(|plugin| {
             let file = files.iter().find(|(name, _)| *name == plugin.name);
             let (_, file) = file.ok_or_else(|| PluginError::NoFile(plugin.name.clone()))?;
@@ -69,7 +73,7 @@ pub fn open(
             rate: site.rate,
             frames: site.block,
             key: chain.key,
-            room: Room::default(),
+            room: room(site, nth).map_err(|error| PluginError::Room(chain.to_string(), error))?,
             variables: Vec::new(),
         };
         let (door, keeper) = Door::open(program, &plugins, &direct)
@@ -94,6 +98,12 @@ pub fn open(
         })
     });
     Ok(Plugins(kept.collect::<Result<_, _>>()?))
+}
+
+/// Where a chain is computed.
+fn room(site: &Site, nth: usize) -> Result<Room, RoomError> {
+    let processors = site.processors.iter().cycle().nth(nth);
+    Room::new(processors.map(Vec::as_slice), None)
 }
 
 /// Takes the sound's place in the chains that another program opened, one door for
@@ -188,6 +198,21 @@ mod tests {
         assert_eq!(gone, Some("their process is started again"));
         let rests = passed_by(&status(Some(1), true));
         assert_eq!(rests, Some("they did not keep up and rest"));
+    }
+
+    #[test]
+    fn chains_take_the_processors_in_turn() -> Result<(), Box<dyn std::error::Error>> {
+        let with = |line: &str| {
+            Site::parse(&format!(
+                "name = \"Test\"\nrate = 96000\nblock = 128\n{line}"
+            ))
+        };
+        let site = with("processors = [[8, 9], [10]]")?;
+        for (nth, processors) in [(0, vec![8, 9]), (1, vec![10]), (2, vec![8, 9])] {
+            assert_eq!(room(&site, nth)?, Room::new(Some(&processors), None)?);
+        }
+        assert!(room(&with("")?, 1)?.is_open());
+        Ok(())
     }
 
     #[test]
