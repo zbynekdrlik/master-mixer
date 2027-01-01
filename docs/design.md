@@ -51,11 +51,12 @@ Yamaha card -> [ mixer: card, graph, dynamics ] -> Yamaha card
       [ server: protocol with fohmixer, log, page, plug-in windows, starts the others ]
 ```
 
-- **The mixer** opens the card with `dstack-asio` and does nothing else but the sound. It starts no process of its own, as a driver may take that badly; the server does.
+- **The mixer** opens the card with `dstack-asio` and does nothing else but the sound. It starts no process, as a driver may take that badly; the server does.
+- **The server owns the settings,** the plug-ins' states among them, and gives them to the mixer when it starts it and whenever one changes, over the pipes of the child. Both are one file. When the server ends, the mixer ends with it: the plug-ins are the server's, and nobody could turn anything.
 - **A chain of plug-ins** lives in a process of its own and gets its sound and gives it back **within the same block**. smixer's host adds four blocks today, but the library under it, as smixer changed it, can already wait for a quantum without adding any (`latency` 0 and `patience`, `vendor/README.md` there). It has to be measured on Windows at 128 samples.
 - **A chain that is late or has crashed** is passed by, at a lower level for a microphone: without dfb and the equaliser the same gain could howl. It is started again beside the sound.
 - **dfb is hosted as the plug-in it is today,** the very file that was judged in the hall, with the loudspeakers' feed as its second input. It becomes a library when the mixer moves to Linux.
-- **The mixer itself crashes:** silence until it runs again; the server starts it at once with the last settings. How long that is, and whether the card's driver opens again at once, is measured in the empty hall.
+- **The mixer itself crashes:** silence until it runs again; the server starts it at once with the last settings. The plug-ins go on meanwhile, so they are not loaded again. How long that is, and whether the card's driver opens again at once, is measured in the empty hall.
 
 Left out on purpose: a second engine and an emergency sum. The owner accepts a short silence, so they would be parts nobody asked for.
 
