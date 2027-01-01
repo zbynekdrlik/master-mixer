@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mm_settings::{Change, Settings, StripSettings, What};
-use mm_sound::{Card, FromSound, Now, SoundError, Start, ToSound, run};
+use mm_sound::{Card, FromSound, Now, Playhead, SoundError, Start, ToSound, run};
 
 const SET_UP: &str = r#"
 name = "Test"
@@ -90,7 +90,7 @@ impl Played {
     }
 
     /// The first word that is the one looked for.
-    fn until<T>(&mut self, look: impl Fn(FromSound) -> Option<T>) -> T {
+    fn until<T>(&mut self, mut look: impl FnMut(FromSound) -> Option<T>) -> T {
         let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
             let line = self.from.next().unwrap().unwrap();
@@ -186,6 +186,56 @@ fn loudness_is_told_before_the_fader_and_after_the_mute() {
         "{loud:?}"
     );
     assert!(loud[0].voice.is_some());
+}
+
+#[test]
+fn what_is_played_is_told_with_how_far_it_is_and_only_while_it_plays() {
+    let mut first = start(Card::Clock {
+        hears: 0.0,
+        opens_ms: 0,
+    });
+    first.set_up = SET_UP.replace("card = [1]\n", "player = true\n");
+    let mut played = Played::new(&ToSound::Start(Box::new(first)));
+    let strip = || "voice".to_owned();
+    let places = |played: &mut Played| {
+        let mut told = Vec::new();
+        for _ in 0..3 {
+            played.until(|word| match word {
+                FromSound::Playing(all) => {
+                    told.push(all);
+                    None
+                }
+                FromSound::Levels(_) => Some(()),
+                _ => None,
+            });
+        }
+        told
+    };
+    assert_eq!(places(&mut played), [[]; 0]);
+    for word in [
+        ToSound::Play {
+            strip: strip(),
+            play: 3,
+        },
+        ToSound::Feed {
+            strip: strip(),
+            samples: vec![0.5; 2 * 480],
+        },
+    ] {
+        played.say(&serde_json::to_string(&word).unwrap());
+    }
+    let wanted = [Playhead {
+        strip: strip(),
+        play: 3,
+        frames: Some(480),
+    }];
+    played.until(|word| match word {
+        FromSound::Playing(all) => (all == wanted).then_some(()),
+        _ => None,
+    });
+    played.say(&serde_json::to_string(&ToSound::Stop { strip: strip() }).unwrap());
+    places(&mut played);
+    assert_eq!(places(&mut played), [[]; 0]);
 }
 
 #[test]
