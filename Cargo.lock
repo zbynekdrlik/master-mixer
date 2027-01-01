@@ -3547,12 +3547,12 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 [[package]]
 name = "wstack-install"
 version = "0.38.0"
-source = "git+https://github.com/zbynekdrlik/wstack?rev=f96a1503cf2d1bdc403807189e00a327a7766c23#f96a1503cf2d1bdc403807189e00a327a7766c23"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.38.0#c7250841f6aef31b8f2974aa8de91dbf00e2b56a"
 
 [[package]]
 name = "wstack-keep"
 version = "0.38.0"
-source = "git+https://github.com/zbynekdrlik/wstack?rev=f96a1503cf2d1bdc403807189e00a327a7766c23#f96a1503cf2d1bdc403807189e00a327a7766c23"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.38.0#c7250841f6aef31b8f2974aa8de91dbf00e2b56a"
 dependencies = [
  "rustix",
  "serde",
@@ -3562,7 +3562,7 @@ dependencies = [
 [[package]]
 name = "wstack-log"
 version = "0.38.0"
-source = "git+https://github.com/zbynekdrlik/wstack?rev=f96a1503cf2d1bdc403807189e00a327a7766c23#f96a1503cf2d1bdc403807189e00a327a7766c23"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.38.0#c7250841f6aef31b8f2974aa8de91dbf00e2b56a"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -3571,7 +3571,7 @@ dependencies = [
 [[package]]
 name = "wstack-mixer"
 version = "0.38.0"
-source = "git+https://github.com/zbynekdrlik/wstack?rev=f96a1503cf2d1bdc403807189e00a327a7766c23#f96a1503cf2d1bdc403807189e00a327a7766c23"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.38.0#c7250841f6aef31b8f2974aa8de91dbf00e2b56a"
 dependencies = [
  "aide",
  "axum",
@@ -3592,7 +3592,7 @@ dependencies = [
 [[package]]
 name = "wstack-state"
 version = "0.38.0"
-source = "git+https://github.com/zbynekdrlik/wstack?rev=f96a1503cf2d1bdc403807189e00a327a7766c23#f96a1503cf2d1bdc403807189e00a327a7766c23"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.38.0#c7250841f6aef31b8f2974aa8de91dbf00e2b56a"
 dependencies = [
  "aide",
  "axum",

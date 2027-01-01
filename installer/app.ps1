@@ -31,18 +31,22 @@
         param($App)
         # It says how it was until now.
         $status = Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
+        # 0.3.0 does not say with which settings it began.
+        $began = $status.PSObject.Properties['settings']
         @{
             version = $status.version; plays = [bool]$status.plays; passed_by = @($status.passed_by)
-            newer = $status.settings.newer
+            # The last settings are in one of these: what it has written itself, or what it began with.
+            settings = @("settings.$($status.version).json") + @(if ($began) { $began.Value.file })
         }
     }
     Works = {
         param($App, $Status)
         if (-not $App.Before) { return }
-        # On the way back that is how it has to be: the new one may have written settings of its own.
-        $isNew = $Status.version -ne $App.Before.version
-        if ($isNew -and $Status.settings.newer -and -not $App.Before.newer) {
-            return "it cannot use the last settings: $($Status.settings.newer)"
+        # Who goes back to an older one has to expect that.
+        $newer = "$($Status.settings.newer)"
+        if ([version]$Status.version -gt [version]$App.Before.version -and
+            @($App.Before.settings | Where-Object { $newer.Contains("${_}: ") })) {
+            return "it cannot use the last settings: $newer"
         }
         if (-not $App.Before.plays) { return }
         $past = @($Status.passed_by | Where-Object { $_ -notin $App.Before.passed_by })

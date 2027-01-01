@@ -38,13 +38,14 @@ It stays on or off over every end and every update.
 An import into a mixer that is installed already has to be the newest file, and the mixer must not write meanwhile:
 
 ```powershell
+Disable-ScheduledTask -TaskPath '\master-mixer\' -TaskName server      # it starts the mixer every minute
 Invoke-RestMethod http://127.0.0.1:8500/api/stop -Method Post
 while (Get-Process mm-mixer -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 200 }
 $to = 'C:\ProgramData\master-mixer\data\settings.json'
 Copy-Item settings.json $to
 (Get-Item $to).LastWriteTime = Get-Date
-Start-ScheduledTask -TaskPath '\master-mixer\' -TaskName server
-(Invoke-RestMethod http://127.0.0.1:8500/api/status).settings      # as soon as it answers; file: settings.json, written: just now
+Enable-ScheduledTask -TaskPath '\master-mixer\' -TaskName server | Start-ScheduledTask
+(Invoke-RestMethod http://127.0.0.1:8500/api/status).settings      # as soon as it answers; file: settings.json, written: just now, in UTC
 ```
 
 The same callers open the window of a plug-in, to show and work it elsewhere, and close it:

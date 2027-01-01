@@ -213,8 +213,9 @@ fn a_device_out_of_range_is_told_with_its_name() {
         }
     });
     assert_eq!(told.len(), 3, "{told:?}");
-    assert!(told[0].starts_with("strip voice, device gate: an attack"));
-    assert!(told[1].starts_with("strip voice, device comp: a ratio"));
+    // By their names, as what is beyond is told without a set-up file.
+    assert!(told[0].starts_with("strip voice, device comp: a ratio"));
+    assert!(told[1].starts_with("strip voice, device gate: an attack"));
     assert_eq!(told[2], "strip voice, device level: a gain of -36 dB");
 }
 
