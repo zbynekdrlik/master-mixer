@@ -1,6 +1,7 @@
 //! The thread through which everything goes: what surfaces want, what the sound says,
 //! and the faders on their way.
 
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -147,7 +148,7 @@ impl Server {
             on: is_on(&setup.on)?,
             plays: false,
             because: None,
-            passed_by: Vec::new(),
+            passed_by: BTreeSet::new(),
             unsaved: None,
         };
         let status = watch::Sender::new(status);
@@ -577,7 +578,7 @@ impl Server {
     }
 
     fn look_at_plugins(&mut self) {
-        let mut past = Vec::new();
+        let mut past = BTreeSet::new();
         for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
                 tracing::warn!(strip = look.strip, %event, "the plug-ins");
@@ -587,8 +588,8 @@ impl Server {
                 State::Starts => DeviceState::Starts,
                 State::PassedBy(why) => DeviceState::PassedBy(why),
             };
-            if state != DeviceState::Runs && !past.iter().any(|strip| strip == look.strip) {
-                past.push(look.strip.to_owned());
+            if state != DeviceState::Runs {
+                past.insert(look.strip.to_owned());
             }
             self.desk.now(look.strip, |now| {
                 for id in look.devices {
@@ -680,8 +681,9 @@ mod tests {
     #[cfg(unix)]
     fn with_eq(folder: &Path, program: &Path) -> Setup {
         let mut setup = setup(folder, program);
-        setup.plugins = vec![("EQ".into(), folder.join("eq.vst3"))];
-        let eq = "card = [1]\ndevices = [{ id = \"eq\", plugin = \"EQ\" }]";
+        let file = astack_testplug::install(folder).unwrap();
+        setup.plugins = vec![("astack-testplug".into(), file)];
+        let eq = "card = [1]\ndevices = [{ id = \"eq\", plugin = \"astack-testplug\" }]";
         replace_in(&setup.set_up, "card = [1]", eq);
         let eq = r#""devices":{"eq":{"on":true,"values":{"plugin":"AAAA"}}}"#;
         replace_in(&setup.settings, r#""devices":{}"#, eq);
@@ -834,7 +836,16 @@ mod tests {
         let setup = with_eq(folder.path(), Path::new(hangs));
         let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
         for _ in 0..2 {
-            let at = server.plugins().err().unwrap();
+            let at = server.plugins().err();
+            if at.is_none() {
+                let now = server.plugins.as_mut().map(|p| {
+                    p.look()
+                        .map(|l| format!("{:?} {:?}", l.state, l.events))
+                        .collect::<Vec<_>>()
+                });
+                panic!("WHY {now:?}");
+            }
+            let at = at.unwrap();
             assert!(at <= after(SOON));
             assert!(!is_due(server.patience) && server.patience <= after(PATIENCE));
         }
@@ -843,8 +854,19 @@ mod tests {
         server.patience = Instant::now();
         let plugins = server.plugins().unwrap();
         assert!(!plugins.are_known());
+        let mut status = server.status.subscribe();
         server.look_at_plugins();
-        assert_eq!(server.status.borrow().passed_by, ["voice"]);
+        assert_eq!(
+            status.borrow_and_update().passed_by,
+            ["voice".into()].into()
+        );
+        // Whoever follows it hears of what is new only.
+        server.look_at_plugins();
+        assert!(!status.has_changed().unwrap());
+        server.plugins = None;
+        server.look_at_plugins();
+        assert!(status.has_changed().unwrap());
+        assert!(status.borrow().passed_by.is_empty());
     }
 
     #[cfg(unix)]

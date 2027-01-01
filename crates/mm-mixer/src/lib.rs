@@ -24,6 +24,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -120,7 +121,7 @@ pub struct Status {
     pub because: Option<String>,
     /// The strips with plug-ins that are not heard just now, each at the level that the
     /// set-up file has for that. What happened is told with the plug-ins.
-    pub passed_by: Vec<String>,
+    pub passed_by: BTreeSet<String>,
     /// Why the settings are not in their file. After a restart the hall would sound as it
     /// did before.
     pub unsaved: Option<String>,
