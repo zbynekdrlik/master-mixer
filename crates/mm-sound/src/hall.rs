@@ -75,8 +75,6 @@ pub(crate) struct Hall {
     /// Until when each wave of plug-ins is waited for, from a block's beginning.
     waits: Vec<Duration>,
     until: Vec<Instant>,
-    /// The time of the next block, in frames.
-    start: u64,
     /// How many frames were played since the start, and when it opens.
     played: u64,
     shut: u64,
@@ -94,29 +92,27 @@ impl Hall {
             ));
         }
         let sound = lock(home).take().ok_or("another card has the sound")?;
-        let block = site.block as f64 / f64::from(site.rate);
-        let waits = waits(sound.engine.waves(), block);
+        let waits = waits(sound.engine.waves(), site.rate, site.block);
         Ok(Self {
             until: Vec::with_capacity(waits.len()),
             sound: Some(sound),
             home: Arc::clone(home),
             cables: cables.clone(),
             waits,
-            start: 0,
             played: 0,
             shut: u64::from(site.rate) * SHUT_MS / 1000,
             opens: u64::from(site.rate) * OPENS_MS / 1000,
         })
     }
 
-    /// How far it is open at a frame since the start.
-    fn is_open(&self, frame: u64) -> f64 {
-        let opening = frame.saturating_sub(self.shut).min(self.opens);
-        opening as f64 / self.opens as f64
+    /// How far it is open at a frame since the start, out of `opens`.
+    fn opening(&self, frame: u64) -> u64 {
+        frame.saturating_sub(self.shut).min(self.opens)
     }
 }
 
-fn waits(waves: usize, block: f64) -> Vec<Duration> {
+fn waits(waves: usize, rate: u32, block: usize) -> Vec<Duration> {
+    let block = block as f64 / f64::from(rate);
     let behind = (0..waves).rev();
     let part = behind.map(|behind| (LAST - WAVE * behind as f64).max(0.0));
     part.map(|part| Duration::from_secs_f64(part * block))
@@ -137,24 +133,21 @@ impl Process for Hall {
             to_left.copy_from_slice(block.input(*left));
             to_right.copy_from_slice(block.input(*right));
         }
-        sound.engine.process(self.start, frames, &self.until);
-        self.start += frames as u64;
+        sound.engine.process(self.played, frames, &self.until);
         for (nth, channel) in sound.channels.iter().enumerate() {
             channel.read(&sound.engine, block.output(nth));
         }
-        let first = sound.channels.len();
-        if let Some(pilot) = &mut sound.pilot {
+        let mut rest = sound.channels.len()..block.outputs();
+        if let (Some(pilot), Some(first)) = (&mut sound.pilot, rest.next()) {
             pilot.play(block.output(first));
-            for nth in first + 1..first + pilot.card.len() {
-                pilot.again(block.output(nth));
-            }
+            rest.for_each(|nth| pilot.again(block.output(nth)));
         }
         let played = self.played;
         self.played += frames as u64;
-        if played < self.shut + self.opens {
+        if self.opening(played) != self.opens {
             for nth in 0..block.outputs() {
                 for (frame, sample) in (played..).zip(block.output(nth)) {
-                    *sample *= self.is_open(frame);
+                    *sample *= self.opening(frame) as f64 / self.opens as f64;
                 }
             }
         }
@@ -307,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn plug_ins_are_waited_for_from_the_beginning_of_a_block() {
+        let (site, home, cables) = start();
+        let mut hall = Hall::leave(&home, &cables, &site, &opened(&cables)).unwrap();
+        hall.waits = vec![Duration::from_secs(100), Duration::from_secs(200)];
+        let now = Instant::now();
+        play(&mut hall, 2);
+        let waits = hall.until.iter().map(|until| (*until - now).as_secs());
+        assert_eq!(waits.collect::<Vec<_>>(), [100, 200]);
+    }
+
+    #[test]
     fn a_card_that_runs_otherwise_is_refused() {
         let (site, home, cables) = start();
         for (rate, buffer_frames, told) in [
@@ -329,9 +333,23 @@ mod tests {
     }
 
     #[test]
+    fn whoever_drops_the_card_gets_the_sound_back() {
+        let (site, home, cables) = start();
+        let card = crate::wire::Card::Clock { hears: 0.5 };
+        let played = crate::card::Played::start(card, &site, cables, Arc::clone(&home)).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while lock(&home).is_some() {
+            assert!(Instant::now() < until, "the card does not take it");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(played);
+        assert!(lock(&home).is_some());
+    }
+
+    #[test]
     fn the_last_plug_ins_have_the_longest() {
         let ms = |waves| -> Vec<u128> {
-            let waits = waits(waves, 0.1).into_iter();
+            let waits = waits(waves, 1000, 100).into_iter();
             waits.map(|wait| wait.as_millis()).collect()
         };
         assert_eq!(ms(3), [45, 65, 85]);

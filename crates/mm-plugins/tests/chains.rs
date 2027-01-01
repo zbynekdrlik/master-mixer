@@ -97,6 +97,9 @@ fn sound_goes_through_and_is_counted() {
         "{heard:?}"
     );
     assert_eq!(plugins.problems(20), [""; 0]);
+    let passed_by: Vec<_> = plugins.passed_by().collect();
+    let devices = ["filter".to_owned(), "eq".to_owned()];
+    assert_eq!(passed_by, [("voice", devices.as_slice(), None)]);
     // Gone: the voice goes on at the level that the chain says.
     play(CRASH);
     play(0.8);

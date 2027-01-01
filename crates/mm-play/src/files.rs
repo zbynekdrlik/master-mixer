@@ -167,3 +167,31 @@ fn append(file: &mut Writer, sound: &[f64]) -> hound::Result<()> {
         .iter()
         .try_for_each(|sample| file.write_sample(*sample as f32))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_not_written_to_its_end_is_told() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("sound.wav");
+        drop(File::create(&path)?);
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: 96_000,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        };
+        // So little goes to the file at the end only, and this one cannot be written.
+        let mut file = WavWriter::new(BufWriter::new(File::open(&path)?), spec)?;
+        append(&mut file, &[0.5])?;
+        let written = Written {
+            channels: Vec::new(),
+            pilot: vec![file],
+            places: Vec::new(),
+        };
+        assert!(written.finish().is_err());
+        Ok(())
+    }
+}

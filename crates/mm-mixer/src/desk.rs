@@ -166,3 +166,91 @@ pub fn peaks(levels: &[[f32; 2]]) -> Vec<f32> {
         .map(|level| 20.0 * level.log10())
         .collect()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surfaces_hear_of_each_strip_what_it_is_and_what_it_can() {
+        let site = Site::parse(
+            r#"
+            name = "Test"
+            rate = 96000
+            block = 128
+
+            [[strip]]
+            id = "voice"
+            name = "Voice"
+            kind = "input"
+            card = [1]
+            replaces = "tracks 1"
+            devices = [{ id = "gate", own = "gate" }, { id = "eq", plugin = "Eq" }]
+
+            [[strip]]
+            id = "hall"
+            name = "Hall"
+            kind = "bus"
+            strips = ["voice@after-mute"]
+            "#,
+        );
+        let place = |id: &str, name: &str| wstack_mixer::Place {
+            id: id.into(),
+            name: name.into(),
+            late_ms: 0.0,
+        };
+        let device = |id: &str, name: &str| Device {
+            id: id.into(),
+            name: name.into(),
+            ..Device::default()
+        };
+        let strip = |id: &str, name: &str, kind| wstack_mixer::Strip {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            channels: 2,
+            replaces: Vec::new(),
+            can: Can {
+                fader: Some(Range::new(-70.0, 6.0)),
+                mute: Some(Muting {}),
+                trim: Some(Range::new(-35.0, 35.0)),
+                pan: Some(Range::new(-1.0, 1.0)),
+            },
+            into: Vec::new(),
+            meter_at: Some("after the mute".into()),
+            loudness: vec!["before-fader".into(), "after-mute".into()],
+            sound: vec![
+                place("in", "As it comes in"),
+                place("before-fader", "Before the fader"),
+                place("after-fader", "After the fader"),
+                place("after-mute", "After the mute"),
+            ],
+            devices: Vec::new(),
+        };
+        let voice = wstack_mixer::Strip {
+            replaces: vec!["tracks 1".into()],
+            into: vec!["hall".into()],
+            devices: vec![device("gate", "Gate"), device("eq", "Eq")],
+            ..strip("voice", "Voice", Kind::Input)
+        };
+        let hall = strip("hall", "Hall", Kind::Bus);
+        assert_eq!(strips(&site.unwrap()), [voice, hall]);
+    }
+
+    #[test]
+    fn silence_has_no_end_downwards() {
+        let silence = f32::NEG_INFINITY;
+        let told = peaks(&[[1.0, 0.1], [0.0, 10.0]]);
+        let wanted = [0.0, -20.0, silence, 20.0];
+        let close = |(a, b): (&f32, &f32)| a == b || (a - b).abs() < 1e-5;
+        assert!(
+            told.len() == 4 && told.iter().zip(&wanted).all(close),
+            "{told:?}"
+        );
+        let loud = |short, voice| loudness(Loud { short, voice });
+        let [short, voice] = [loud(Some(-20.0), None), loud(None, Some(-30.0))];
+        assert_eq!((short.short, short.voice), (-20.0, silence));
+        assert_eq!((voice.short, voice.voice), (silence, -30.0));
+    }
+}

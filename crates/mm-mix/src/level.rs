@@ -48,3 +48,13 @@ impl Adjust for Level {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_takes_no_time() {
+        assert_eq!(Level::new(-6.0, true, 96_000).latency(), 0);
+    }
+}

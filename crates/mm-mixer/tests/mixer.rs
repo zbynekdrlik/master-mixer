@@ -420,9 +420,15 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
                     let nth = nth.unwrap();
                     assert_eq!((sound.rate, sound.channels), (96_000, 2));
                     let high = [0.5, 0.05][nth];
+                    // It comes in from silence, so the first ones are quieter.
                     let is = |sample: &f32| (sample.abs() - high).abs() < 1e-3;
-                    assert!(sound.samples.iter().all(is), "{:?}", sound.samples);
-                    heard[nth] += 1;
+                    assert!(
+                        sound
+                            .samples
+                            .iter()
+                            .all(|sample| sample.abs() < high + 1e-3)
+                    );
+                    heard[nth] += i32::from(sound.samples.iter().all(is));
                 }
                 _ => {}
             }

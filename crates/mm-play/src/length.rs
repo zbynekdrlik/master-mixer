@@ -60,8 +60,10 @@ mod tests {
         // To the last frame, where a block fits exactly.
         assert!(Length::new(96_000, 1, MOST_FRAMES, 0).is_some());
         assert!(Length::new(96_000, 1, MOST_FRAMES + 1, 0).is_none());
-        // With the head of a file of ours, in bytes.
-        assert!(MOST_FRAMES * 4 + 68 <= u64::from(u32::MAX));
+        // With the head of a file of ours, in bytes, and ten more do not fit.
+        let bytes = |frames| frames * 4 + 68;
+        assert!(bytes(MOST_FRAMES) <= u64::from(u32::MAX));
+        assert!(bytes(MOST_FRAMES + 10) > u64::from(u32::MAX));
     }
 
     #[test]

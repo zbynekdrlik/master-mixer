@@ -111,7 +111,10 @@ impl Played {
         let close =
             |(a, b): (&[f32; 2], &[f32; 2])| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
         self.until(|word| match word {
-            FromSound::Levels(levels) => levels.iter().zip(&wanted).all(close).then_some(()),
+            FromSound::Levels(levels) => {
+                let is_it = levels.len() == 2 && levels.iter().zip(&wanted).all(close);
+                is_it.then_some(())
+            }
             _ => None,
         });
     }
@@ -210,9 +213,11 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
             _ => None,
         });
         let high = if word.at.strip == "voice" { 0.5 } else { 0.05 };
+        // It comes in from silence within 5 ms.
+        let begins = 480u64.saturating_sub(word.first) as usize;
         let is = |sample: &f32| (sample.abs() - high).abs() < 1e-3;
         assert!(
-            word.samples.iter().all(is),
+            word.samples.iter().skip(2 * begins).all(is),
             "{} {:?}",
             word.at,
             word.samples
@@ -239,14 +244,53 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
 }
 
 #[test]
-fn levels_come_thirty_times_a_second() {
-    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
-    let levels = |word| matches!(word, FromSound::Levels(_)).then_some(());
-    played.until(levels);
-    let began = Instant::now();
-    (0..15).for_each(|_| played.until(levels));
-    let took = began.elapsed();
-    assert!(took >= Duration::from_millis(450), "{took:?}");
+fn levels_come_thirty_times_a_second_and_loudness_five() {
+    let took = |is_it: fn(&FromSound) -> bool, times: u32| {
+        let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+        let it = |word| is_it(&word).then_some(());
+        played.until(it);
+        let began = Instant::now();
+        (0..times).for_each(|_| played.until(it));
+        began.elapsed() / times
+    };
+    // It may be slower on a busy computer, but not quicker.
+    let levels = took(|word| matches!(word, FromSound::Levels(_)), 30);
+    assert!(levels >= Duration::from_millis(25), "{levels:?}");
+    let loudness = took(|word| matches!(word, FromSound::Loud(_)), 5);
+    assert!(loudness >= Duration::from_millis(150), "{loudness:?}");
+}
+
+/// A pipe that breaks in this way at its second word.
+struct Breaks(std::io::ErrorKind, usize);
+
+impl Write for Breaks {
+    fn write(&mut self, word: &[u8]) -> std::io::Result<usize> {
+        self.1 += 1;
+        if self.1 > 1 {
+            return Err(self.0.into());
+        }
+        Ok(word.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_a_server_that_is_gone_is_no_error() {
+    use std::io::ErrorKind::{BrokenPipe, StorageFull};
+    let first = ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 })));
+    let first = serde_json::to_string(&first).unwrap() + "\n";
+    let run = |kind| {
+        // Somebody who still speaks.
+        let (input, mut to) = pipe().unwrap();
+        to.write_all(first.as_bytes()).unwrap();
+        run(input, Breaks(kind, 0))
+    };
+    assert!(run(BrokenPipe).is_ok());
+    let ended = run(StorageFull);
+    assert!(matches!(ended, Err(SoundError::Pipe(_))), "{ended:?}");
 }
 
 #[test]

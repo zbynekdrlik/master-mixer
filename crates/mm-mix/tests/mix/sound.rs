@@ -258,6 +258,28 @@ fn what_is_no_sound_is_told_with_its_strip() {
 }
 
 #[test]
+fn a_device_of_ours_that_breaks_is_told_by_its_name() {
+    let site = hall(
+        r#"
+        [[strip]]
+        id = "voice"
+        name = "Voice"
+        kind = "input"
+        card = [1]
+        devices = [{ id = "first", own = "gate" }, { id = "level", own = "gain" }]
+        "#,
+    );
+    let mut settings = plain(&site);
+    device(&mut settings, "voice", "level").values = Values::GainDb(30.0);
+    let mut mixer = mixer(&site, &settings, &[], &[]);
+    // Far too loud, but still taken for a sound, until it is 30 dB louder.
+    play(&mut mixer, 0, REST, &[("voice", [1e5; 2])]);
+    let broken = mixer.controls.broken();
+    let names: Vec<&str> = broken.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["voice: level"]);
+}
+
+#[test]
 fn a_player_plays_what_is_written_to_it() {
     let site = hall(
         r#"

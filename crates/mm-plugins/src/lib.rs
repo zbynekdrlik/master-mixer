@@ -3,15 +3,15 @@
 //! driver of a card loaded and must start no process itself.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use astack_host::{Direct, DirectChain, Door, HostError, Keeper, Plugin, Room, SavedState, Status};
 use mm_mix::Chain;
 use mm_site::Site;
 
 /// A chain counts beside the sound, a little later.
-const COUNTS: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_millis(20);
+const LOOKS: usize = 250;
 
 /// Why a chain is not there.
 #[derive(Debug, thiserror::Error)]
@@ -139,14 +139,15 @@ impl Plugins {
     /// The chains through which not every one of `blocks` went.
     #[must_use]
     pub fn problems(&self, blocks: u64) -> Vec<String> {
-        let until = Instant::now() + COUNTS;
         let problems = self.0.iter().filter_map(|Kept { name, keeper, .. }| {
-            let mut status = keeper.status();
-            while past(&status, blocks).is_none() && Instant::now() < until {
-                std::thread::sleep(LOOK);
-                status = keeper.status();
-            }
-            match past(&status, blocks) {
+            let look = || {
+                let past = past(&keeper.status(), blocks);
+                if past.is_none() {
+                    std::thread::sleep(LOOK);
+                }
+                past
+            };
+            match std::iter::repeat_with(look).take(LOOKS).flatten().next() {
                 Some(0) => None,
                 Some(past) => Some(format!("{name}: {past} of {blocks} blocks went past them")),
                 None => Some(format!("{name}: not all of {blocks} blocks came back")),

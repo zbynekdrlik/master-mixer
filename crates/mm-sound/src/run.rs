@@ -17,9 +17,9 @@ use crate::wire::{FromSound, Now, Start, ToSound};
 
 /// How often what the listeners heard is taken.
 const TAKES: Duration = Duration::from_millis(10);
-/// How often levels are told, and looked whether it plays. Surfaces get them 30 times
-/// a second.
-const LEVELS: Duration = Duration::from_millis(33);
+/// At every so many of these times levels are told, and it is looked whether it
+/// plays. Surfaces get them 30 times a second.
+const LEVELS: u64 = 3;
 /// How often it is told at most that a number went up.
 const COUNTS: Duration = Duration::from_secs(1);
 
@@ -100,27 +100,27 @@ fn follow(
     played: &Played,
     to: &mut impl Write,
 ) -> Result<(), SoundError> {
-    let mut levels = Instant::now();
-    let mut takes = Instant::now();
+    let mut due = Instant::now();
+    let mut takes: u64 = 0;
     let mut told: Option<(Instant, Now)> = None;
     loop {
-        match asks.recv_timeout(takes.saturating_duration_since(Instant::now())) {
-            Ok(line) => asked(&mut controls, &mut listening, &line),
+        match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                asked(&mut controls, &mut listening, &line);
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
         }
         let at = Instant::now();
-        if at < takes {
-            continue;
-        }
-        takes = at + TAKES;
-        for word in listening.take(&controls) {
+        due = at + TAKES;
+        for word in listening.take(&mut controls) {
             tell(to, &word)?;
         }
-        if at < levels {
+        takes += 1;
+        if !takes.is_multiple_of(LEVELS) {
             continue;
         }
-        levels = at + LEVELS;
         tell(to, &FromSound::Levels(heard(&controls, site)))?;
         let now = stands(&played.status(), controls.broken())?;
         if (told.as_ref()).is_none_or(|(before, told)| is_news(told, &now, at - *before)) {
@@ -142,7 +142,7 @@ fn asked(controls: &mut Controls, listening: &mut Listening, line: &str) {
     let done = match serde_json::from_str(line) {
         Ok(ToSound::Change(changes)) => controls.change(&changes).map_err(|e| e.to_string()),
         Ok(ToSound::Listen(places)) => {
-            listening.want(controls, &places);
+            listening.want(controls, places);
             Ok(())
         }
         Ok(ToSound::Start(_)) => Err("it plays already".to_owned()),
@@ -237,7 +237,7 @@ mod tests {
         };
         assert!(is_news(&plays, &Now::default(), Duration::ZERO));
         assert!(is_news(&plays, &stops, Duration::ZERO));
-        assert!(!is_news(&plays, &late, COUNTS - LEVELS));
+        assert!(!is_news(&plays, &late, COUNTS - TAKES));
         assert!(is_news(&plays, &late, COUNTS));
         assert!(!is_news(&plays, &plays, COUNTS));
     }
