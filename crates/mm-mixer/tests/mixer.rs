@@ -1076,7 +1076,10 @@ async fn it_has_nothing_until_it_is_switched_on() {
         .until("the plug-in runs", |state| eq(state) == DeviceState::Runs)
         .await;
     hall.hand.until_ready().await;
-    let status = status(&hall.address).await;
+    let mut status = status(&hall.address).await;
+    // A computer with much to do may be late.
+    let counts = status.as_object_mut().unwrap().remove("counts").unwrap();
+    assert_eq!(counts["starts"], 1, "{counts}");
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
         "passed_by": [], "unsaved": null, "older": null,

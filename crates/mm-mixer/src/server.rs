@@ -24,7 +24,7 @@ use crate::kept::{Kept, Switch};
 use crate::plays::Plays;
 use crate::ramp::{ForSound, Ramps};
 use crate::sound::{ENDS, STAYS, Sound};
-use crate::{MixerError, Setup, Status, desk, lock};
+use crate::{Counts, MixerError, Setup, Status, desk, lock};
 
 /// The sound tells levels 30 times a second. After so long without a word it hangs.
 const SILENT: Duration = Duration::from_secs(2);
@@ -142,7 +142,7 @@ impl Server {
         let set_up = std::fs::read_to_string(&setup.set_up)
             .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
         let site = Site::parse(&set_up)?;
-        let (keep, settings) = crate::open(&setup.settings)?;
+        let (keep, settings, older) = crate::open(&setup.settings)?;
         let (switch, on) = Switch::open(setup.on.clone())?;
         // What does not fit is told now, and not when somebody switches it on.
         Plan::new(&site, &settings, &[])?;
@@ -153,7 +153,8 @@ impl Server {
             because: None,
             passed_by: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
-            older: None,
+            older,
+            counts: None,
         };
         let status = watch::Sender::new(status);
         let tells = status.clone();
@@ -583,6 +584,15 @@ impl Server {
             FromSound::Playing(all) => self.plays.heard(&all),
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
+                self.status.send_modify(|status| {
+                    status.counts = Some(Counts {
+                        starts: self.starts,
+                        late: now.late,
+                        overloads: now.overloads,
+                        resets: now.resets,
+                        broken: now.broken.iter().cloned().collect(),
+                    });
+                });
                 let because = now.because.unwrap_or_else(|| "the card is opened".into());
                 // Else what it has of them would be heard whenever the card is back.
                 if !now.plays {
@@ -1004,7 +1014,7 @@ mod tests {
     fn off_does_not_wait_for_a_disk_that_stands_still() {
         let folder = tempfile::tempdir().unwrap();
         let setup = setup(folder.path(), Path::new("none"));
-        let (keep, _) = crate::open(&setup.settings).unwrap();
+        let (keep, ..) = crate::open(&setup.settings).unwrap();
         let (switch, _) = Switch::open(setup.on.clone()).unwrap();
         let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
         let (goes, stands) = mpsc::channel::<()>();
@@ -1120,6 +1130,29 @@ mod tests {
         until(true, 2);
         events.send(Event::End).unwrap();
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn what_the_sound_counts_is_in_the_status() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, _jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new("none"))).unwrap();
+        assert_eq!(server.status.borrow().counts, None);
+        server.starts = 2;
+        let now = mm_sound::Now {
+            plays: true,
+            because: None,
+            late: 3,
+            overloads: 4,
+            resets: 5,
+            broken: vec![("voice".into(), 6)],
+        };
+        server.heard(FromSound::Now(now), &Child::Waits);
+        let counts = serde_json::to_value(&server.status.borrow().counts).unwrap();
+        let wanted = serde_json::json!({
+            "starts": 2, "late": 3, "overloads": 4, "resets": 5, "broken": {"voice": 6},
+        });
+        assert_eq!(counts, wanted);
     }
 
     /// Else what was on its way would be heard whenever the card is back.

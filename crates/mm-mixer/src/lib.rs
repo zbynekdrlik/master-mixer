@@ -24,7 +24,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -38,7 +38,7 @@ use mm_site::SiteError;
 use mm_sound::Card;
 use serde::Serialize;
 use tokio::sync::watch;
-use wstack_keep::{Found, Keep, Pace};
+use wstack_keep::{Keep, Pace};
 use wstack_mixer::serve::Desk;
 
 pub use computer::{Installed, logs};
@@ -64,7 +64,7 @@ pub struct Setup {
     pub program: PathBuf,
     /// The set-up file.
     pub set_up: PathBuf,
-    /// The settings. They are written there as they change.
+    /// The settings. As they change, they are written beside it, into a file of this version.
     pub settings: PathBuf,
     /// Whether it is switched on: `true` or `false`. Without the file it is off.
     pub on: PathBuf,
@@ -86,8 +86,8 @@ pub enum MixerError {
     Site(#[from] SiteError),
     #[error("{0}: there are no settings. mm-import makes them out of a copy of the set")]
     NoSettings(PathBuf),
-    #[error("the settings do not read ({why}), and were put aside as {aside}")]
-    Unreadable { aside: PathBuf, why: String },
+    #[error("there are no settings that read: {0}")]
+    Unreadable(String),
     #[error(transparent)]
     Plan(#[from] PlanError),
     #[error(transparent)]
@@ -126,6 +126,24 @@ pub struct Status {
     /// Why the settings are not the last ones: another version wrote those, and this one
     /// cannot read them.
     pub older: Option<String>,
+    /// As the sound told them last, once a second at most. None before the first one.
+    pub counts: Option<Counts>,
+}
+
+/// What may have been heard as a click or a gap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Counts {
+    /// Which sound since the mixer was started: what is above 1 ended and was started
+    /// again. All others count from its beginning.
+    pub starts: u64,
+    /// Blocks that the card called for more than a block too late, since it was opened.
+    pub late: u64,
+    /// How often the card said that a block came too late, since it was opened.
+    pub overloads: u64,
+    /// How often the card was closed and opened again.
+    pub resets: u64,
+    /// What made sound that is none, and in how many blocks.
+    pub broken: BTreeMap<String, u64>,
 }
 
 /// A mixer that runs until it is dropped, or until somebody ends it through the network.
@@ -203,11 +221,26 @@ fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
     child.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn open(file: &Path) -> Result<(Keep, Settings), MixerError> {
-    let found = Keep::open(file.to_path_buf(), PACE);
-    match found.map_err(|error| MixerError::File(file.to_path_buf(), error))? {
-        (keep, Found::State(settings)) => Ok((keep, settings)),
-        (_, Found::Nothing) => Err(MixerError::NoSettings(file.to_path_buf())),
-        (_, Found::Unreadable { aside, why }) => Err(MixerError::Unreadable { aside, why }),
+/// The last settings that this version can read, and why they are not the last ones. Each
+/// version writes a file of its own beside `file`, as an update may be taken back.
+fn open(file: &Path) -> Result<(Keep, Settings, Option<String>), MixerError> {
+    let found = Keep::of_version::<Settings>(file, env!("CARGO_PKG_VERSION"), PACE);
+    let (keep, newest) = found.map_err(|error| MixerError::File(file.to_path_buf(), error))?;
+    let unread: Vec<String> = (newest.unread.iter())
+        .map(|one| format!("{}: {}", one.file.display(), one.why))
+        .collect();
+    let unread = unread.join("; ");
+    let (Some(settings), Some(from)) = (newest.state, newest.from) else {
+        return Err(if unread.is_empty() {
+            MixerError::NoSettings(file.to_path_buf())
+        } else {
+            MixerError::Unreadable(unread)
+        });
+    };
+    tracing::info!(from = %from.display(), own = ?newest.own, "the settings");
+    let older = (!unread.is_empty()).then(|| format!("{unread}; so {} is taken", from.display()));
+    if let Some(older) = &older {
+        tracing::error!(older, "the last settings do not read");
     }
+    Ok((keep, settings, older))
 }
