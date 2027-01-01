@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mm_sound::ToSound;
@@ -15,7 +16,7 @@ pub const ROLE: &str = "sound";
 
 /// How long it may take to end by itself. A driver that is not closed properly may
 /// not open again.
-const ENDS: Duration = Duration::from_secs(3);
+pub(crate) const ENDS: Duration = Duration::from_secs(3);
 const LOOKS: u32 = 300;
 
 pub(crate) struct Sound {
@@ -70,6 +71,14 @@ impl Sound {
         }
     }
 
+    /// Ends it beside, as that may take its time, and tells then how it ended.
+    pub fn gone(mut self, number: u64, events: Sender<Event>) -> JoinHandle<()> {
+        std::thread::spawn(move || {
+            let how = self.end();
+            drop(events.send(Event::Gone(number, how)));
+        })
+    }
+
     /// Ends it, and says how it ended.
     pub fn end(&mut self) -> String {
         self.words = None;
@@ -103,6 +112,10 @@ impl Sound {
 
 impl Drop for Sound {
     fn drop(&mut self) {
+        // It was ended already, as far as that can be.
+        if self.words.is_none() {
+            return;
+        }
         let how = self.end();
         tracing::debug!(how, "the sound ended");
     }
@@ -138,7 +151,10 @@ mod tests {
             settings: "".into(),
             on: "".into(),
             plugins: Vec::new(),
-            card: Card::Clock { hears: 0.0 },
+            card: Card::Clock {
+                hears: 0.0,
+                opens_ms: 0,
+            },
             log: None,
         };
         let (events, said) = mpsc::channel();

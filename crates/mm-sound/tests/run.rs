@@ -122,7 +122,10 @@ impl Played {
 
 #[test]
 fn it_plays_and_takes_changes_until_nobody_speaks_to_it() {
-    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    }))));
     played.until_levels([[0.5; 2]; 2]);
     while !played.now.plays {
         played.until(Some);
@@ -164,7 +167,10 @@ fn it_plays_and_takes_changes_until_nobody_speaks_to_it() {
 
 #[test]
 fn loudness_is_told_before_the_fader_and_after_the_mute() {
-    let mut first = start(Card::Clock { hears: 0.5 });
+    let mut first = start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    });
     first.settings.strips.get_mut("voice").unwrap().fader_db = Some(-10.0);
     let mut played = Played::new(&ToSound::Start(Box::new(first)));
     let loud = played.until(|word| match word {
@@ -184,7 +190,10 @@ fn loudness_is_told_before_the_fader_and_after_the_mute() {
 
 #[test]
 fn a_fader_goes_to_its_level_by_itself() {
-    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    }))));
     played.until_levels([[0.5; 2]; 2]);
     let places = vec!["voice@after-fader".parse().unwrap()];
     played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
@@ -194,9 +203,10 @@ fn a_fader_goes_to_its_level_by_itself() {
         _ => None,
     };
     let mut next = played.until(heard).first;
-    let fade = |strip: &str, db| ToSound::Fade {
+    let fade = |strip: &str, to| ToSound::Fade {
         strip: strip.into(),
-        db,
+        from: 0.0,
+        to,
         ms: 300,
     };
     for fade in [fade("nobody", 0.0), fade("voice", -30.0)] {
@@ -227,7 +237,10 @@ fn a_fader_goes_to_its_level_by_itself() {
 
 #[test]
 fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
-    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    }))));
     let listen = |places: &[&str]| {
         let places = places.iter().map(|place| place.parse().unwrap());
         serde_json::to_string(&ToSound::Listen(places.collect())).unwrap()
@@ -293,7 +306,10 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
 
 #[test]
 fn levels_come_thirty_times_a_second_and_loudness_five() {
-    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    }))));
     let places = vec!["voice@in".parse().unwrap()];
     played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
     // By the time of the sound itself, as this here may be held up.
@@ -345,7 +361,10 @@ impl Write for Breaks {
 #[test]
 fn only_a_server_that_is_gone_is_no_error() {
     use std::io::ErrorKind::{BrokenPipe, StorageFull};
-    let first = ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 })));
+    let first = ToSound::Start(Box::new(start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    })));
     let first = serde_json::to_string(&first).unwrap() + "\n";
     let run = |kind| {
         // Somebody who still speaks.
@@ -380,7 +399,10 @@ fn a_card_that_is_not_there_is_told() {
 #[test]
 fn what_cannot_begin_says_why() {
     let other = |change: &dyn Fn(&mut Start)| {
-        let mut start = start(Card::Clock { hears: 0.0 });
+        let mut start = start(Card::Clock {
+            hears: 0.0,
+            opens_ms: 0,
+        });
         change(&mut start);
         serde_json::to_string(&ToSound::Start(Box::new(start))).unwrap()
     };
@@ -408,7 +430,10 @@ fn what_cannot_begin_says_why() {
 
 #[test]
 fn it_ends_when_nobody_listens() {
-    let first = ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 })));
+    let first = ToSound::Start(Box::new(start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    })));
     let Played {
         to, from, ended, ..
     } = Played::new(&first);

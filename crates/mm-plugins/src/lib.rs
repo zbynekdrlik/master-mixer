@@ -2,10 +2,10 @@
 //! them and keeps them alive, and the one with the sound enters: it may have the
 //! driver of a card loaded and must start no process itself.
 
+mod switch;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use astack_host::{
@@ -14,10 +14,13 @@ use astack_host::{
 };
 use mm_mix::Chain;
 use mm_site::Site;
+use switch::Switches;
 
 /// A chain counts beside the sound, a little later.
 const LOOK: Duration = Duration::from_millis(20);
 const LOOKS: usize = 250;
+/// How often it is looked at the end whether nothing is switched any more.
+const ENDS: usize = 100;
 
 /// Why a chain is not there.
 #[derive(Debug, thiserror::Error)]
@@ -41,20 +44,7 @@ pub enum PluginError {
 }
 
 /// Looks after the chains; without it they end.
-pub struct Plugins {
-    chains: Arc<Vec<Kept>>,
-    /// To a thread of its own: a process that is started again just now answers only
-    /// then.
-    switches: Option<Sender<Switch>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-/// A plug-in by its places, and whether it is heard from now on.
-struct Switch {
-    chain: usize,
-    plugin: usize,
-    on: bool,
-}
+pub struct Plugins(Vec<Kept>);
 
 struct Kept {
     /// What the chain is called.
@@ -62,7 +52,8 @@ struct Kept {
     strip: String,
     devices: Vec<String>,
     door: Door,
-    keeper: Keeper,
+    keeper: Arc<Keeper>,
+    switches: Switches,
 }
 
 /// How a chain is.
@@ -123,31 +114,19 @@ pub fn open(
                 });
             }
         }
+        let keeper = Arc::new(keeper);
+        let on = chain.plugins.iter().map(|plugin| plugin.on).collect();
+        let switches = Switches::new(chain.to_string(), &keeper, on);
         Ok(Kept {
             name: chain.to_string(),
             strip: chain.strip.clone(),
             devices: (chain.plugins.iter().map(|plugin| plugin.device.clone())).collect(),
             door,
             keeper,
+            switches: switches.map_err(PluginError::Thread)?,
         })
     });
-    let chains = Arc::new(kept.collect::<Result<Vec<_>, _>>()?);
-    let (switches, asked) = mpsc::channel::<Switch>();
-    let of = Arc::clone(&chains);
-    let thread = std::thread::Builder::new().name("switches".into());
-    let thread = thread.spawn(move || {
-        for Switch { chain, plugin, on } in asked {
-            let Some(kept) = of.get(chain) else { continue };
-            if let Err(error) = kept.keeper.set_plugin_on(plugin, on) {
-                tracing::error!(chain = kept.name, plugin, %error, "it was not switched");
-            }
-        }
-    });
-    Ok(Plugins {
-        chains,
-        switches: Some(switches),
-        thread: Some(thread.map_err(PluginError::Thread)?),
-    })
+    Ok(Plugins(kept.collect::<Result<_, _>>()?))
 }
 
 /// Where a chain is computed.
@@ -179,30 +158,28 @@ pub fn enter(chains: &[Chain], doors: &[Door]) -> Result<Vec<DirectChain>, Plugi
 impl Plugins {
     #[must_use]
     pub fn doors(&self) -> Vec<Door> {
-        self.chains.iter().map(|kept| kept.door.clone()).collect()
+        self.0.iter().map(|kept| kept.door.clone()).collect()
     }
 
     /// Of each chain its strip, and the plug-ins as they call themselves.
     pub fn names(&self) -> impl Iterator<Item = (&str, &[String])> {
-        (self.chains.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
+        (self.0.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
     }
 
     /// Whether a plug-in is heard from now on. It goes on working while it is not.
     /// `false` when there is none with this id.
     pub fn switch(&self, strip: &str, device: &str, on: bool) -> bool {
-        let chains = self.chains.iter().enumerate();
-        let mut of = chains.filter(|(_, kept)| kept.strip == strip);
-        let found = of.find_map(|(chain, kept)| {
-            let plugin = kept.devices.iter().position(|id| id == device)?;
-            Some(Switch { chain, plugin, on })
+        let mut of = self.0.iter().filter(|kept| kept.strip == strip);
+        let found = of.find_map(|kept| {
+            let place = kept.devices.iter().position(|id| id == device)?;
+            Some((kept, place))
         });
-        let to = self.switches.as_ref();
-        (found.zip(to)).is_some_and(|(switch, to)| to.send(switch).is_ok())
+        found.is_some_and(|(kept, place)| kept.switches.switch(place, on))
     }
 
     /// What became of each chain since the last call.
     pub fn look(&self) -> impl Iterator<Item = Look<'_>> {
-        self.chains.iter().map(|kept| {
+        self.0.iter().map(|kept| {
             let events: Vec<Event> = kept.keeper.events().collect();
             Look {
                 strip: &kept.strip,
@@ -216,7 +193,7 @@ impl Plugins {
     /// The chains through which not every one of `blocks` went.
     #[must_use]
     pub fn problems(&self, blocks: u64) -> Vec<String> {
-        let problems = self.chains.iter().filter_map(|Kept { name, keeper, .. }| {
+        let problems = self.0.iter().filter_map(|Kept { name, keeper, .. }| {
             let look = || {
                 let past = past(&keeper.status(), blocks);
                 if past.is_none() {
@@ -235,11 +212,19 @@ impl Plugins {
 }
 
 impl Drop for Plugins {
-    /// The chains end with the last one who has them.
+    /// The chains end. Where one is switched whose start hangs, its thread has it until
+    /// that start is given up, and nobody waits so long.
     fn drop(&mut self) {
-        self.switches = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        self.0.iter_mut().for_each(|kept| kept.switches.end());
+        let have_ended = (0..ENDS).any(|_| {
+            let have_ended = self.0.iter().all(|kept| kept.switches.has_ended());
+            if !have_ended {
+                std::thread::sleep(LOOK);
+            }
+            have_ended
+        });
+        if !have_ended {
+            tracing::error!("a chain of plug-ins is still being started, and is left alone");
         }
     }
 }

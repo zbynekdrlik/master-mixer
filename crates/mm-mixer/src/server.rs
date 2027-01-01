@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mm_mix::Plan;
@@ -46,6 +47,8 @@ pub(crate) enum Event {
     Said(u64, FromSound),
     /// It says nothing any more.
     Ended(u64),
+    /// It is there no more, and ended like this.
+    Gone(u64, String),
     /// Somebody wants something.
     Job(Job),
     /// The plug-ins were loaded with these settings, or could not be.
@@ -92,6 +95,9 @@ enum Child {
         /// It has not, and there is only [`LATE`] left.
         is_late: bool,
     },
+    /// It was started then, and this thread ends it. Until it is gone the card may be in
+    /// use.
+    Ends(Instant, JoinHandle<()>),
     Comes(Instant),
     /// It is off, or the plug-ins are being loaded.
     Waits,
@@ -103,6 +109,14 @@ impl Child {
     fn say(&self, word: ToSound) {
         if let Self::Runs { sound, .. } = self {
             sound.say(word);
+        }
+    }
+
+    /// Waits until it is gone, and ends it if nobody does yet.
+    fn finish(self) {
+        if let Self::Ends(_, thread) = self {
+            // How it ended is in the log.
+            drop(thread.join());
         }
     }
 }
@@ -199,7 +213,7 @@ impl Server {
         // First the settings: the sound may take its time to end, and whoever waits for
         // this may not.
         drop(self.kept);
-        drop(child);
+        child.finish();
     }
 
     /// Does what is due, and the next thing that somebody wants or says. At the end it
@@ -215,13 +229,15 @@ impl Server {
         }
         let next = match child {
             Child::Runs { speaks, .. } => *speaks,
+            Child::Ends(..) => self.look,
             Child::Comes(at) => *at,
             Child::Waits => self.look,
         };
         let next = (self.ramps.due().into_iter()).fold(next.min(self.look), Instant::min);
         match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
             // Of one that was ended already.
-            Ok(Event::Said(from, _) | Event::Ended(from)) if from != self.starts => {}
+            Ok(Event::Said(from, _) | Event::Ended(from) | Event::Gone(from, _))
+                if from != self.starts => {}
             Ok(Event::Job(job)) => self.work(job, child),
             Ok(Event::Loaded(with, plugins)) => self.loaded(&with, plugins, child),
             Ok(Event::Switch(on, done)) => {
@@ -238,10 +254,11 @@ impl Server {
                     self.heard(word);
                 }
             }
-            Ok(Event::Ended(_)) => {
-                if let Child::Runs { sound, since, .. } = child {
-                    tracing::error!(how = sound.end(), "the sound ended and is started again");
-                    *child = self.ended(*since);
+            Ok(Event::Ended(_)) => self.end(child),
+            Ok(Event::Gone(_, how)) => {
+                if let Child::Ends(since, _) = child {
+                    tracing::error!(how, "the sound ended and is started again");
+                    *child = comes(*since);
                 }
             }
             // Nothing is left to read of what it said.
@@ -249,15 +266,10 @@ impl Server {
                 Child::Runs {
                     speaks, is_late, ..
                 } if is_due(*speaks) && !*is_late => (*speaks, *is_late) = (after(LATE), true),
-                Child::Runs {
-                    sound,
-                    since,
-                    speaks,
-                    ..
-                } if is_due(*speaks) => {
-                    tracing::error!("the sound says nothing any more and is started again");
+                Child::Runs { sound, speaks, .. } if is_due(*speaks) => {
+                    tracing::error!("the sound says nothing any more");
                     sound.kill();
-                    *child = self.ended(*since);
+                    self.end(child);
                 }
                 _ => {}
             },
@@ -278,7 +290,7 @@ impl Server {
         } else if was && !on {
             // The sound closes the outputs and releases the card, and then the plug-ins
             // end.
-            *child = Child::Waits;
+            std::mem::replace(child, Child::Waits).finish();
             self.plugins = None;
             lock(&self.child).process = None;
             self.tell(Err(OFF.into()));
@@ -447,9 +459,10 @@ impl Server {
                     strip: at.strip,
                     what: What::FaderDb(desk::fader_db(level)),
                 }])),
-                Some(ForSound::Goes(db, ms)) => child.say(ToSound::Fade {
+                Some(ForSound::Goes { from, to, ms }) => child.say(ToSound::Fade {
                     strip: at.strip,
-                    db,
+                    from,
+                    to,
                     ms,
                 }),
                 None => {}
@@ -499,16 +512,17 @@ impl Server {
         }
     }
 
-    /// When it is started again.
-    fn ended(&self, since: Instant) -> Child {
+    /// The sound is heard no more, and there will be another one.
+    fn end(&self, child: &mut Child) {
+        match std::mem::replace(child, Child::Comes(Instant::now())) {
+            Child::Runs { sound, since, .. } => {
+                let thread = sound.gone(self.starts, self.events.clone());
+                *child = Child::Ends(since, thread);
+            }
+            other => return *child = other,
+        }
         lock(&self.child).process = None;
         self.tell(Err("the sound ended and is started again".into()));
-        let wait = if is_due(since + LIVED) {
-            Duration::ZERO
-        } else {
-            AGAIN
-        };
-        Child::Comes(after(wait))
     }
 
     fn heard(&self, word: FromSound) {
@@ -574,6 +588,16 @@ fn is_on(file: &Path) -> Result<bool, MixerError> {
     (text.trim().parse()).map_err(|_| MixerError::NoSwitch(file.to_owned()))
 }
 
+/// When it is started again, if it was started then.
+fn comes(since: Instant) -> Child {
+    let wait = if is_due(since + LIVED) {
+        Duration::ZERO
+    } else {
+        AGAIN
+    };
+    Child::Comes(after(wait))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
@@ -607,7 +631,10 @@ mod tests {
             settings: folder.join("settings.json"),
             on: folder.join("on.json"),
             plugins: Vec::new(),
-            card: mm_sound::Card::Clock { hears: 0.5 },
+            card: mm_sound::Card::Clock {
+                hears: 0.5,
+                opens_ms: 0,
+            },
             log: Some(folder.to_owned()),
         }
     }
@@ -732,11 +759,63 @@ mod tests {
         assert_eq!(lock(&server.child).process, None);
     }
 
+    /// One that says nothing any more and does not end either.
+    #[cfg(unix)]
+    const STAYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/stays.sh");
+
+    #[cfg(unix)]
+    #[test]
+    fn whoever_ends_it_or_switches_it_off_leaves_no_sound_behind() {
+        for is_switched in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let setup = setup(folder.path(), Path::new(STAYS));
+            let (server, _jobs, queue) = Server::new(setup).unwrap();
+            let (events, child) = (server.events.clone(), Arc::clone(&server.child));
+            let thread = std::thread::spawn(move || server.run(&queue));
+            let end = Instant::now() + LONG;
+            // Until it is heard no more. It is there yet, with the card.
+            while lock(&child).starts == 0 || lock(&child).process.is_some() {
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let first = std::fs::read_to_string(folder.path().join("process"));
+            let process = format!("/proc/{}", first.unwrap().trim());
+            assert!(Path::new(&process).exists());
+            if is_switched {
+                let (done, is_done) = oneshot::channel();
+                events.send(Event::Switch(false, done)).unwrap();
+                assert_eq!(is_done.blocking_recv().unwrap(), Ok(()));
+                assert!(!Path::new(&process).exists());
+            }
+            events.send(Event::End).unwrap();
+            thread.join().unwrap();
+            assert!(!Path::new(&process).exists());
+            assert_eq!(lock(&child).starts, 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_waits_for_a_sound_that_does_not_end() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(STAYS));
+        let (mut server, _jobs, queue) = Server::new(setup).unwrap();
+        let mut child = Child::Comes(Instant::now());
+        let (began, mut longest) = (Instant::now(), Duration::ZERO);
+        while server.starts < 2 {
+            let turn = Instant::now();
+            assert!(server.turn(&mut child, &queue));
+            longest = longest.max(turn.elapsed());
+            assert!(began.elapsed() < LONG);
+        }
+        assert!(longest < 2 * LOOK, "{longest:?}");
+        // The card may be in use until the first one is gone, so the second one waited.
+        assert!(began.elapsed() >= crate::sound::ENDS);
+    }
+
     #[test]
     fn only_one_that_ends_soon_is_waited_with() {
-        let folder = tempfile::tempdir().unwrap();
-        let (server, ..) = Server::new(setup(folder.path(), Path::new(""))).unwrap();
-        let comes = |ago| match server.ended(Instant::now().checked_sub(ago).unwrap()) {
+        let comes = |ago| match comes(Instant::now().checked_sub(ago).unwrap()) {
             Child::Comes(at) => is_due(at),
             _ => panic!("it does not come"),
         };

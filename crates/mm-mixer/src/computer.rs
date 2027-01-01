@@ -101,7 +101,13 @@ mod tests {
         let plugin = ("An EQ 4".to_owned(), r"C:\plug-ins\eq.vst3".into());
         assert_eq!(setup.plugins, [plugin]);
         let clock = read("port = 1\ncard = { clock = { hears = 0.5 } }\n").unwrap();
-        assert_eq!(clock.setup.card, Card::Clock { hears: 0.5 });
+        assert_eq!(
+            clock.setup.card,
+            Card::Clock {
+                hears: 0.5,
+                opens_ms: 0
+            }
+        );
         assert_eq!(clock.setup.plugins, []);
     }
 

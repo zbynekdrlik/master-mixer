@@ -79,11 +79,13 @@ fn play(root: &Path) -> Result<(), Box<dyn Error>> {
     let runtime = tokio::runtime::Runtime::new()?;
     // Before the sound: a second mixer must not get as far as the card.
     let listener = runtime.block_on(TcpListener::bind(installed.listen))?;
+    // Before anything is there that has to be written or released at the end.
+    let told_to_end = runtime.block_on(async { mm_mixer::told_to_end() })?;
     let mixer = Mixer::start(installed.setup)?;
     runtime.block_on(async {
         tokio::select! {
             ended = mixer.serve(listener, keys) => ended?,
-            told = mm_mixer::told_to_end() => told?,
+            () = told_to_end => {}
         }
         tracing::info!("the mixer was told to end");
         Ok(())

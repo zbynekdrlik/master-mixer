@@ -15,6 +15,7 @@ pub(crate) struct Clock {
     rate: u32,
     block: u32,
     hears: f32,
+    opens: Duration,
     running: Option<Running>,
 }
 
@@ -25,11 +26,12 @@ struct Running {
 }
 
 impl Clock {
-    pub fn new(rate: u32, block: usize, hears: f32) -> Self {
+    pub fn new(rate: u32, block: usize, hears: f32, opens: Duration) -> Self {
         Self {
             rate,
             block: block as u32,
             hears,
+            opens,
             running: None,
         }
     }
@@ -42,6 +44,7 @@ impl Device for Clock {
                 "a clock has the inputs it is asked for".into(),
             ));
         };
+        std::thread::sleep(self.opens);
         let count = |channels: &[u32]| channels.iter().max().map_or(0, |last| last + 1);
         Ok(Opened {
             rate: self.rate.into(),
@@ -70,10 +73,11 @@ impl Device for Clock {
             let mut due = Duration::ZERO;
             while !is_stopped.load(Ordering::Relaxed) {
                 std::thread::sleep(due.saturating_sub(began.elapsed()));
-                // As with a card, what was not there in time is lost. None calls more
-                // often afterwards.
-                let now = began.elapsed();
-                due = block + if now > due + block { now } else { due };
+                // As with a card, a block that was not there in time is lost. None calls
+                // more often afterwards.
+                let late = began.elapsed().saturating_sub(due).as_nanos();
+                let lost = u32::try_from(late / block.as_nanos()).unwrap_or(u32::MAX);
+                due += block + block * lost;
                 engine.note_callback(began.elapsed().as_nanos() as i64);
                 heard.clear();
                 let samples = wave.by_ref().take(engine.frames());
@@ -167,7 +171,7 @@ mod tests {
 
     #[test]
     fn it_calls_as_a_card_does_until_it_is_closed() {
-        let mut clock = Clock::new(96_000, 128, 0.5);
+        let mut clock = Clock::new(96_000, 128, 0.5, Duration::ZERO);
         let opened = clock.open("clock", &channels()).unwrap();
         assert_eq!((opened.driver_inputs, opened.driver_outputs), (4, 5));
         assert_eq!((opened.rate, opened.buffer_frames), (96_000.0, 128));
@@ -199,7 +203,7 @@ mod tests {
 
     #[test]
     fn what_was_missed_is_not_made_up_for() {
-        let mut clock = Clock::new(96_000, 128, 0.5);
+        let mut clock = Clock::new(96_000, 128, 0.5, Duration::ZERO);
         let opened = clock.open("clock", &channels()).unwrap();
         let heard = Arc::new(Mutex::new(Vec::new()));
         let hears = Hears {
@@ -218,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_break_in_the_sound_is_told() {
-        let mut clock = Clock::new(96_000, 128, 0.5);
+        let mut clock = Clock::new(96_000, 128, 0.5, Duration::ZERO);
         let opened = clock.open("clock", &channels()).unwrap();
         let hears = Hears {
             heard: Arc::default(),

@@ -35,20 +35,24 @@ pub(crate) fn alone(command: &mut Command) {
     std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
 }
 
-/// Waits until somebody ends this program by its console or closes the window of that.
+/// Listens from now on for somebody who ends this program by its console, with Ctrl+C or
+/// Ctrl+Break, or closes the window of that, and waits for it. It has to be called in a
+/// runtime of tokio.
 ///
 /// # Errors
 ///
 /// Fails when Windows does not tell that.
-pub async fn told_to_end() -> Result<()> {
-    use tokio::signal::windows::{ctrl_c, ctrl_close};
+pub fn told_to_end() -> Result<impl Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
 
-    let (mut breaks, mut closes) = (ctrl_c()?, ctrl_close()?);
-    tokio::select! {
-        _ = breaks.recv() => {}
-        _ = closes.recv() => {}
-    }
-    Ok(())
+    let (mut ends, mut breaks, mut closes) = (ctrl_c()?, ctrl_break()?, ctrl_close()?);
+    Ok(async move {
+        tokio::select! {
+            _ = ends.recv() => {}
+            _ = breaks.recv() => {}
+            _ = closes.recv() => {}
+        }
+    })
 }
 
 #[cfg(test)]
@@ -63,7 +67,6 @@ mod tests {
 
     use super::*;
 
-    const NAME: &str = "input::tests::a_library_is_told_at_once_what_the_input_is";
     /// Says to this test that it is the child.
     const IS_CHILD: &str = "MM_MIXER_TEST_IS_CHILD";
 
@@ -82,12 +85,19 @@ mod tests {
             let answer = answer.recv_timeout(Duration::from_secs(3));
             return assert_eq!(answer, Ok(FILE_TYPE_CHAR));
         }
+        // As the test is called here, without the name of the crate.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::a_library_is_told_at_once_what_the_input_is");
         let mut child = Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", NAME]).env(IS_CHILD, "yes");
+        child.args(["--exact", &name]).env(IS_CHILD, "yes");
         // The pipe stays open and nothing comes.
-        let mut child = child.stdin(Stdio::piped()).spawn().unwrap();
+        let child = child.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = child.spawn().unwrap();
         let pipe = child.stdin.take();
-        assert!(child.wait().unwrap().success());
+        let ended = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout);
+        let is_done = ended.status.success() && said.contains("1 passed");
+        assert!(is_done, "{said}");
         drop(pipe);
     }
 }

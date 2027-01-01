@@ -171,7 +171,11 @@ struct Hall {
 
 impl Hall {
     async fn new(stage: &Stage) -> Self {
-        let mixer = Arc::new(Mixer::start(stage.setup()).unwrap());
+        Self::of(stage.setup(), stage).await
+    }
+
+    async fn of(setup: Setup, stage: &Stage) -> Self {
+        let mixer = Arc::new(Mixer::start(setup).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let keys = mm_mixer::keys(&stage.path(KEYS)).unwrap();
@@ -630,6 +634,49 @@ async fn a_ramp_goes_there_in_its_time_and_a_finger_ends_it() {
 }
 
 #[tokio::test]
+async fn a_ramp_goes_on_where_it_is_when_the_sound_comes_back() {
+    let stage = Stage::new();
+    let mut setup = stage.setup();
+    // As long as a card may take, which is much longer than the words to the sound.
+    setup.card = mm_sound::Card::Clock {
+        hears: 0.5,
+        opens_ms: 500,
+    };
+    let mut hall = Hall::of(setup, &stage).await;
+    let hand = &mut hall.hand;
+    hand.until_heard(VOICE, BAND).await;
+    hand.all(vec![("band", What::Fader(Level::Db(-60.0)))])
+        .await;
+    hand.until_heard(VOICE, BAND - 60.0).await;
+    let list = hand.state().mixer.set_up.version;
+    // 15 dB in a second.
+    let began = Instant::now();
+    let ramp = hand
+        .surface
+        .ramp(list, "scene", "band", Level::Db(0.0), 4000);
+    ramp.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    signal(hall.mixer.child().process.unwrap(), "-KILL");
+    hall.until_child("another one", |child| child.starts == 2)
+        .await;
+    // It is never louder than the fader is just then, and gets there in time.
+    let (mut heard, mut most) = (0, -60.0);
+    while most < -0.5 {
+        let live = timeout(LONG, hall.hand.live.recv()).await.unwrap();
+        let Some(Live::Frame(Frame::Peaks { peaks, .. })) = live else {
+            continue;
+        };
+        let is = f64::from(peaks[2]) - BAND;
+        let now = (-60.0 + 15.0 * began.elapsed().as_secs_f64()).min(0.0);
+        assert!(is < now + 0.5, "{is} and not {now}");
+        heard += usize::from(is > most);
+        most = is.max(most);
+    }
+    assert!(heard > 10, "{heard}");
+    assert!(began.elapsed() < Duration::from_secs(6));
+}
+
+#[tokio::test]
 async fn a_crash_of_the_sound_costs_a_moment_and_no_setting() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
@@ -1046,7 +1093,19 @@ async fn a_server_that_stands_still_ends_no_sound_and_writes_what_was_set_before
 
     hand.all(vec![("voice", What::Mute(true))]).await;
     signal(child.0.id(), "-TERM");
-    child.0.wait().unwrap();
+    assert!(child.0.wait().unwrap().success());
     assert!(stage.settings().strips["voice"].muted);
     says(&stage, "the server is gone, and the sound ends");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn whoever_closes_its_console_loses_no_setting() {
+    let stage = Stage::new();
+    let mut child = Program(program(&stage).spawn().unwrap());
+    let hand = Hand::new(&says(&stage, "surfaces are answered address=")).await;
+    hand.all(vec![("voice", What::Mute(true))]).await;
+    signal(child.0.id(), "-HUP");
+    assert!(child.0.wait().unwrap().success());
+    assert!(stage.settings().strips["voice"].muted);
 }

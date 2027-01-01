@@ -1,7 +1,7 @@
 //! Listening beside the thread of the sound: how loud each strip is, and the sound of
 //! the places that somebody wants to hear.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use astack_graph::Ears;
 use astack_loudness::LoudnessWindow;
@@ -20,6 +20,8 @@ const STANDS: Duration = Duration::from_millis(20);
 /// When everything comes later than it should by more than [`STANDS`] for so long, it is
 /// not whoever takes it that is late: the card left out some sound here and there.
 const LEFT_OUT: Duration = Duration::from_millis(500);
+/// Looking at two clocks takes less than one microsecond.
+const HELD_UP: Duration = Duration::from_micros(50);
 /// The clock of the card and that of the computer do not go alike. One part in so many
 /// is more than they ever differ.
 const DIFFER: u32 = 1000;
@@ -50,6 +52,27 @@ struct Sound {
     count: Option<Count>,
 }
 
+/// One moment, by two clocks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Now {
+    pub steady: Instant,
+    /// Since 1970. Somebody may set this one.
+    pub since_1970: Duration,
+}
+
+impl Now {
+    pub fn look() -> Self {
+        let look = || {
+            let steady = Instant::now();
+            let since_1970 = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+            (steady.elapsed(), Self { steady, since_1970 })
+        };
+        // Whoever was held up in between has two moments and not one.
+        let (took, now) = look();
+        if took < HELD_UP { now } else { look().1 }
+    }
+}
+
 /// The frames of a place since it is listened to.
 #[derive(Debug, Default)]
 struct Count {
@@ -57,11 +80,11 @@ struct Count {
     frames: u64,
     /// For how many there was no room by then, ever.
     lost: u64,
-    /// When the first one was, since 1970.
-    began: Option<Duration>,
+    /// When the first one was.
+    began: Option<Instant>,
     /// Since when nothing comes, and since when everything comes late.
-    still: Option<Duration>,
-    late: Option<Duration>,
+    still: Option<Instant>,
+    late: Option<Instant>,
 }
 
 impl Listening {
@@ -110,9 +133,8 @@ impl Listening {
         }
     }
 
-    /// Takes what came since the last time, and says what there is to tell of it. `now`
-    /// is since 1970.
-    pub fn take(&mut self, controls: &Controls, now: Duration) -> Vec<FromSound> {
+    /// Takes what came since the last time, and says what there is to tell of it.
+    pub fn take(&mut self, controls: &Controls, mut now: impl FnMut() -> Now) -> Vec<FromSound> {
         let mut told = Vec::new();
         for place in &mut self.loudness {
             let samples = place.ears.take(&mut self.room);
@@ -127,7 +149,8 @@ impl Listening {
             let samples = self.room.get(..samples).unwrap_or_default();
             if let Some(count) = &mut sound.count {
                 let unheard = controls.unheard(nth);
-                let numbered = count.next(samples.len() as u64 / 2, self.rate, unheard, now);
+                // Not sooner: what came meanwhile would seem to come early.
+                let numbered = count.next(samples.len() as u64 / 2, self.rate, unheard, now());
                 told.extend(numbered.map(|(first, began)| {
                     FromSound::Heard(Heard {
                         at: sound.at.clone(),
@@ -164,21 +187,19 @@ impl Listening {
 
 impl Count {
     /// The number of the first of so many frames that came until now, and when the
-    /// frame with the number 0 was. `unheard` is how many frames this listener had no
+    /// frame with the number 0 was, since 1970. `unheard` is how many frames this listener had no
     /// room for, ever.
-    fn next(
-        &mut self,
-        many: u64,
-        rate: u32,
-        unheard: u64,
-        now: Duration,
-    ) -> Option<(u64, Duration)> {
+    fn next(&mut self, many: u64, rate: u32, unheard: u64, now: Now) -> Option<(u64, Duration)> {
+        let Now {
+            steady: now,
+            since_1970,
+        } = now;
         if many == 0 {
             self.still.get_or_insert(now);
             return None;
         }
         let long = |frames: u64| Duration::from_secs_f64(frames as f64 / f64::from(rate));
-        let past = |since: Duration| now.saturating_sub(since);
+        let past = |since| now.saturating_duration_since(since);
         let stood = (self.still.take()).is_some_and(|since| past(since) > STANDS);
         // Lost is what came when all this was waiting already.
         let came = many + (unheard - self.lost);
@@ -186,7 +207,7 @@ impl Count {
         // Whatever comes late only makes this later.
         let seen = now.checked_sub(long(self.frames + came))?;
         let began = self.began.unwrap_or(seen);
-        let late = seen.saturating_sub(began);
+        let late = seen.saturating_duration_since(began);
         if late <= STANDS {
             self.late = None;
         }
@@ -200,70 +221,38 @@ impl Count {
         }
         let first = self.frames;
         self.frames += came;
-        Some((first, self.began?))
+        // Whoever sets the clock of the computer moves this, and no number.
+        let ago = now.saturating_duration_since(self.began?);
+        Some((first, since_1970.saturating_sub(ago)))
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
-    use mm_mix::{Mixer, Plan};
-    use mm_settings::{Settings, StripSettings};
-    use mm_site::Site;
+    use std::sync::LazyLock;
 
     use super::*;
+    use crate::by_hand::{self, BLOCK, STEP};
 
-    const BLOCK: usize = 128;
-    /// Hears so many strips, of which each is this much louder than the one before.
+    /// Hears so many strips.
     const STRIPS: usize = 12;
-    const STEP: f32 = 0.05;
 
     /// The mixer, played by hand.
     struct Played {
-        sound: mm_mix::Sound,
-        controls: Controls,
+        by_hand: by_hand::Played,
         listening: Listening,
-        start: u64,
         /// How long no sound was played.
         stood: Duration,
     }
 
     impl Played {
         fn new() -> Self {
-            let strips = (1..=STRIPS).map(|nth| {
-                format!(
-                    "[[strip]]\nid = \"s{nth}\"\nname = \"S\"\nkind = \"input\"\ncard = [{nth}]\n"
-                )
-            });
-            let strips: String = strips.collect();
-            let site = format!("name = \"Test\"\nrate = 96000\nblock = {BLOCK}\n{strips}");
-            let site = Site::parse(&site).unwrap();
-            let strip = StripSettings {
-                trim_db: 0.0,
-                pan: 0.0,
-                fader_db: Some(0.0),
-                muted: false,
-                devices: std::collections::BTreeMap::new(),
-            };
-            let strips = site
-                .strips
-                .iter()
-                .map(|has| (has.id.clone(), strip.clone()));
-            let settings = Settings {
-                strips: strips.collect(),
-            };
-            let plan = Plan::new(&site, &settings, &[]).unwrap();
-            let none: Vec<astack_host::DirectChain> = Vec::new();
-            let Mixer {
-                sound,
-                controls,
-                listeners,
-            } = plan.build(none).unwrap();
+            let mut by_hand = by_hand::Played::new(STRIPS);
+            let listeners = by_hand.listeners.take().unwrap();
             Self {
-                sound,
-                controls,
+                by_hand,
                 listening: Listening::new(listeners, 96_000),
-                start: 0,
                 stood: Duration::ZERO,
             }
         }
@@ -271,7 +260,7 @@ mod tests {
         fn want(&mut self, strips: std::ops::RangeInclusive<usize>) {
             let taps = strips.map(|nth| format!("s{nth}@in").parse().unwrap());
             let taps: Vec<Tap> = taps.collect();
-            self.listening.want(&mut self.controls, &taps);
+            self.listening.want(&mut self.by_hand.controls, &taps);
         }
 
         /// Plays so many blocks and takes what was heard only then.
@@ -287,23 +276,38 @@ mod tests {
 
         /// At the moment in which the last block was played.
         fn take(&mut self) -> Vec<FromSound> {
-            let now = Duration::from_secs_f64(self.start as f64 / 96_000.0) + self.stood;
-            self.listening.take(&self.controls, now)
+            self.take_and_play(0)
+        }
+
+        /// So many blocks are played right after somebody has looked at the clock.
+        fn take_and_play(&mut self, mut blocks: usize) -> Vec<FromSound> {
+            let by_hand::Played {
+                sound,
+                controls,
+                start,
+                ..
+            } = &mut self.by_hand;
+            let now = || {
+                let played = Duration::from_secs_f64(*start as f64 / 96_000.0);
+                let now = at(played + self.stood);
+                by_hand::play(sound, controls, start, std::mem::take(&mut blocks));
+                now
+            };
+            self.listening.take(controls, now)
         }
 
         /// Plays so many blocks, and nobody takes what was heard.
         fn pass(&mut self, blocks: usize) {
-            for _ in 0..blocks {
-                for nth in 1..=STRIPS {
-                    let strip = self.controls.strip(&format!("s{nth}")).unwrap();
-                    let to = self.sound.engine.input(strip, BLOCK);
-                    for side in to {
-                        side.fill(f64::from(STEP) * nth as f64);
-                    }
-                }
-                self.sound.engine.process(self.start, BLOCK, &[]);
-                self.start += BLOCK as u64;
-            }
+            self.by_hand.pass(blocks);
+        }
+    }
+
+    /// So long after both clocks began.
+    fn at(since: Duration) -> Now {
+        static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+        Now {
+            steady: *BEGAN + since,
+            since_1970: since,
         }
     }
 
@@ -406,7 +410,7 @@ mod tests {
         let third = played.play(1).remove(0);
         assert_eq!(third.first, 19_200 + 160 * 128);
         // Whoever comes back begins anew, and what was lost before does not count.
-        played.listening.want(&mut played.controls, &[]);
+        played.listening.want(&mut played.by_hand.controls, &[]);
         (0..10).for_each(|_| assert_eq!(played.play(1), []));
         played.want(1..=1);
         let again: Vec<u64> = (0..2).map(|_| played.play(1).remove(0).first).collect();
@@ -420,7 +424,7 @@ mod tests {
             ..Count::default()
         };
         let ms = Duration::from_millis;
-        let mut next = |many, unheard, now| count.next(many, 1000, unheard, ms(now));
+        let mut next = |many, unheard, now| count.next(many, 1000, unheard, at(ms(now)));
         assert_eq!(next(10, 5, 2010), Some((0, ms(2000))));
         // Late by 7 ms, which says next to nothing of when it was.
         let late = Some((10, ms(2000) + Duration::from_micros(10)));
@@ -447,7 +451,7 @@ mod tests {
         // From the third second on 30 ms are missing, and nobody saw it stand.
         let numbers = (1..=400u64).map(|nth| {
             let missing = if nth > 200 { 30 } else { 0 };
-            count.next(10, 1000, 0, ms(nth * 10 + missing)).unwrap()
+            count.next(10, 1000, 0, at(ms(nth * 10 + missing))).unwrap()
         });
         let numbers: Vec<_> = numbers.map(|(first, _)| first).collect();
         let holes = numbers.windows(2).enumerate();
@@ -460,12 +464,89 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_while_it_looks_at_the_clock_is_no_hole() {
+        let mut played = Played::new();
+        played.want(1..=1);
+        (0..100).for_each(|_| drop(played.play(1)));
+        // 50 ms, as long as a computer that has much to do may hold it up.
+        let held_up = played.take_and_play(38);
+        assert!(
+            !held_up
+                .iter()
+                .any(|word| matches!(word, FromSound::Heard(_)))
+        );
+        let heard: Vec<Heard> = (0..1000).flat_map(|_| played.play(1)).collect();
+        let mut next = 100 * BLOCK as u64;
+        for heard in heard {
+            assert_eq!(heard.first, next);
+            next += heard.samples.len() as u64 / 2;
+            assert!(heard.began_us < 100, "{} at {next}", heard.began_us);
+        }
+    }
+
+    #[test]
+    fn whoever_sets_the_clock_moves_the_moment_and_makes_no_hole() {
+        let ms = Duration::from_millis;
+        for (before, after) in [(1000, 2000), (1000, 1100), (1000, 1015), (2000, 1000)] {
+            let mut count = Count::default();
+            let mut next = |nth: u64, clock| {
+                let now = Now {
+                    since_1970: ms(clock + nth * 10),
+                    ..at(ms(nth * 10))
+                };
+                count.next(10, 1000, 0, now).unwrap()
+            };
+            for nth in 1..=100 {
+                assert_eq!(next(nth, before), ((nth - 1) * 10, ms(before)));
+            }
+            for nth in 101..=300 {
+                assert_eq!(next(nth, after), ((nth - 1) * 10, ms(after)));
+            }
+        }
+    }
+
+    /// Ten frames in 10 ms each, after two that came in time. Says the numbers of those
+    /// that come then, at so many µs, and nothing comes where there is a no.
+    fn numbers(then: &[(u64, bool)]) -> Vec<u64> {
+        let mut count = Count::default();
+        let in_time = [(10_000, true), (20_000, true)];
+        let all = in_time.iter().chain(then).filter_map(|&(us, comes)| {
+            let now = at(Duration::from_micros(us));
+            let many = if comes { 10 } else { 0 };
+            Some(count.next(many, 1000, 0, now)?.0)
+        });
+        all.skip(2).collect()
+    }
+
+    #[test]
+    fn a_hole_is_only_what_is_longer_than_it_may_be() {
+        // Nothing for 20 ms, and it comes 25 ms late. Nothing for longer than that.
+        assert_eq!(numbers(&[(35_000, false), (55_000, true)]), [20]);
+        assert_eq!(numbers(&[(34_999, false), (55_000, true)]), [45]);
+        // Nothing for 21 ms, and it comes 20 ms late. And later than that.
+        assert_eq!(numbers(&[(29_000, false), (50_000, true)]), [20]);
+        assert_eq!(numbers(&[(29_000, false), (51_000, true)]), [41]);
+        // Late, once only by 20 ms, where the beginning is 10 µs later by then, and after
+        // that for 500 ms and for longer.
+        let late = (75_000..=585_000).step_by(10_000).map(|us| (us, true));
+        let all: Vec<_> = [(55_000, true), (60_010, true)]
+            .into_iter()
+            .chain(late)
+            .collect();
+        let numbers = numbers(&all);
+        let (last, before) = numbers.split_last().unwrap();
+        assert!(before.iter().copied().eq((20..).step_by(10).take(53)));
+        // 25 ms without the 10 µs that the beginning is later with each of them.
+        assert_eq!(*last, 20 + 530 + 24);
+    }
+
+    #[test]
     fn the_moment_goes_with_the_clock_of_the_computer() {
         let mut count = Count::default();
         // The card is 200 ppm slower: after an hour it is 720 ms.
         let moments = (1..=360_000u64).map(|nth| {
             let now = Duration::from_micros(nth * 10_002);
-            let (first, began) = count.next(960, 96_000, 0, now).unwrap();
+            let (first, began) = count.next(960, 96_000, 0, at(now)).unwrap();
             let end = began + Duration::from_secs_f64((first + 960) as f64 / 96_000.0);
             now.abs_diff(end)
         });
