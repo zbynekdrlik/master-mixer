@@ -50,6 +50,14 @@ struct Sound {
     count: Option<Count>,
 }
 
+/// One moment, by two clocks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Now {
+    pub steady: Instant,
+    /// Since 1970. Somebody may set this one.
+    pub since_1970: Duration,
+}
+
 /// The frames of a place since it is listened to.
 #[derive(Debug, Default)]
 struct Count {
@@ -110,9 +118,9 @@ impl Listening {
         }
     }
 
-    /// Takes what came since the last time, and says what there is to tell of it. `now`
-    /// is since 1970.
-    pub fn take(&mut self, controls: &Controls, now: Duration) -> Vec<FromSound> {
+    /// Takes what came since the last time, and says what there is to tell of it.
+    pub fn take(&mut self, controls: &Controls, mut now: impl FnMut() -> Now) -> Vec<FromSound> {
+        let now = now();
         let mut told = Vec::new();
         for place in &mut self.loudness {
             let samples = place.ears.take(&mut self.room);
@@ -166,13 +174,8 @@ impl Count {
     /// The number of the first of so many frames that came until now, and when the
     /// frame with the number 0 was. `unheard` is how many frames this listener had no
     /// room for, ever.
-    fn next(
-        &mut self,
-        many: u64,
-        rate: u32,
-        unheard: u64,
-        now: Duration,
-    ) -> Option<(u64, Duration)> {
+    fn next(&mut self, many: u64, rate: u32, unheard: u64, now: Now) -> Option<(u64, Duration)> {
+        let now = now.since_1970;
         if many == 0 {
             self.still.get_or_insert(now);
             return None;
@@ -207,6 +210,8 @@ impl Count {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
+    use std::sync::LazyLock;
+
     use mm_mix::{Mixer, Plan};
     use mm_settings::{Settings, StripSettings};
     use mm_site::Site;
@@ -287,23 +292,46 @@ mod tests {
 
         /// At the moment in which the last block was played.
         fn take(&mut self) -> Vec<FromSound> {
-            let now = Duration::from_secs_f64(self.start as f64 / 96_000.0) + self.stood;
+            self.take_and_play(0)
+        }
+
+        /// So many blocks are played right after somebody has looked at the clock.
+        fn take_and_play(&mut self, mut blocks: usize) -> Vec<FromSound> {
+            let now = || {
+                let played = Duration::from_secs_f64(self.start as f64 / 96_000.0);
+                let now = at(played + self.stood);
+                let blocks = std::mem::take(&mut blocks);
+                play(&mut self.sound, &self.controls, &mut self.start, blocks);
+                now
+            };
             self.listening.take(&self.controls, now)
         }
 
         /// Plays so many blocks, and nobody takes what was heard.
         fn pass(&mut self, blocks: usize) {
-            for _ in 0..blocks {
-                for nth in 1..=STRIPS {
-                    let strip = self.controls.strip(&format!("s{nth}")).unwrap();
-                    let to = self.sound.engine.input(strip, BLOCK);
-                    for side in to {
-                        side.fill(f64::from(STEP) * nth as f64);
-                    }
+            play(&mut self.sound, &self.controls, &mut self.start, blocks);
+        }
+    }
+
+    fn play(sound: &mut mm_mix::Sound, controls: &Controls, start: &mut u64, blocks: usize) {
+        for _ in 0..blocks {
+            for nth in 1..=STRIPS {
+                let strip = controls.strip(&format!("s{nth}")).unwrap();
+                for side in sound.engine.input(strip, BLOCK) {
+                    side.fill(f64::from(STEP) * nth as f64);
                 }
-                self.sound.engine.process(self.start, BLOCK, &[]);
-                self.start += BLOCK as u64;
             }
+            sound.engine.process(*start, BLOCK, &[]);
+            *start += BLOCK as u64;
+        }
+    }
+
+    /// So long after both clocks began.
+    fn at(since: Duration) -> Now {
+        static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+        Now {
+            steady: *BEGAN + since,
+            since_1970: since,
         }
     }
 
@@ -420,7 +448,7 @@ mod tests {
             ..Count::default()
         };
         let ms = Duration::from_millis;
-        let mut next = |many, unheard, now| count.next(many, 1000, unheard, ms(now));
+        let mut next = |many, unheard, now| count.next(many, 1000, unheard, at(ms(now)));
         assert_eq!(next(10, 5, 2010), Some((0, ms(2000))));
         // Late by 7 ms, which says next to nothing of when it was.
         let late = Some((10, ms(2000) + Duration::from_micros(10)));
@@ -447,7 +475,7 @@ mod tests {
         // From the third second on 30 ms are missing, and nobody saw it stand.
         let numbers = (1..=400u64).map(|nth| {
             let missing = if nth > 200 { 30 } else { 0 };
-            count.next(10, 1000, 0, ms(nth * 10 + missing)).unwrap()
+            count.next(10, 1000, 0, at(ms(nth * 10 + missing))).unwrap()
         });
         let numbers: Vec<_> = numbers.map(|(first, _)| first).collect();
         let holes = numbers.windows(2).enumerate();
@@ -460,12 +488,54 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_while_it_looks_at_the_clock_is_no_hole() {
+        let mut played = Played::new();
+        played.want(1..=1);
+        (0..100).for_each(|_| drop(played.play(1)));
+        // 50 ms, as long as a computer that has much to do may hold it up.
+        let held_up = played.take_and_play(38);
+        assert!(
+            !held_up
+                .iter()
+                .any(|word| matches!(word, FromSound::Heard(_)))
+        );
+        let heard: Vec<Heard> = (0..1000).flat_map(|_| played.play(1)).collect();
+        let mut next = 100 * BLOCK as u64;
+        for heard in heard {
+            assert_eq!(heard.first, next);
+            next += heard.samples.len() as u64 / 2;
+            assert!(heard.began_us < 100, "{} at {next}", heard.began_us);
+        }
+    }
+
+    #[test]
+    fn whoever_sets_the_clock_moves_the_moment_and_makes_no_hole() {
+        let ms = Duration::from_millis;
+        for (before, after) in [(1000, 2000), (1000, 1100), (1000, 1015), (2000, 1000)] {
+            let mut count = Count::default();
+            let mut next = |nth: u64, clock| {
+                let now = Now {
+                    since_1970: ms(clock + nth * 10),
+                    ..at(ms(nth * 10))
+                };
+                count.next(10, 1000, 0, now).unwrap()
+            };
+            for nth in 1..=100 {
+                assert_eq!(next(nth, before), ((nth - 1) * 10, ms(before)));
+            }
+            for nth in 101..=300 {
+                assert_eq!(next(nth, after), ((nth - 1) * 10, ms(after)));
+            }
+        }
+    }
+
+    #[test]
     fn the_moment_goes_with_the_clock_of_the_computer() {
         let mut count = Count::default();
         // The card is 200 ppm slower: after an hour it is 720 ms.
         let moments = (1..=360_000u64).map(|nth| {
             let now = Duration::from_micros(nth * 10_002);
-            let (first, began) = count.next(960, 96_000, 0, now).unwrap();
+            let (first, began) = count.next(960, 96_000, 0, at(now)).unwrap();
             let end = began + Duration::from_secs_f64((first + 960) as f64 / 96_000.0);
             now.abs_diff(end)
         });

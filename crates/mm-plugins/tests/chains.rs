@@ -29,6 +29,9 @@ fn main() -> ExitCode {
     sound_goes_through_and_is_counted();
     every_strip_has_its_own_chain();
     each_plug_in_is_switched_by_itself();
+    #[cfg(unix)]
+    one_that_hangs_holds_nobody_up();
+    a_chain_that_is_off_harms_nothing();
     what_is_not_there_is_told();
     println!("ok");
     ExitCode::SUCCESS
@@ -215,6 +218,115 @@ fn each_plug_in_is_switched_by_itself() {
     drop(plugins);
     let heard = play();
     assert!(is(heard, [0.08, 0.08]), "{heard:?}");
+}
+
+/// Plays a block of this value through a chain, and gives its last sample.
+fn through(chain: &mut DirectChain, value: f64) -> f64 {
+    let sound = [value; BLOCK];
+    chain.hand([&sound, &sound], [&[], &[]]);
+    let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+    chain.take([&mut left, &mut right], Instant::now() + LONG);
+    left[BLOCK - 1]
+}
+
+/// Plays until it sounds like this.
+fn until(chain: &mut DirectChain, wanted: f64) {
+    let end = Instant::now() + LONG;
+    loop {
+        let heard = through(chain, 0.8);
+        if (heard - wanted).abs() < 1e-6 {
+            return;
+        }
+        assert!(Instant::now() < end, "{heard} and not {wanted}");
+    }
+}
+
+fn a_chain_that_is_off_harms_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let files = [("astack-testplug".to_owned(), file)];
+    let program = std::env::current_exe().unwrap();
+    // Off from the beginning, and while it plays.
+    for is_first in [true, false] {
+        let mut chain = chain("astack-testplug");
+        chain
+            .plugins
+            .iter_mut()
+            .for_each(|plugin| plugin.on = !is_first);
+        let chains = [chain];
+        let plugins = open(&program, &chains, &files, &site()).unwrap();
+        let mut inside = enter(&chains, &plugins.doors()).unwrap();
+        if !is_first {
+            until(&mut inside[0], 0.1);
+            assert!(plugins.switch("voice", "eq", false));
+            until(&mut inside[0], 0.4);
+            assert!(plugins.switch("voice", "filter", false));
+        }
+        until(&mut inside[0], 0.8);
+        through(&mut inside[0], CRASH);
+        let crashed = Instant::now();
+        while crashed.elapsed() < Duration::from_millis(500) {
+            let heard = through(&mut inside[0], 0.8);
+            assert!((heard - 0.8).abs() < 1e-6, "{heard}");
+        }
+        // It is heard again as soon as one of them is on.
+        assert!(plugins.switch("voice", "filter", true));
+        until(&mut inside[0], 0.4);
+    }
+}
+
+/// The next start of a chain hangs, as its plug-in cannot be read.
+#[cfg(unix)]
+fn one_that_hangs_holds_nobody_up() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let other = folder.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other = astack_testplug::install(&other).unwrap();
+    let files = [
+        ("astack-testplug".to_owned(), file),
+        ("other".to_owned(), other.clone()),
+    ];
+    let voice = chain("astack-testplug");
+    let mut band = chain("other");
+    band.strip = "band".to_owned();
+    let chains = [band, voice];
+    let program = std::env::current_exe().unwrap();
+    let plugins = open(&program, &chains, &files, &site()).unwrap();
+    let mut inside = enter(&chains, &plugins.doors()).unwrap();
+    until(&mut inside[0], 0.1);
+    until(&mut inside[1], 0.1);
+    let library = library(&other);
+    std::fs::remove_file(&library).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&library).status();
+    assert!(made.unwrap().success());
+    through(&mut inside[0], CRASH);
+    until(&mut inside[0], 0.08);
+    std::thread::sleep(Duration::from_millis(500));
+    for strip in ["band", "voice"] {
+        assert!(plugins.switch(strip, "eq", false));
+    }
+    let began = Instant::now();
+    until(&mut inside[1], 0.4);
+    assert!(began.elapsed() < Duration::from_secs(2));
+    let began = Instant::now();
+    drop(plugins);
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+/// The file in a plug-in's folder that is loaded.
+#[cfg(unix)]
+fn library(plugin: &Path) -> std::path::PathBuf {
+    if plugin.is_file() {
+        return plugin.to_owned();
+    }
+    let all = std::fs::read_dir(plugin)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let mut found =
+        all.filter(|path| path.is_dir() || path.extension().is_some_and(|is| is == "so"));
+    library(&found.next().unwrap())
 }
 
 fn what_is_not_there_is_told() {

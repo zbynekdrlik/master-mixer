@@ -67,8 +67,9 @@ impl<D: Device> Device for Watched<D> {
 mod tests {
     use super::*;
 
-    /// Has something to tell.
-    struct Tells;
+    /// Has something to tell. It is asked for its latencies until the other end of this
+    /// is gone.
+    struct Tells(Option<std::sync::mpsc::Receiver<()>>);
 
     impl Device for Tells {
         fn open(&mut self, driver: &str, _: &Channels) -> Result<Opened, Reason> {
@@ -91,6 +92,7 @@ mod tests {
         }
 
         fn latencies(&self) -> Started {
+            let _ = self.0.as_ref().map(std::sync::mpsc::Receiver::recv);
             Started {
                 input_latency_frames: 1,
                 output_latency_frames: 2,
@@ -103,17 +105,36 @@ mod tests {
     #[test]
     fn what_a_driver_tells_goes_through() {
         let mut watched = Watched {
-            device: Tells,
+            device: Tells(None),
             call: Call::default(),
         };
         assert_eq!(watched.poll().callbacks, 7);
         assert_eq!(watched.consumed_frames(), 8);
-        assert_eq!(watched.latencies(), Tells.latencies());
+        assert_eq!(watched.latencies(), Tells(None).latencies());
         let none = Channels {
             inputs: dstack_asio::Inputs::Exact(Vec::new()),
             outputs: Vec::new(),
         };
         let opened = watched.open("a driver", &none).err();
         assert_eq!(opened, Some(Reason::Failed("a driver".into())));
+    }
+
+    #[test]
+    fn a_driver_that_hangs_while_it_is_asked_is_seen() {
+        let (comes, waits) = std::sync::mpsc::channel();
+        let call = Call::default();
+        let watched = Watched {
+            device: Tells(Some(waits)),
+            call: call.clone(),
+        };
+        let asks = std::thread::spawn(move || watched.latencies());
+        let end = Instant::now() + Duration::from_secs(10);
+        while call.hangs(Duration::from_millis(20)) != Some("latencies") {
+            assert!(Instant::now() < end, "nobody sees it");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(comes);
+        drop(asks.join());
+        assert_eq!(call.hangs(Duration::ZERO), None);
     }
 }

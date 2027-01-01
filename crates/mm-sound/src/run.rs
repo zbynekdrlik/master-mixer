@@ -119,8 +119,11 @@ fn follow(
         }
         let at = Instant::now();
         due = at + TAKES;
-        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-        for word in listening.take(&controls, now) {
+        let clocks = || crate::ears::Now {
+            steady: Instant::now(),
+            since_1970: SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default(),
+        };
+        for word in listening.take(&controls, clocks) {
             tell(to, &word)?;
         }
         takes += 1;
