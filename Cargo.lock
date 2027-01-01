@@ -111,18 +111,18 @@ checksum = "a5b13bfb3f64e9155c470b8d0b16e1dd2d18bb800d6733af3e0eb9815c32edc2"
 
 [[package]]
 name = "astack-core"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 
 [[package]]
 name = "astack-delay"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 
 [[package]]
 name = "astack-dynamics"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "astack-core",
  "serde",
@@ -130,8 +130,8 @@ dependencies = [
 
 [[package]]
 name = "astack-graph"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "astack-core",
  "astack-delay",
@@ -145,8 +145,8 @@ dependencies = [
 
 [[package]]
 name = "astack-host"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "astack-core",
  "astack-window",
@@ -164,24 +164,24 @@ dependencies = [
 
 [[package]]
 name = "astack-loudness"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "astack-core",
 ]
 
 [[package]]
 name = "astack-pan"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "astack-core",
 ]
 
 [[package]]
 name = "astack-testplug"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "vst3",
  "windows 0.62.2",
@@ -189,8 +189,8 @@ dependencies = [
 
 [[package]]
 name = "astack-window"
-version = "0.21.0"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+version = "0.22.1"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "jpeg-encoder",
  "thiserror",
@@ -1898,7 +1898,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "plughost"
 version = "0.6.2"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "base64 0.23.1",
  "hound",
@@ -1960,7 +1960,7 @@ dependencies = [
 [[package]]
 name = "plughost-helper"
 version = "0.6.2"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.21.0#16ac3df5fe14ebddcc132a1727c5f916f7076367"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.22.1#45c3a4c435968bbbbd4bc78f193b9b9b8db308f5"
 dependencies = [
  "block2",
  "interprocess",
