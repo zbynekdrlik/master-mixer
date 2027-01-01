@@ -1,0 +1,66 @@
+# A hall that was made up for the tests.
+name = "Small hall"
+rate = 96000
+block = 128
+
+[[strip]]
+id = "voice"
+name = "Voice"
+kind = "input"
+card = [1]
+replaces = "tracks 0"
+devices = [
+  { id = "noise", plugin = "dfb", key = "room@after-mute" },
+  { id = "eq", plugin = "Pro-Q 4" },
+  { id = "gate", own = "gate" },
+  { id = "comp", own = "compressor" },
+]
+
+[[strip]]
+id = "band"
+name = "Band"
+kind = "input"
+card = [3, 4]
+
+[[strip]]
+id = "review"
+name = "Review"
+kind = "input"
+player = true
+
+[[strip]]
+id = "hall"
+name = "Hall"
+kind = "bus"
+strips = ["voice@after-mute", "band@after-mute", "review@after-mute"]
+replaces = "return_tracks 0"
+
+[[strip]]
+id = "room"
+name = "Room"
+kind = "bus"
+strips = ["hall@after-mute"]
+devices = [{ id = "eq", plugin = "Pro-Q 4" }]
+
+[[strip]]
+id = "ceiling"
+name = "Ceiling"
+kind = "bus"
+# Goes on when the hall is muted.
+strips = ["hall@before-fader"]
+devices = [{ id = "limit", own = "limiter" }]
+
+[[output]]
+card = [1, 2]
+name = "Loudspeakers"
+from = "room@after-mute"
+
+[[output]]
+card = [3]
+name = "Voice alone"
+from = "voice@behind eq"
+
+[[output]]
+card = [5, 6]
+name = "Ceiling"
+from = "ceiling@after-mute"

@@ -1,0 +1,17 @@
+[package]
+name = "mm-set"
+description = "Reads what a copy of an Ableton Live set says: tracks, ways, devices with their values, and the states of its plug-ins"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = "1.1"
+quick-xml = "0.43"
+thiserror = "2"

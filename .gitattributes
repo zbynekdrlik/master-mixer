@@ -1,0 +1,2 @@
+# The same bytes on every computer: tests compare text, and Windows would change the ends of its lines.
+* text=auto eol=lf

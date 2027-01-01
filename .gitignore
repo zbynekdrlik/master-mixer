@@ -1,0 +1,13 @@
+/target/
+.mcp.json
+.playwright-mcp/
+# Site data never comes in here
+*.als
+*.env.local
+.env
+*.pem
+*.key
+credentials.json
+TARGETS.md
+# Worktrees of parallel work
+/.claude/worktrees/

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made up for the tests. -->
+<Ableton Creator="a test">
+ <LiveSet>
+  <Tracks>
+   <AudioTrack Id="5">
+    <Name><EffectiveName Value="Voice" /></Name>
+    <AutomationEnvelopes><Envelopes /></AutomationEnvelopes>
+    <DeviceChain>
+     <AudioInputRouting><Target Value="AudioIn/External/M0" /></AudioInputRouting>
+     <AudioOutputRouting><Target Value="AudioOut/None" /></AudioOutputRouting>
+     <Mixer>
+      <Sends />
+      <Speaker><Manual Value="false" /></Speaker>
+      <Volume><Manual Value="1" /></Volume>
+      <Pan><Manual Value="0" /></Pan>
+     </Mixer>
+     <MainSequencer><MonitoringEnum Value="0" /></MainSequencer>
+     <DeviceChain><Devices /></DeviceChain>
+    </DeviceChain>
+   </AudioTrack>
+   <AudioTrack Id="6">
+    <Name><EffectiveName Value="Later" /></Name>
+    <AutomationEnvelopes><Envelopes /></AutomationEnvelopes>
+    <DeviceChain>
+     <AudioInputRouting><Target Value="AudioIn/None" /></AudioInputRouting>
+     <AudioOutputRouting><Target Value="AudioOut/None" /></AudioOutputRouting>
+     <Mixer>
+      <Sends />
+      <Speaker><Manual Value="false" /></Speaker>
+      <Volume><Manual Value="1" /></Volume>
+      <Pan><Manual Value="0" /></Pan>
+     </Mixer>
+     <DeviceChain><Devices /></DeviceChain>
+    </DeviceChain>
+   </AudioTrack>
+  </Tracks>
+ </LiveSet>
+</Ableton>

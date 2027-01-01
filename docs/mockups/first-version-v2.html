@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixér sály: prvá fáza</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d2226;--soft:#5a646b;--line:#d9d7cf;--ok:#1f7a4d;--okbg:#e4f2ea;--warn:#9a5b00;--warnbg:#fbf0dc;--acc:#1b5e8c;--accbg:#e3eef6}
+@media (prefers-color-scheme:dark){:root{--bg:#14181b;--card:#1d2327;--ink:#e9ecee;--soft:#a3adb4;--line:#343c42;--ok:#7fd3a5;--okbg:#18352a;--warn:#f0bd6a;--warnbg:#3a2c14;--acc:#8fc6ee;--accbg:#172f40}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:780px;margin:0 auto;padding:28px 18px 64px}
+h1{font-size:1.75rem;line-height:1.2;margin:0 0 6px}
+h2{font-size:1.22rem;margin:40px 0 10px;line-height:1.3}
+p{margin:0 0 12px}.soft{color:var(--soft)}
+.sum{background:var(--accbg);border-left:5px solid var(--acc);padding:14px 16px;border-radius:6px;margin:18px 0}
+.two{display:grid;gap:14px;grid-template-columns:1fr 1fr}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card h3{margin:0 0 8px;font-size:1.02rem}
+ul{margin:0;padding-left:20px}li{margin:5px 0}
+.tag{display:inline-block;font-size:.8rem;font-weight:600;padding:2px 9px;border-radius:99px;background:var(--okbg);color:var(--ok)}
+.tag.n{background:var(--warnbg);color:var(--warn)}
+.flow{display:grid;gap:8px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+.box b{display:block}.box.main{border:2px solid var(--acc)}
+.arr{text-align:center;color:var(--soft);line-height:1}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-top:1px solid var(--line)}
+tr:first-child th{border-top:0}th{font-size:.9rem;color:var(--soft)}
+ol{margin:0;padding-left:22px}ol li{margin:9px 0}
+@media (max-width:600px){.two{grid-template-columns:1fr}th,td{padding:9px 9px;font-size:.95rem}}
+</style>
+</head>
+<body>
+<main>
+<h1>Mixér sály: prvá fáza</h1>
+<p class="soft">Náhrada za master Ableton v Spišskej. Verzia 2, 1. januára 2027, upravená podľa tvojich rozhodnutí. Na počítači v sále sa zatiaľ nič nezmenilo.</p>
+
+<div class="sum"><b>Čo dostaneš:</b> master Ableton sa vypne a na tom istom počítači ho nahradí náš mixér. Kúpené pluginy, karta Yamaha aj ovládanie z tabletov ostávajú.</div>
+
+<h2>Cesta zvuku</h2>
+<div class="flow">
+<div class="box"><b>Vstupy cez kartu Yamaha</b>4 ručné mikrofóny, kapela, počítačová grafika, externý pult</div>
+<div class="arr">▼</div>
+<div class="box main"><b>Nový mixér</b>Mikrofóny: dfb, Pro-Q 4, gate, kompresor. Potom fadery, celková hlasitosť a Pro-Q 4 sály.</div>
+<div class="arr">▼</div>
+<div class="box"><b>Výstupy cez kartu Yamaha</b>Reproduktory, subwoofer, strop, slúchadlový mixér, smixer, intercom, strižňa</div>
+</div>
+<p class="soft" style="margin-top:10px">V sieti Dante sa nič neprepája. Oneskorenie má ostať ako dnes: 3,3 ms cez kartu a s dfb o 1,3 ms viac.</p>
+
+<h2>Čo bude hneď a čo neskôr</h2>
+<div class="two">
+<div class="card"><h3><span class="tag">Pri prechode</span></h3><ul>
+<li>všetky vstupy a výstupy, ktoré sa dnes používajú</li>
+<li>Pro-Q 4 s dnešnými nastaveniami aj s jeho oknom na tablete</li>
+<li>dfb pripravené pre všetky štyri mikrofóny</li>
+<li>odposluch, nahrávanie hlasu, prehranie nahrávky do sály</li>
+</ul></div>
+<div class="card"><h3><span class="tag n">Potom, pred akciou, ktorá to potrebuje</span></h3><ul>
+<li>podklady</li>
+<li>druhá cesta grafiky</li>
+<li>reverb na mikrofóne</li>
+<li>výstup pre tlmočníkov a do slúchadiel</li>
+<li>ďalšie stereo výstupy a sólo</li>
+</ul></div>
+</div>
+
+<h2>Čo bude v sále počuť pri poruche</h2>
+<table>
+<tr><th>Čo sa stane</th><th>Čo počuť</th></tr>
+<tr><td>Spadne plugin na mikrofóne</td><td>Mikrofón hrá ďalej bez neho a tichšie, aby nepískal. Plugin sa sám spustí znova.</td></tr>
+<tr><td>Spadne mixér</td><td>Chvíľu ticho, potom sa sám spustí s poslednými hodnotami. Čas zmeriame v prázdnej sále.</td></tr>
+<tr><td>Vypadne tablet alebo sieť k nemu</td><td>Nič, hlasitosti ostanú.</td></tr>
+</table>
+
+<h2>Z čoho sa poskladá</h2>
+<div class="two">
+<div class="card"><h3><span class="tag">Už máme</span></h3><ul>
+<li>práca s kartou cez ASIO (dstack)</li>
+<li>spúšťanie VST pluginov a ich okná (smixer)</li>
+<li>gate, kompresor, limiter, hlasitosť (astack)</li>
+<li>prihlásenie, odposluch, vzhľad (wstack)</li>
+<li>nahrávač a porovnanie dvoch mixov (smixer)</li>
+</ul></div>
+<div class="card"><h3><span class="tag n">Treba doplniť</span></h3><ul>
+<li>pluginy bez pridaného oneskorenia (astack)</li>
+<li>jadro mixéra, spoločné aj pre smixer (astack)</li>
+<li>dva kompresory pre strop, dnes sú súčasťou Abletonu (astack)</li>
+<li>spoločná reč tabletu a mixéra (wstack)</li>
+<li>samotný program mixéra (tu)</li>
+</ul></div>
+</div>
+
+<h2>Ako prebehne prechod</h2>
+<ol>
+<li><b>Na nahrávkach.</b> Rovnaký zvuk pustíme cez Ableton aj nový mixér a porovnáme ich v číslach.</li>
+<li><b>V prázdnej sále.</b> Ableton sa vypne, mixér prevezme kartu a poruchy vyskúšame naschvál.</li>
+<li><b>Jedna až dve akcie.</b> Ableton je vypnutý, ale pripravený na návrat.</li>
+<li><b>Potvrdíš, že mixér funguje.</b> Master Ableton sa prestane používať.</li>
+</ol>
+
+<h2>Neskôr: vlastný Linux</h2>
+<p>Mixér sa presťahuje na vlastný linuxový počítač s rovnakými pluginmi. Kartu Yamaha vtedy nahradí rýchle pripojenie na Dante, aké má mixér do slúchadiel.</p>
+
+<h2>Čo ešte nevieme</h2>
+<ul>
+<li>či sa pluginy vrátane štyroch dfb naraz stihnú spočítať včas</li>
+<li>či licencia Pro-Q 4 platí aj pre účet, pod ktorým pobeží mixér</li>
+<li>ako dlho bude ticho po páde mixéra</li>
+</ul>
+</main>
+</body>
+</html>

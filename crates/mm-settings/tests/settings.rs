@@ -1,0 +1,200 @@
+//! Which settings fit a set-up file, and how they are written.
+
+#![allow(clippy::unwrap_used, reason = "a test may fail this way")]
+
+use std::collections::BTreeMap;
+
+use astack_dynamics::{CompressorSettings, GateSettings};
+use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
+use mm_site::Site;
+
+fn site() -> Site {
+    Site::parse(
+        r#"
+        name = "One voice"
+        rate = 96000
+        block = 128
+        [[strip]]
+        id = "voice"
+        name = "Voice"
+        kind = "input"
+        card = [1]
+        devices = [
+          { id = "eq", plugin = "Pro-Q 4" },
+          { id = "gate", own = "gate" },
+          { id = "comp", own = "compressor" },
+          { id = "level", own = "gain" },
+        ]
+        "#,
+    )
+    .unwrap()
+}
+
+fn voice() -> StripSettings {
+    let gate = GateSettings {
+        threshold_db: -40.0,
+        return_db: 0.0,
+        attack_ms: 3.0,
+        hold_ms: 60.0,
+        release_ms: 150.0,
+        floor_db: -8.0,
+        look_ahead_ms: 0.0,
+        flip: false,
+        keyed: false,
+    };
+    let compressor = CompressorSettings {
+        threshold_db: -18.0,
+        ratio: f64::INFINITY,
+        attack_ms: 1.0,
+        release_ms: 120.0,
+        knee_db: 0.5,
+        gain_db: 0.0,
+        look_ahead_ms: 0.0,
+    };
+    let values = [
+        ("eq", Values::Plugin(PluginState(vec![0, 1, 254]))),
+        ("gate", Values::Gate(gate)),
+        ("comp", Values::Compressor(compressor)),
+        ("level", Values::GainDb(-6.0)),
+    ];
+    StripSettings {
+        trim_db: 5.0,
+        pan: 0.0,
+        fader_db: Some(-4.5),
+        muted: false,
+        devices: values
+            .into_iter()
+            .map(|(id, values)| (id.to_owned(), DeviceSettings { on: true, values }))
+            .collect(),
+    }
+}
+
+fn settings(voice: StripSettings) -> Settings {
+    Settings {
+        strips: BTreeMap::from([("voice".to_owned(), voice)]),
+    }
+}
+
+/// The problems of the voice after this was done to it.
+fn problems(change: impl FnOnce(&mut StripSettings)) -> Vec<String> {
+    let mut voice = voice();
+    change(&mut voice);
+    settings(voice).problems(&site())
+}
+
+#[test]
+fn what_is_written_is_read_back() {
+    let mut voice = voice();
+    voice.fader_db = None;
+    let settings = settings(voice);
+    let text = serde_json::to_string(&settings).unwrap();
+    assert!(text.contains(r#""plugin":"AAH+""#), "{text}");
+    assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+}
+
+#[test]
+fn a_state_shows_its_size_and_not_its_bytes() {
+    let state = Values::Plugin(PluginState(vec![1; 2424]));
+    assert_eq!(format!("{state:?}"), "Plugin(PluginState(2424 bytes))");
+}
+
+#[test]
+fn settings_that_fit_have_no_problems() {
+    assert_eq!(problems(|_| ()), [""; 0]);
+    // The ends of the ranges are in them.
+    assert_eq!(
+        problems(|voice| {
+            voice.trim_db = -35.0;
+            voice.pan = -1.0;
+            voice.fader_db = Some(6.0);
+        }),
+        [""; 0]
+    );
+    assert_eq!(problems(|voice| voice.fader_db = None), [""; 0]);
+}
+
+#[test]
+fn what_is_out_of_range_is_told() {
+    let told = problems(|voice| {
+        voice.trim_db = 35.1;
+        voice.pan = 1.5;
+        voice.fader_db = Some(6.1);
+    });
+    assert_eq!(
+        told,
+        [
+            "strip voice: a trim of 35.1 dB",
+            "strip voice: a pan of 1.5",
+            "strip voice: a fader at 6.1 dB"
+        ]
+    );
+    assert_eq!(
+        problems(|voice| voice.fader_db = Some(f64::NEG_INFINITY)),
+        ["strip voice: a fader at -inf dB"]
+    );
+    assert_eq!(problems(|voice| voice.trim_db = f64::NAN).len(), 1);
+}
+
+#[test]
+fn a_plug_in_without_a_state_is_told() {
+    let told = problems(|voice| {
+        let eq = voice.devices.get_mut("eq").unwrap();
+        eq.values = Values::Plugin(PluginState(Vec::new()));
+    });
+    assert_eq!(told, ["strip voice, device eq: a plug-in without a state"]);
+}
+
+#[test]
+fn a_device_out_of_range_is_told_with_its_name() {
+    let told = problems(|voice| {
+        for (id, device) in &mut voice.devices {
+            match &mut device.values {
+                Values::Gate(gate) => gate.attack_ms = 0.0,
+                Values::Compressor(compressor) => compressor.ratio = 0.5,
+                Values::GainDb(db) => *db = -36.0,
+                Values::Plugin(_) => assert_eq!(id, "eq"),
+            }
+        }
+    });
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert!(told[0].starts_with("strip voice, device gate: an attack"));
+    assert!(told[1].starts_with("strip voice, device comp: a ratio"));
+    assert_eq!(told[2], "strip voice, device level: a gain of -36 dB");
+}
+
+#[test]
+fn what_is_missing_or_too_much_is_told() {
+    assert_eq!(
+        Settings::default().problems(&site()),
+        ["strip voice is not set"]
+    );
+    let mut more = settings(voice());
+    more.strips.insert("old".to_owned(), voice());
+    assert_eq!(
+        more.problems(&site()),
+        ["strip old is set, and there is none"]
+    );
+    let told = problems(|voice| {
+        let eq = voice.devices.remove("eq").unwrap();
+        voice.devices.insert("old".to_owned(), eq);
+    });
+    assert_eq!(
+        told,
+        [
+            "strip voice, device eq is not set",
+            "strip voice, device old is set, and there is none"
+        ]
+    );
+}
+
+#[test]
+fn settings_of_another_sort_of_device_are_told() {
+    let told = problems(|voice| {
+        let level = voice.devices["level"].clone();
+        voice.devices.insert("gate".to_owned(), level);
+    });
+    assert_eq!(
+        told,
+        ["strip voice, device gate: these are the settings of something else"]
+    );
+}

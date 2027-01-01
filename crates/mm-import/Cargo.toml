@@ -1,0 +1,24 @@
+[package]
+name = "mm-import"
+description = "Takes the settings of today over from a copy of the set of Live"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-dynamics.workspace = true
+mm-set = { path = "../mm-set" }
+mm-settings = { path = "../mm-settings" }
+mm-site = { path = "../mm-site" }
+serde_json = "1"
+thiserror = "2"
+toml = "1"
+
+[dev-dependencies]
+flate2 = "1"

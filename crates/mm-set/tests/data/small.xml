@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Ableton MajorVersion="5" MinorVersion="12.0_12402" Creator="Ableton Live 12.4.16">
+ <LiveSet>
+  <Tracks>
+   <AudioTrack Id="11">
+    <Name><EffectiveName Value="Voice &amp; one" /></Name>
+    <AutomationEnvelopes><Envelopes /></AutomationEnvelopes>
+    <DeviceChain>
+     <AudioInputRouting><Target Value="AudioIn/External/M0" /><UpperDisplayString Value="Ext. In" /><LowerDisplayString Value="1" /></AudioInputRouting>
+     <AudioOutputRouting><Target Value="AudioOut/External/M2" /><UpperDisplayString Value="Ext. Out" /><LowerDisplayString Value="3" /></AudioOutputRouting>
+     <Mixer>
+      <Sends><TrackSendHolder Id="0"><Send><Manual Value="1" /></Send><EnabledByUser Value="true" /></TrackSendHolder></Sends>
+      <Speaker><Manual Value="true" /></Speaker>
+      <Volume><Manual Value="0.5011872336" /></Volume>
+      <Pan><Manual Value="-0.25" /></Pan>
+     </Mixer>
+     <DeviceChain>
+      <Devices>
+       <StereoGain Id="1"><On><Manual Value="true" /></On><UserName Value="Trim" /><Gain><Manual Value="1.995262315" /></Gain></StereoGain>
+       <PluginDevice Id="2"><On><Manual Value="true" /></On><UserName Value="" />
+        <PluginDesc><Vst3PluginInfo Id="0"><Preset><Vst3Preset Id="1"><ProcessorState>
+          1A0B
+          FC
+        </ProcessorState><ControllerState /></Vst3Preset></Preset><Name Value="Made-up EQ" />
+         <Uid><Fields.0 Value="1" /><Fields.1 Value="-1" /><Fields.2 Value="16" /><Fields.3 Value="255" /></Uid></Vst3PluginInfo></PluginDesc>
+        <SideChain><OnOff><Manual Value="true" /></OnOff><RoutedInput><Routable><Target Value="AudioIn/Track.13/PostFxOut" /></Routable></RoutedInput></SideChain>
+       </PluginDevice>
+       <AudioEffectGroupDevice Id="3"><On><Manual Value="true" /></On><UserName Value="" />
+        <Branches>
+         <AudioEffectBranch Id="0"><Name><EffectiveName Value="In use" /></Name>
+          <DeviceChain><AudioToAudioDeviceChain Id="0"><Devices>
+           <Gate Id="1"><On><Manual Value="false" /></On><UserName Value="" /><Threshold><Manual Value="0.1" /></Threshold><LookAhead><Manual Value="1" /></LookAhead><Live8LegacyMode Value="false" /><SideChainEq><On><Manual Value="true" /></On><Freq><LomId Value="0" /><Manual Value="80" /><AutomationTarget Id="7"><LockEnvelope Value="0" /></AutomationTarget></Freq></SideChainEq></Gate>
+          </Devices></AudioToAudioDeviceChain></DeviceChain>
+          <MixerDevice><Speaker><Manual Value="true" /></Speaker><Volume><Manual Value="1" /></Volume><Panorama><Manual Value="1" /></Panorama></MixerDevice>
+         </AudioEffectBranch>
+         <AudioEffectBranch Id="1"><Name><EffectiveName Value="Old" /></Name>
+          <DeviceChain><AudioToAudioDeviceChain Id="0"><Devices /></AudioToAudioDeviceChain></DeviceChain>
+          <MixerDevice><Speaker><Manual Value="false" /></Speaker><Volume><Manual Value="0.0003162277571" /></Volume><Panorama><Manual Value="0" /></Panorama></MixerDevice>
+         </AudioEffectBranch>
+        </Branches>
+       </AudioEffectGroupDevice>
+      </Devices>
+     </DeviceChain>
+    </DeviceChain>
+   </AudioTrack>
+   <ReturnTrack Id="13">
+    <Name><EffectiveName Value="Sum" /></Name>
+    <AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><Automation><Events><FloatEvent Id="0" Time="-63072000" Value="1" /></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
+    <DeviceChain>
+     <AudioOutputRouting><Target Value="AudioOut/None" /></AudioOutputRouting>
+     <Mixer>
+      <Sends><TrackSendHolder Id="0"><Send><Manual Value="0.0003162277571" /></Send><EnabledByUser Value="false" /></TrackSendHolder></Sends>
+      <Speaker><Manual Value="false" /></Speaker>
+      <Volume><Manual Value="1" /></Volume>
+      <Pan><Manual Value="0" /></Pan>
+     </Mixer>
+     <DeviceChain><Devices /></DeviceChain>
+    </DeviceChain>
+   </ReturnTrack>
+  </Tracks>
+  <SendsPre><SendPreBool Id="0" Value="true" /></SendsPre>
+ </LiveSet>
+</Ableton>
