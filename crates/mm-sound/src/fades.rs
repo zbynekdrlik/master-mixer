@@ -115,17 +115,18 @@ mod tests {
         7 + nth as usize % 2
     }
 
-    /// Goes from -60 dB to 0 in 600 ms, and is looked at every 10 ms, in which so many
-    /// blocks are played as `blocks` says. What comes back is how loud each look was, in
-    /// dB, and NaN without a block.
-    fn heard(blocks: impl Fn(u32) -> usize) -> Vec<f64> {
+    /// Goes from one level to the other in 600 ms, and is looked at every 10 ms, in which
+    /// so many blocks are played as `blocks` says. What comes back is how loud each look
+    /// was, in dB, and NaN without a block.
+    fn heard(from: f64, to: f64, blocks: impl Fn(u32) -> usize) -> Vec<f64> {
         let mut played = Played::new(1);
         let mut fades = Fades::default();
         let began = Instant::now();
+        let long = Duration::from_millis(600);
         let fade = Fade {
-            from: -60.0,
-            to: 0.0,
-            long: Duration::from_millis(600),
+            from,
+            to,
+            long,
             began,
         };
         fades.begin("s1".into(), fade);
@@ -143,34 +144,45 @@ mod tests {
         looks.collect()
     }
 
-    /// Where it is at most, at the end of a look, and how much lower it may be.
-    fn is_there(heard: &[f64], from: usize) {
-        for (nth, heard) in heard.iter().enumerate().skip(from) {
-            let most = (-60.0 + (nth + 1) as f64).min(0.0);
-            assert!(
-                (most - 3.0..most + 0.5).contains(heard),
-                "{heard} at {nth} and not {most}"
-            );
+    /// From this look on it is where a fade of 60 dB is then.
+    fn is_there(heard: &[f64], from: f64, to: f64, first: usize) {
+        for (nth, heard) in heard.iter().enumerate().skip(first) {
+            let share = ((nth + 1) as f64 / 60.0).min(1.0);
+            let is = from + (to - from) * share;
+            assert!((is - heard).abs() < 3.0, "{heard} at {nth} and not {is}");
         }
     }
 
     #[test]
     fn a_fader_goes_evenly_while_it_is_played() {
-        is_there(&heard(all), 2);
+        for (from, to) in [(-60.0, 0.0), (0.0, -60.0)] {
+            is_there(&heard(from, to, all), from, to, 5);
+        }
     }
 
     #[test]
     fn a_card_that_opens_later_hears_it_where_it_is_then() {
-        let heard = heard(|nth| if nth < 30 { 0 } else { all(nth) });
-        assert!(heard[..30].iter().all(|level| level.is_nan()));
-        is_there(&heard, 30);
+        for (from, to) in [(-60.0, 0.0), (0.0, -60.0)] {
+            let heard = heard(from, to, |nth| if nth < 30 { 0 } else { all(nth) });
+            assert!(heard[..30].iter().all(|level| level.is_nan()));
+            is_there(&heard, from, to, 30);
+        }
     }
 
+    /// However many blocks there are until it is looked at again for the first time.
     #[test]
     fn a_card_that_stood_still_hears_it_where_it_is_then() {
-        let heard = heard(|nth| if (10..40).contains(&nth) { 0 } else { all(nth) });
-        is_there(&heard[..10], 2);
-        is_there(&heard, 42);
+        for (from, to) in [(-60.0, 0.0), (0.0, -60.0)] {
+            for first in 0..=8 {
+                let heard = heard(from, to, |nth| match nth {
+                    10..40 => 0,
+                    40 => first,
+                    _ => all(nth),
+                });
+                is_there(&heard[..10], from, to, 5);
+                is_there(&heard, from, to, 43);
+            }
+        }
     }
 
     #[test]
