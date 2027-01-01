@@ -1,18 +1,21 @@
 //! The thread through which everything goes: what surfaces want, what the sound says,
 //! and the faders on their way.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use mm_mix::Plan;
 use mm_plugins::Plugins;
 use mm_settings::{Change, Settings, What};
 use mm_site::{Site, Tap};
 use mm_sound::{FromSound, Start, ToSound};
+use tokio::sync::mpsc::UnboundedReceiver;
 use wstack_keep::Keep;
 use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
 use wstack_mixer::{DeviceState, End, Loudness, Reason, Rule, Value, Write};
 
+use crate::due::{after, is_due};
 use crate::ramp::Ramps;
 use crate::sound::Sound;
 use crate::{MixerError, Setup, desk, lock};
@@ -39,19 +42,19 @@ pub(crate) enum Event {
 }
 
 pub(crate) struct Server {
-    pub setup: Setup,
+    setup: Setup,
     /// The set-up file, as it is written.
-    pub set_up: String,
-    pub site: Site,
-    pub settings: Settings,
-    pub keep: Keep,
-    pub plugins: Plugins,
+    set_up: String,
+    site: Site,
+    settings: Settings,
+    keep: Keep,
+    plugins: Plugins,
     pub desk: Desk,
     /// The version of the list of strips.
-    pub list: u64,
-    pub ramps: Ramps,
+    list: u64,
+    ramps: Ramps,
     /// The places whose sound somebody wants.
-    pub wanted: Vec<Tap>,
+    wanted: Vec<Tap>,
     pub events: Sender<Event>,
     pub child: Arc<Mutex<crate::Child>>,
 }
@@ -78,8 +81,42 @@ impl Child {
 }
 
 impl Server {
+    /// Reads the files and loads the plug-ins. What surfaces want comes out of the
+    /// second one, and everything that is to be done is sent to the first one's
+    /// `events`, whose end is the third one.
+    pub fn new(
+        setup: Setup,
+    ) -> Result<(Self, UnboundedReceiver<Job>, Receiver<Event>), MixerError> {
+        let set_up = std::fs::read_to_string(&setup.set_up)
+            .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
+        let site = Site::parse(&set_up)?;
+        let (keep, settings) = crate::open(&setup.settings)?;
+        let chains = Plan::new(&site, &settings, &[])?.chains();
+        let plugins = mm_plugins::open(&setup.program, &chains, &setup.plugins, &site)?;
+        for (strip, names) in plugins.names() {
+            tracing::info!(strip, plugins = names.join(", "), "loaded");
+        }
+        let (desk, jobs) = Desk::new("master-mixer", env!("CARGO_PKG_VERSION"));
+        let (events, queue) = mpsc::channel();
+        let server = Self {
+            setup,
+            set_up,
+            site,
+            settings,
+            keep,
+            plugins,
+            desk,
+            list: 0,
+            ramps: Ramps::default(),
+            wanted: Vec::new(),
+            events,
+            child: Arc::default(),
+        };
+        Ok((server.listed()?, jobs, queue))
+    }
+
     /// Tells surfaces what there is and how it stands.
-    pub fn listed(mut self) -> Result<Self, MixerError> {
+    fn listed(mut self) -> Result<Self, MixerError> {
         let strips = desk::strips(&self.site);
         self.desk.ready(Err("the sound is started".into()));
         let list = self.desk.list(&self.site.name, strips);
@@ -97,7 +134,7 @@ impl Server {
         loop {
             let now = Instant::now();
             child = match child {
-                Child::Comes(at) if at <= now => {
+                Child::Comes(at) if is_due(at) => {
                     starts += 1;
                     self.begin(starts)
                 }
@@ -105,16 +142,16 @@ impl Server {
                     sound,
                     since,
                     speaks,
-                } if speaks <= now => {
+                } if is_due(speaks) => {
                     tracing::error!("the sound says nothing any more and is started again");
-                    drop(sound);
+                    sound.kill();
                     self.ended(since)
                 }
                 other => other,
             };
             self.move_faders(&child, now);
-            if look <= now {
-                look = now + LOOK;
+            if is_due(look) {
+                look = after(LOOK);
                 self.look_at_plugins();
             }
             if self.keep.is_due(now) {
@@ -127,21 +164,22 @@ impl Server {
             let others = [self.keep.due(), self.ramps.due()];
             let next = (others.into_iter().flatten()).fold(next.min(look), Instant::min);
             match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                // Of one that was ended already.
+                Ok(Event::Said(from, _) | Event::Ended(from)) if from != starts => {}
                 Ok(Event::Job(job)) => self.work(job, &child),
-                Ok(Event::Said(from, word)) if from == starts => {
+                Ok(Event::Said(_, word)) => {
                     if let Child::Runs { speaks, .. } = &mut child {
-                        *speaks = Instant::now() + SILENT;
+                        *speaks = after(SILENT);
                     }
                     self.heard(word);
                 }
-                Ok(Event::Ended(from)) if from == starts => {
+                Ok(Event::Ended(_)) => {
                     if let Child::Runs { sound, since, .. } = child {
                         tracing::error!(how = sound.end(), "the sound ended and is started again");
                         child = self.ended(since);
                     }
                 }
-                // Of one that was ended already.
-                Ok(Event::Said(..) | Event::Ended(_)) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {}
                 Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -254,7 +292,7 @@ impl Server {
             doors: self.plugins.doors(),
             card: self.setup.card.clone(),
         };
-        let now = Instant::now();
+        let since = Instant::now();
         match Sound::start(&self.setup, starts, self.events.clone()) {
             Ok(sound) => {
                 sound.say(ToSound::Start(Box::new(start)));
@@ -266,15 +304,15 @@ impl Server {
                 };
                 Child::Runs {
                     sound,
-                    since: now,
-                    speaks: now + STARTING,
+                    since,
+                    speaks: after(STARTING),
                 }
             }
             Err(error) => {
                 tracing::error!(%error, "the sound cannot be started");
                 self.desk
                     .ready(Err(format!("the sound cannot be started: {error}")));
-                Child::Comes(now + AGAIN)
+                Child::Comes(after(AGAIN))
             }
         }
     }
@@ -284,13 +322,12 @@ impl Server {
         lock(&self.child).process = None;
         self.desk
             .ready(Err("the sound ended and is started again".into()));
-        let now = Instant::now();
-        let wait = if since + LIVED <= now {
+        let wait = if is_due(since + LIVED) {
             Duration::ZERO
         } else {
             AGAIN
         };
-        Child::Comes(now + wait)
+        Child::Comes(after(wait))
     }
 
     fn heard(&self, word: FromSound) {
@@ -340,5 +377,115 @@ impl Server {
         if let Err(error) = self.keep.write(&self.settings, Instant::now()) {
             tracing::error!(%error, "the settings were not written");
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use std::net::SocketAddr;
+    use std::path::Path;
+
+    use tokio::time::timeout;
+    use wstack_mixer::What as Wanted;
+    use wstack_mixer::follow::Surface;
+    use wstack_mixer::serve::Keys;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    fn setup(folder: &Path, program: &Path) -> Setup {
+        let set_up = "name = \"Test\"\nrate = 48000\nblock = 256\n\
+            [[strip]]\nid = \"voice\"\nname = \"Voice\"\nkind = \"input\"\ncard = [1]\n";
+        std::fs::write(folder.join("hall.toml"), set_up).unwrap();
+        let settings =
+            r#"{"strips":{"voice":{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{}}}}"#;
+        std::fs::write(folder.join("settings.json"), settings).unwrap();
+        Setup {
+            program: program.to_owned(),
+            set_up: folder.join("hall.toml"),
+            settings: folder.join("settings.json"),
+            plugins: Vec::new(),
+            card: mm_sound::Card::Clock { hears: 0.5 },
+            log: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_nobody_waits_for_any_more_is_not_done() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, mut jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new(""))).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let key = "a-key-that-may-do-everything";
+        let keys = Keys::new(key.into(), None).unwrap();
+        let router = server.desk.router(keys, &[], axum::Router::new());
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await });
+        let (surface, _live) = Surface::open(&address, key, "test").unwrap();
+        let mut seen = surface.seen();
+        let there = seen.wait_for(|seen| seen.state.is_some());
+        drop(timeout(LONG, there).await.unwrap().unwrap());
+
+        let list = server.list;
+        let set = |is_muted| {
+            let write = Write {
+                strip: "voice".into(),
+                what: Wanted::Mute(is_muted),
+            };
+            surface.set(list, "test", Rule::All, vec![write])
+        };
+        let none = Child::Comes(Instant::now());
+        // The list comes first.
+        let listed = timeout(LONG, jobs.recv()).await.unwrap();
+        assert!(matches!(listed, Some(Job::List(_))), "{listed:?}");
+        let (answer, ()) = tokio::join!(set(true), async {
+            server.work(jobs.recv().await.unwrap(), &none);
+        });
+        assert!(answer.is_ok() && server.settings.strips["voice"].muted);
+        // The mixer does not answer until the surface is told so.
+        assert!(timeout(LONG, set(false)).await.unwrap().is_err());
+        let late = timeout(LONG, jobs.recv()).await.unwrap().unwrap();
+        server.work(late, &none);
+        assert!(server.settings.strips["voice"].muted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_word_of_one_that_was_ended_already_ends_nobody() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        // It says nothing and ends with its input.
+        let program = folder.path().join("sound");
+        std::fs::write(&program, "#!/bin/sh\ncat > /dev/null\n").unwrap();
+        let may_run = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&program, may_run).unwrap();
+        let (server, _jobs, queue) = Server::new(setup(folder.path(), &program)).unwrap();
+        let (events, child) = (server.events.clone(), Arc::clone(&server.child));
+        let thread = std::thread::spawn(move || server.run(&queue));
+        let until = |process: bool, starts| {
+            let end = Instant::now() + LONG;
+            loop {
+                let child = *lock(&child);
+                if child.process.is_some() == process && child.starts == starts {
+                    return;
+                }
+                assert!(Instant::now() < end, "{child:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(true, 1);
+        events.send(Event::Ended(0)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        until(true, 1);
+        // One that ended soon after its start comes again only after a while.
+        events.send(Event::Ended(1)).unwrap();
+        until(false, 1);
+        until(true, 2);
+        events.send(Event::End).unwrap();
+        thread.join().unwrap();
     }
 }

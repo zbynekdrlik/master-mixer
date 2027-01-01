@@ -108,7 +108,7 @@ jobs:
       fail-fast: false
       matrix:
         # From 0 on; as many as the command below divides by.
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,7 +134,7 @@ jobs:
             echo "no Rust code changed"
             exit 0
           fi
-          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD/6" --baseline=skip --timeout 40 --jobs 2 --no-shuffle || status=$?
+          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD/8" --sharding round-robin --baseline=skip --timeout 25 --jobs 2 --no-shuffle || status=$?
           # 3: the tests hung on some of them, which is noticing them. It is given
           # also when others were missed, so the list of those decides.
           case "${status:-0}" in

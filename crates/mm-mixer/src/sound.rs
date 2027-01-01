@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mm_sound::ToSound;
 
@@ -16,7 +16,7 @@ pub const ROLE: &str = "sound";
 /// How long it may take to end by itself. A driver that is not closed properly may
 /// not open again.
 const ENDS: Duration = Duration::from_secs(3);
-const LOOK: Duration = Duration::from_millis(10);
+const LOOKS: u32 = 300;
 
 pub(crate) struct Sound {
     child: Child,
@@ -71,14 +71,19 @@ impl Sound {
         self.close()
     }
 
+    /// Ends it at once, as one that hangs does not end by itself.
+    pub fn kill(mut self) {
+        // What went wrong here goes wrong again when it is dropped, and is told then.
+        let _ = self.child.kill();
+    }
+
     fn close(&mut self) -> String {
         self.words = None;
-        let until = Instant::now() + ENDS;
-        loop {
+        for _ in 0..LOOKS {
             match self.child.try_wait() {
                 Ok(Some(status)) => return status.to_string(),
-                Ok(None) if Instant::now() < until => std::thread::sleep(LOOK),
-                _ => break,
+                Ok(None) => std::thread::sleep(ENDS / LOOKS),
+                Err(error) => return error.to_string(),
             }
         }
         let killed = self.child.kill().and_then(|()| self.child.wait());
@@ -88,7 +93,8 @@ impl Sound {
 
 impl Drop for Sound {
     fn drop(&mut self) {
-        self.close();
+        let how = self.close();
+        tracing::debug!(how, "the sound ended");
     }
 }
 

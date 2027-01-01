@@ -6,21 +6,22 @@
 //! again.
 
 mod desk;
+mod due;
 mod ramp;
 mod serve;
 mod server;
 mod sound;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mm_mix::{Plan, PlanError};
+use mm_mix::PlanError;
 use mm_plugins::PluginError;
 use mm_settings::Settings;
-use mm_site::{Site, SiteError};
+use mm_site::SiteError;
 use mm_sound::Card;
 use tokio::sync::watch;
 use wstack_keep::{Found, Keep, Pace};
@@ -100,18 +101,9 @@ impl Mixer {
     /// cannot be loaded. A card that is not there is no error: it is opened again
     /// and again, and surfaces are told why it does not play.
     pub fn start(setup: Setup) -> Result<Self, MixerError> {
-        let set_up = std::fs::read_to_string(&setup.set_up)
-            .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
-        let site = Site::parse(&set_up)?;
-        let (keep, settings) = open(&setup.settings)?;
-        let chains = Plan::new(&site, &settings, &[])?.chains();
-        let plugins = mm_plugins::open(&setup.program, &chains, &setup.plugins, &site)?;
-        for (strip, names) in plugins.names() {
-            tracing::info!(strip, plugins = names.join(", "), "loaded");
-        }
-
-        let (desk, mut jobs) = Desk::new("master-mixer", env!("CARGO_PKG_VERSION"));
-        let (events, queue) = mpsc::channel();
+        let (server, mut jobs, queue) = Server::new(setup)?;
+        let (desk, events) = (server.desk.clone(), server.events.clone());
+        let child = Arc::clone(&server.child);
         let asked = events.clone();
         std::thread::Builder::new()
             .name("asked".into())
@@ -122,24 +114,8 @@ impl Mixer {
                     }
                 }
             })?;
-        let child = Arc::new(Mutex::new(Child::default()));
-        let server = Server {
-            setup,
-            set_up,
-            site,
-            settings,
-            keep,
-            plugins,
-            desk: desk.clone(),
-            list: 0,
-            ramps: ramp::Ramps::default(),
-            wanted: Vec::new(),
-            events: events.clone(),
-            child: Arc::clone(&child),
-        };
         let (runs, seen) = watch::channel(());
         let thread = std::thread::Builder::new().name("mixer".into());
-        let server = server.listed()?;
         let thread = thread.spawn(move || {
             let _runs = runs;
             server.run(&queue);

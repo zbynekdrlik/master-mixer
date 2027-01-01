@@ -276,8 +276,8 @@ fn why(answer: Result<Vec<usize>, NotDone>) -> (Reason, String) {
 }
 
 /// As a crash would, or a program that hangs.
-fn signal(child: Child, signal: &str) {
-    let process = child.process.unwrap().to_string();
+fn signal(process: u32, signal: &str) {
+    let process = process.to_string();
     #[cfg(unix)]
     let mut command = Command::new("kill");
     #[cfg(unix)]
@@ -441,7 +441,7 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
 
     // After a crash it goes on by itself.
     let first = hall.mixer.child();
-    signal(first, "-KILL");
+    signal(first.process.unwrap(), "-KILL");
     hall.until_child("another one", |child| child.starts == 2)
         .await;
     while !hall.hand.state().mixer.ready {
@@ -536,7 +536,7 @@ async fn a_crash_of_the_sound_costs_a_moment_and_no_setting() {
         .all(vec![("voice", What::Fader(Level::Db(6.0)))])
         .await;
 
-    signal(first, "-KILL");
+    signal(first.process.unwrap(), "-KILL");
     hall.until_child("its end", |child| child.process != first.process)
         .await;
     // Nobody waits for it with a change.
@@ -574,7 +574,7 @@ async fn a_sound_that_hangs_is_started_again() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
-    signal(hall.mixer.child(), "-STOP");
+    signal(hall.mixer.child().process.unwrap(), "-STOP");
     let gone = |state: &State| !state.mixer.ready;
     let state = hall.hand.until("it is not ready", gone).await;
     let because = state.mixer.because.as_deref();
@@ -672,6 +672,40 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     hand.all(vec![("band", What::Mute(true))]).await;
     says(r#"set by="test" strip="band" what=Muted(true)"#);
     assert!(child.try_wait().unwrap().is_none());
+
+    // The sound is killed, and it is told how it ended.
+    let number = |words: &str| -> u32 { words.split(' ').next().unwrap().parse().unwrap() };
+    let sound = number(&says("the sound was started process="));
+    signal(sound, "-KILL");
+    let how = says("the sound ended and is started again how=");
+    let told = if cfg!(unix) {
+        "signal: 9"
+    } else {
+        "exit code: 1"
+    };
+    assert!(how.contains(told), "{how}");
+    hand.until_heard(VOICE, SILENCE).await;
+    // A plug-in that dies as often as it comes is left out for a while.
+    #[cfg(target_os = "linux")]
+    {
+        let state = |state: &State| state.at["voice"].devices["eq"].state.clone();
+        assert_eq!(state(&hand.state()), DeviceState::Runs);
+        while state(&hand.state()) == DeviceState::Runs {
+            assert!(Instant::now() < end, "it is not told");
+            let mixer = child.id().to_string();
+            let hosts = Command::new("pgrep")
+                .args(["-P", &mixer, "-f", " host "])
+                .output();
+            for host in String::from_utf8(hosts.unwrap().stdout).unwrap().lines() {
+                // It may have gone just now.
+                drop(Command::new("kill").args(["-KILL", host]).output());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let why = "their process is started again".to_owned();
+        assert_eq!(state(&hand.state()), DeviceState::PassedBy(why));
+        hand.until_heard(VOICE - 7.96, SILENCE).await;
+    }
     child.kill().unwrap();
     child.wait().unwrap();
     says("the server is gone, and the sound ends");
