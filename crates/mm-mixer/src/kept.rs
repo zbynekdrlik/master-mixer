@@ -16,6 +16,8 @@ use crate::MixerError;
 const QUIET: Duration = Duration::from_secs(3600);
 /// When a switch that could not be written is tried again.
 const AGAIN: Duration = Duration::from_millis(500);
+/// How long whoever switches waits for the disk.
+const WRITES: Duration = Duration::from_secs(2);
 
 /// Whether the mixer is on, in its file: `true` or `false`.
 pub(crate) struct Switch {
@@ -28,7 +30,11 @@ pub(crate) struct Switch {
 
 impl Switch {
     /// Whether it is on. Without a file it is off, as nobody has switched a new one on. So
-    /// is one that does not read: whoever is asked can switch it then, and is told.
+    /// is one that has something else in it, and that is told.
+    ///
+    /// # Errors
+    ///
+    /// The file may say that it is on, and somebody holds it. This is not off.
     pub fn open(file: PathBuf) -> Result<(Self, bool), MixerError> {
         let (on, why) = match std::fs::read_to_string(&file) {
             Ok(text) => match text.trim().parse() {
@@ -36,7 +42,7 @@ impl Switch {
                 Err(_) => (false, Some("it says neither true nor false".to_owned())),
             },
             Err(error) if error.kind() == ErrorKind::NotFound => (false, None),
-            Err(error) => (false, Some(error.to_string())),
+            Err(error) => return Err(MixerError::File(file, error)),
         };
         let why = why.map(|why| format!("{}: {why}", file.display()));
         if let Some(why) = &why {
@@ -68,7 +74,7 @@ impl Switch {
 enum Change {
     Settings(Settings),
     /// It is answered when it was written, or could not be.
-    Switch(bool, Sender<()>),
+    Switch(bool, Option<Sender<()>>),
 }
 
 /// What was set last is in the files when this is dropped.
@@ -98,11 +104,17 @@ impl Kept {
         self.say(Change::Settings(settings.clone()));
     }
 
-    /// Waits until it was written, or could not be.
-    pub fn switch(&self, on: bool) {
+    /// Waits until it was written, or could not be. When the disk takes too long it is no,
+    /// and the last word of this is to be told by [`Self::tell_later`].
+    pub fn switch(&self, on: bool) -> bool {
         let (done, is_done) = mpsc::channel();
-        self.say(Change::Switch(on, done));
-        let _ = is_done.recv();
+        self.say(Change::Switch(on, Some(done)));
+        is_done.recv_timeout(WRITES) != Err(RecvTimeoutError::Timeout)
+    }
+
+    /// Tells once more how it stands with the files, as soon as the disk goes on.
+    pub fn tell_later(&self, on: bool) {
+        self.say(Change::Switch(on, None));
     }
 
     fn say(&self, change: Change) {
@@ -141,7 +153,7 @@ fn write(
                 last = Some(settings);
                 continue;
             }
-            Ok(Change::Switch(on, done)) => (switch.wanted, switched) = (Some(on), Some(done)),
+            Ok(Change::Switch(on, done)) => (switch.wanted, switched) = (Some(on), done),
             Err(ended) => is_end = ended == RecvTimeoutError::Disconnected,
         }
         switch.write();

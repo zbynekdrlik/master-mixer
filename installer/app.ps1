@@ -18,7 +18,8 @@
     Folders = @{ 'site' = 'User'; 'data' = 'User'; 'logs' = 'User' }
     Prepare = {
         param($App)
-        foreach ($name in 'site\computer.toml', 'site\hall.toml', 'site\keys.json', 'data\settings.json') {
+        # Also settings that another version has written or put aside, on the way back.
+        foreach ($name in 'site\computer.toml', 'site\hall.toml', 'site\keys.json', 'data\settings*') {
             $file = Join-Path $App.Root $name
             if (-not (Test-Path $file)) { throw "there is no $file" }
         }

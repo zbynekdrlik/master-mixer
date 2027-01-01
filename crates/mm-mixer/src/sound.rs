@@ -103,6 +103,11 @@ impl Sound {
         let _ = (self.kills)(&mut self.child);
     }
 
+    /// Whether it is still there, when it is looked at once.
+    pub fn is_there(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     /// How it ended, if that does not take too long.
     fn ended(&mut self) -> Option<String> {
         (0..LOOKS).find_map(|_| match self.child.try_wait() {

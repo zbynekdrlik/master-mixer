@@ -23,7 +23,7 @@ use crate::editor::{NoWindow, Which};
 use crate::kept::{Kept, Switch};
 use crate::plays::Plays;
 use crate::ramp::{ForSound, Ramps};
-use crate::sound::{STAYS, Sound};
+use crate::sound::{ENDS, STAYS, Sound};
 use crate::{MixerError, Setup, Status, desk, lock};
 
 /// The sound tells levels 30 times a second. After so long without a word it hangs.
@@ -232,7 +232,8 @@ impl Server {
         // First the settings: the sound may take its time to end, and whoever waits for
         // this may not.
         drop(self.kept);
-        if child.finish().is_some() {
+        self.stuck.extend(child.finish());
+        if is_any_there(&mut self.stuck) {
             tracing::error!(STAYS);
         }
     }
@@ -282,8 +283,10 @@ impl Server {
             Ok(Event::Ended(_)) => self.end(child),
             Ok(Event::Gone(_, how)) => {
                 if let Child::Ends(since, _) = child {
+                    let next = comes(*since);
                     tracing::error!(how, "the sound ended and is started again");
-                    *child = comes(*since);
+                    self.stuck.retain_mut(Sound::is_there);
+                    self.stuck.extend(std::mem::replace(child, next).finish());
                 }
             }
             // Nothing is left to read of what it said.
@@ -315,22 +318,27 @@ impl Server {
         tracing::info!(on, was, "switched");
         // First: the sound takes its time to end, and whoever ends the mixer meanwhile
         // wants it off all the same.
-        self.kept.switch(on);
+        if !self.kept.switch(on) {
+            let why = format!("{}: the disk does not answer", self.setup.on.display());
+            tracing::error!(why, "the switch is not written yet");
+            (self.status).send_modify(|status| status.unsaved = Some(why));
+            self.kept.tell_later(on);
+        }
         self.status.send_modify(|status| status.on = on);
         if on && !was {
             self.tell(Err("the sound is started".into()));
             self.tell_plugins(&DeviceState::Starts);
             *child = Child::Comes(Instant::now());
-        } else if was && !on {
+        } else if !on && (was || !self.stuck.is_empty()) {
             // The sound closes the outputs and releases the card, and then the plug-ins
             // end. Those whose window is opened just now end when that is over.
-            let stays = std::mem::replace(child, Child::Waits).finish();
+            (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
             self.plugins = None;
             self.look_at_plugins();
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
             self.tell_plugins(&off());
-            if stays.is_some() {
+            if is_any_there(&mut self.stuck) {
                 let why = format!("{STAYS}, so the card may not be free");
                 tracing::error!(why, "it is switched off");
                 self.tell(Err(why.clone()));
@@ -613,6 +621,21 @@ impl Server {
             status.passed_by = past;
             is_new
         });
+    }
+}
+
+/// Ends those that end by now, and says whether one is still there.
+fn is_any_there(stuck: &mut Vec<Sound>) -> bool {
+    let end = after(ENDS);
+    for sound in &mut *stuck {
+        sound.kill();
+    }
+    loop {
+        stuck.retain_mut(Sound::is_there);
+        if stuck.is_empty() || is_due(end) {
+            return !stuck.is_empty();
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
