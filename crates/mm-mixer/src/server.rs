@@ -338,16 +338,19 @@ impl Server {
             (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
             self.plugins = None;
             self.look_at_plugins();
-            self.tell(Err(OFF.into()));
+            let stays = format!("{STAYS}, so the card may not be free");
+            let is_free = self.stuck.is_empty();
+            self.tell(Err(if is_free { OFF } else { &stays }.into()));
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
             self.status.send_modify(|status| status.counts = None);
             self.tell_plugins(&off());
             if is_any_there(&mut self.stuck) {
-                let why = format!("{STAYS}, so the card may not be free");
-                tracing::error!(why, "it is switched off");
-                self.tell(Err(why.clone()));
-                return Err(why);
+                tracing::error!(stays, "it is switched off");
+                return Err(stays);
+            }
+            if !is_free {
+                self.tell(Err(OFF.into()));
             }
         }
         Ok(())

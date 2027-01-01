@@ -41,7 +41,7 @@ struct Way {
     /// How many frames went to the sound, and how many of them were heard.
     sent: u64,
     heard: u64,
-    /// Since when nothing of it is left.
+    /// Since when nothing of it is left and nothing came.
     dry: Option<Instant>,
     /// The sound had no room for it.
     is_lost: bool,
@@ -67,6 +67,7 @@ impl Way {
         if self.is_lost {
             return failed("the sound had no room for it");
         }
+        let waited = self.waits.len();
         let end = loop {
             match next() {
                 Fed::Sound(sound) => {
@@ -86,6 +87,7 @@ impl Way {
                 Fed::End(end) => break Some(end),
             }
         };
+        let has_come = self.waits.len() > waited;
         let frames = self.waits.len() as u64 / 2;
         let is_enough = self.sent > 0 || end.is_some() || frames >= self.enough;
         let samples = if is_enough {
@@ -95,7 +97,8 @@ impl Way {
             Vec::new()
         };
         let is_dry = self.heard >= self.sent;
-        self.dry = is_dry.then(|| self.dry.unwrap_or(now));
+        let since = self.dry.filter(|_| !has_come);
+        self.dry = is_dry.then(|| since.unwrap_or(now));
         let goes = match end {
             Some(PlayEnd::Finished) if !is_dry => Goes::On,
             Some(_) => Goes::Ended,
