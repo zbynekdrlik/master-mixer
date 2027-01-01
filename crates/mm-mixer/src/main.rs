@@ -137,12 +137,14 @@ fn play(setup: Setup, listen: SocketAddr, keys: &Path) -> Result<(), Box<dyn Err
             let mixer = started.await??;
             Ok(mixer.serve(listener, keys).await?)
         };
+        // In here, as the mixer has ended already when `select!` comes to an arm.
+        let told = async {
+            told_to_end.await;
+            tracing::info!("the mixer is told to end");
+        };
         tokio::select! {
             ended = serves => ended,
-            () = told_to_end => {
-                tracing::info!("the mixer is told to end");
-                Ok(())
-            }
+            () = told => Ok(()),
         }
     })
 }
