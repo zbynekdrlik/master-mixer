@@ -64,10 +64,22 @@ struct Written {
 /// Fails for a file that is not there or has something else in it, and for a key that
 /// could be guessed.
 pub fn keys(file: &Path) -> Result<Keys, KeyError> {
-    let at = || file.to_path_buf();
-    let text = std::fs::read_to_string(file).map_err(|error| KeyError::File(at(), error))?;
-    let written: Written = serde_json::from_str(&text).map_err(|_| KeyError::NoKeys(at()))?;
-    Keys::new(written.write, written.read).map_err(|weak| KeyError::Weak(at(), weak))
+    let written = written(file)?;
+    Keys::new(written.write, written.read).map_err(|weak| KeyError::Weak(file.into(), weak))
+}
+
+/// The key that may do everything, for a program of ours on the same computer.
+///
+/// # Errors
+///
+/// Fails for a file that is not there or has something else in it.
+pub fn write_key(file: &Path) -> Result<String, KeyError> {
+    Ok(written(file)?.write)
+}
+
+fn written(file: &Path) -> Result<Written, KeyError> {
+    let text = std::fs::read_to_string(file).map_err(|error| KeyError::File(file.into(), error))?;
+    serde_json::from_str(&text).map_err(|_| KeyError::NoKeys(file.into()))
 }
 
 /// What is asked beside the surfaces: by the installer, and by whoever lets the mixer

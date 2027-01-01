@@ -684,6 +684,73 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
 }
 
 #[tokio::test]
+async fn somebody_at_the_command_line_sets_and_records() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    let (root, at) = (stage.folder.path(), format!("http://{}", hall.address));
+    // What it says, or why it fails.
+    let hand = async |words: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mm-hand"));
+        command.arg("--root").arg(root).args(["--at", &at]);
+        command.current_dir(root).args(words.split(' '));
+        let ended = tokio::task::spawn_blocking(move || command.output());
+        let ended = ended.await.unwrap().unwrap();
+        let text = |said| String::from_utf8(said).unwrap().trim().to_owned();
+        if ended.status.success() {
+            Ok(text(ended.stdout))
+        } else {
+            Err(text(ended.stderr))
+        }
+    };
+    for words in ["set band fader=-20", "set hall mute=true"] {
+        assert_eq!(hand(words).await, Ok(String::new()), "{words}");
+    }
+    let shown = hand("show").await.unwrap();
+    let lines: Vec<_> = shown.lines().collect();
+    assert_eq!(lines.len(), 4, "{shown}");
+    assert!(lines[0].contains(r#""ready":true"#), "{shown}");
+    assert!(lines[2].starts_with("band: ") && lines[2].contains("-20"));
+    // It glides there.
+    hall.hand.until_heard(VOICE, BAND - 20.0).await;
+
+    let places = "band@in band@after-fader hall@after-mute";
+    let mut nth = 0;
+    let record = loop {
+        nth += 1;
+        std::fs::create_dir(stage.path(&nth.to_string())).unwrap();
+        let record = format!("record --seconds 0.5 --into {nth} {places}");
+        match hand(&record).await {
+            Ok(_) => break record,
+            // A busy computer holds up the clock that stands in for the card.
+            Err(why) => assert!(nth < 20 && why.contains("samples are missing"), "{why}"),
+        }
+    };
+    for (place, level) in places.split(' ').zip([0.5, 0.05, 0.0]) {
+        let file = stage.path(&format!("{nth}/{place}.wav"));
+        let mut file = hound::WavReader::open(file).unwrap();
+        assert_eq!(file.spec().sample_rate, 48_000);
+        let samples: Vec<f32> = file.samples().map(Result::unwrap).collect();
+        assert_eq!(samples.len(), 2 * 24_000, "{place}");
+        let is = |sample: &f32| (sample.abs() - level).abs() < 1e-3;
+        assert!(samples.iter().all(is), "{place}: {:?}", &samples[..4]);
+    }
+
+    let fails = async |words: &str, part: &str| {
+        let why = hand(words).await.unwrap_err();
+        assert!(why.contains(part), "{words}: {why}");
+    };
+    fails(&record, "band@in.wav").await;
+    fails("record --seconds 1 --into . nobody@in", "nobody").await;
+    fails("set nobody mute=true", "nobody").await;
+    fails("set band loud=1", "loud").await;
+    assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+    fails("record --seconds 1 --into . band@in", "switched off").await;
+    hall.end().await;
+    fails("show", "").await;
+}
+
+#[tokio::test]
 async fn every_place_can_be_heard_at_once() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;

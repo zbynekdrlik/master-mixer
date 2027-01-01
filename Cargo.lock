@@ -1539,6 +1539,7 @@ dependencies = [
  "astack-window",
  "axum",
  "clap",
+ "hound",
  "jiff 1.2.0",
  "libc",
  "mm-mix",
