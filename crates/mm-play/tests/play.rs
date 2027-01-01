@@ -19,6 +19,7 @@ const HALL: &str = r#"
 name = "Test"
 rate = 96000
 block = 128
+pilot = [1, 2]
 
 [[strip]]
 id = "voice"
@@ -173,6 +174,8 @@ fn what_the_hall_would_hear_is_written() {
     assert_eq!(
         files,
         [
+            "out-01.wav",
+            "out-02.wav",
             "out-05.wav",
             "out-07.wav",
             "out-08.wav",
@@ -190,14 +193,21 @@ fn what_the_hall_would_hear_is_written() {
     // to rest where it is a quarter of itself without them.
     let voice = |band: f64| 0.25 * (0.5 - band) / 1.25;
     let (left, right) = (voice(0.25), voice(-0.125));
+    let tone = stage.heard("out-01.wav");
+    assert_eq!(tone, stage.heard("out-02.wav"));
+    let loudest = tone.iter().copied().fold(0.0, f32::max);
+    assert!((loudest - 10f32.powf(-3.5)).abs() < 1e-7, "{loudest}");
     let wanted = [
+        0.0,
+        0.0,
         f64::midpoint(left, right),
         left + 0.25,
         right - 0.125,
         2.0 * left,
         2.0 * right,
     ];
-    for ((end, wanted), file) in ends.iter().zip(wanted).zip(&files) {
+    // The tone of the pilot is in the first two.
+    for ((end, wanted), file) in ends.iter().zip(wanted).zip(&files).skip(2) {
         assert!(
             (f64::from(*end) - wanted).abs() < 1e-6,
             "{file}: {end} and not {wanted}"

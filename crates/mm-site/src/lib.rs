@@ -27,6 +27,10 @@ pub struct Site {
     /// In the order in which a surface shows them.
     pub strips: Vec<Strip>,
     pub outputs: Vec<Output>,
+    /// The channels of the card, one or two, with the tone by which a watch counts
+    /// the breaks in the mixer's sound. It has no level to be set, so that nobody
+    /// can turn it down and take the silence for no breaks.
+    pub pilot: Option<Vec<u16>>,
 }
 
 /// An input or a bus: a beginning, a row of devices, and then pan, fader and

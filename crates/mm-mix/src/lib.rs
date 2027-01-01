@@ -11,10 +11,12 @@
 
 mod level;
 mod mixer;
+mod pilot;
 mod plan;
 mod row;
 
 pub use level::Level;
 pub use mixer::{Channel, Mixer};
+pub use pilot::Pilot;
 pub use plan::{Plan, PlanError};
 pub use row::{Chain, Hosted};

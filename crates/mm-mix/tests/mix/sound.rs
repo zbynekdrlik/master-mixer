@@ -275,3 +275,27 @@ fn a_player_plays_what_is_written_to_it() {
     play(&mut mixer, 0, REST, &[]);
     assert!(close(heard(&mixer)[0].1, (0.5 + 0.25) / 2.0));
 }
+
+#[test]
+fn the_pilot_is_a_tone_without_a_break() {
+    let mut site = two();
+    assert!(
+        mixer(&site, &plain(&site), &[], &[1.0, 1.0])
+            .pilot
+            .is_none()
+    );
+    site.pilot = Some(vec![1, 2]);
+    let mut mixer = mixer(&site, &plain(&site), &[], &[1.0, 1.0]);
+    let pilot = mixer.pilot.as_mut().unwrap();
+    assert_eq!(pilot.card, [1, 2]);
+    // Over the second after which it repeats, in blocks that do not fit into it.
+    let mut sound = vec![0.0; 3 * 96_000];
+    for block in sound.chunks_mut(1000 + 1) {
+        pilot.play(block);
+    }
+    let step = std::f64::consts::TAU * 440.0 / 96_000.0;
+    for (frame, sample) in sound.iter().enumerate() {
+        let wanted = 10f64.powf(-3.5) * (step * frame as f64).sin();
+        assert!((sample - wanted).abs() < 1e-12, "frame {frame}");
+    }
+}

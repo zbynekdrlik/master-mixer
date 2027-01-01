@@ -97,7 +97,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         }
         let start = block * site.block as u64;
         (mixer.engine).process(start, site.block, &[Instant::now() + PATIENCE]);
-        written.write(&mixer.engine, site.block)?;
+        written.write(&mut mixer, site.block)?;
     }
     written.finish()?;
     check(&mixer, &plugins, blocks)

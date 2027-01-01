@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
 
-use astack_graph::{Engine, OutputId};
+use astack_graph::OutputId;
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use mm_mix::{Channel, Mixer};
 use mm_site::{Site, Source, Tap};
@@ -77,6 +77,7 @@ type Writer = WavWriter<BufWriter<File>>;
 /// Files of one channel, as the comparison of two mixes wants them.
 pub struct Written {
     channels: Vec<(Channel, Writer)>,
+    pilot: Vec<Writer>,
     places: Vec<(OutputId, [Writer; 2])>,
 }
 
@@ -98,11 +99,11 @@ impl Written {
                 .map_err(|error| format!("{name}: {error}"))?;
             Ok(WavWriter::new(BufWriter::new(file), spec)?)
         };
+        let of_card = |channel: u16| create(&format!("out-{channel:02}"));
         let channels = mixer.channels.iter();
-        let channels = channels.map(|channel| {
-            let file = create(&format!("out-{:02}", channel.card))?;
-            Ok((*channel, file))
-        });
+        let channels = channels.map(|channel| Ok((*channel, of_card(channel.card)?)));
+        let pilot = mixer.pilot.iter().flat_map(|pilot| &pilot.card);
+        let pilot = pilot.map(|channel| of_card(*channel));
         let places = mixer.places.iter().zip(places).map(|(output, tap)| {
             let name = tap.to_string().replace(' ', "-");
             let sides = [
@@ -113,19 +114,26 @@ impl Written {
         });
         Ok(Self {
             channels: channels.collect::<Result<_, Box<dyn Error>>>()?,
+            pilot: pilot.collect::<Result<_, _>>()?,
             places: places.collect::<Result<_, Box<dyn Error>>>()?,
         })
     }
 
     /// Writes what the mixer made of a block of `frames`.
-    pub fn write(&mut self, engine: &Engine, frames: usize) -> hound::Result<()> {
+    pub fn write(&mut self, mixer: &mut Mixer, frames: usize) -> hound::Result<()> {
         let mut block = vec![0.0; frames];
         for (channel, file) in &mut self.channels {
-            channel.read(engine, &mut block);
+            channel.read(&mixer.engine, &mut block);
             append(file, &block)?;
         }
+        if let Some(pilot) = &mut mixer.pilot {
+            pilot.play(&mut block);
+            self.pilot
+                .iter_mut()
+                .try_for_each(|file| append(file, &block))?;
+        }
         for (output, files) in &mut self.places {
-            for (file, side) in files.iter_mut().zip(engine.output(*output, frames)) {
+            for (file, side) in files.iter_mut().zip(mixer.engine.output(*output, frames)) {
                 append(file, side)?;
             }
         }
@@ -135,7 +143,7 @@ impl Written {
     pub fn finish(self) -> hound::Result<()> {
         let places = self.places.into_iter().flat_map(|(_, files)| files);
         let channels = self.channels.into_iter().map(|(_, file)| file);
-        channels.chain(places).try_for_each(WavWriter::finalize)
+        (channels.chain(self.pilot).chain(places)).try_for_each(WavWriter::finalize)
     }
 }
 

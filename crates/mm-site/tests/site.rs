@@ -48,6 +48,7 @@ fn the_small_hall_is_read_as_it_is_written() {
         site.outputs[1].from,
         tap("voice", Place::Behind("eq".to_owned()))
     );
+    assert_eq!(site.pilot, Some(vec![7, 8]));
 }
 
 #[test]
@@ -112,6 +113,10 @@ fn nothing_is_there_twice() {
     assert_eq!(
         problems("card = [5, 6]", "card = [2, 6]"),
         ["output Ceiling: channel 2 of the card has another output already"]
+    );
+    assert_eq!(
+        problems("pilot = [7, 8]", "pilot = [2, 8]"),
+        ["the pilot: channel 2 of the card has another output already"]
     );
     assert_eq!(
         problems("\"return_tracks 0\"", "\"tracks 0\""),

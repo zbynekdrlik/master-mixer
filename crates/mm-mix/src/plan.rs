@@ -10,6 +10,7 @@ use mm_site::{Place, Site, Source, Tap};
 
 use crate::level::Level;
 use crate::mixer::{Channel, Handle, Mixer};
+use crate::pilot::Pilot;
 use crate::row::{Chain, Link, Row};
 
 /// How much a player has ahead, in seconds.
@@ -188,6 +189,7 @@ impl<'a> Plan<'a> {
             engine,
             control,
             channels,
+            pilot: (self.site.pilot.as_ref()).map(|card| Pilot::new(card.clone(), rate)),
             places,
             feeds,
             strips,

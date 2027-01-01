@@ -2,6 +2,7 @@
 name = "Small hall"
 rate = 96000
 block = 128
+pilot = [7, 8]
 
 [[strip]]
 id = "voice"

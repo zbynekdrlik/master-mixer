@@ -7,6 +7,7 @@ use astack_graph::{Change, Control, DeviceId, Engine, Feed, OutputId, StripId};
 use mm_settings::{DeviceSettings, Values};
 
 use crate::level::Level;
+use crate::pilot::Pilot;
 
 pub struct Mixer {
     /// For the thread with the sound.
@@ -15,6 +16,8 @@ pub struct Mixer {
     pub control: Control,
     /// What the card plays.
     pub channels: Vec<Channel>,
+    /// What it plays besides, when the set-up file wants it.
+    pub pilot: Option<Pilot>,
     /// The places that were asked for beside that, in their order.
     pub places: Vec<OutputId>,
     /// Of each strip that is a player, where its sound is written to.

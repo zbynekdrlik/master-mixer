@@ -86,17 +86,25 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
 fn of_outputs(site: &Site) -> Vec<String> {
     let mut problems = Vec::new();
     let mut taken = HashSet::new();
+    let mut take = |who: &str, card: &[u16]| {
+        problems.extend(of_channels(who, card));
+        let others = card.iter().filter(|channel| !taken.insert(**channel));
+        problems.extend(others.map(|channel| {
+            format!("{who}: channel {channel} of the card has another output already")
+        }));
+    };
     for output in &site.outputs {
-        let who = format!("output {}", output.name);
-        problems.extend(of_channels(&who, &output.card));
-        for channel in &output.card {
-            if !taken.insert(*channel) {
-                problems.push(format!(
-                    "{who}: channel {channel} of the card has another output already"
-                ));
-            }
-        }
-        problems.extend(of_tap(site, &who, &output.from));
+        take(&format!("output {}", output.name), &output.card);
+    }
+    if let Some(card) = &site.pilot {
+        take("the pilot", card);
+    }
+    for output in &site.outputs {
+        problems.extend(of_tap(
+            site,
+            &format!("output {}", output.name),
+            &output.from,
+        ));
     }
     problems
 }

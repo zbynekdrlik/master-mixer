@@ -14,6 +14,7 @@ pub(crate) struct File {
     strips: Vec<StripLines>,
     #[serde(default, rename = "output")]
     outputs: Vec<OutputLines>,
+    pilot: Option<Vec<u16>>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +77,7 @@ impl File {
             block: self.block,
             strips,
             outputs,
+            pilot: self.pilot,
         };
         (site, problems)
     }
