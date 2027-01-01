@@ -73,10 +73,11 @@ impl Device for Clock {
             let mut due = Duration::ZERO;
             while !is_stopped.load(Ordering::Relaxed) {
                 std::thread::sleep(due.saturating_sub(began.elapsed()));
-                // As with a card, what was not there in time is lost. None calls more
-                // often afterwards.
-                let now = began.elapsed();
-                due = block + if now > due + block { now } else { due };
+                // As with a card, a block that was not there in time is lost. None calls
+                // more often afterwards.
+                let late = began.elapsed().saturating_sub(due).as_nanos();
+                let lost = u32::try_from(late / block.as_nanos()).unwrap_or(u32::MAX);
+                due += block + block * lost;
                 engine.note_callback(began.elapsed().as_nanos() as i64);
                 heard.clear();
                 let samples = wave.by_ref().take(engine.frames());

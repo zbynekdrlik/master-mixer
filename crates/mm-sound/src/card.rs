@@ -115,9 +115,12 @@ impl Drop for Played {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
     use dstack_asio::{DeviceEvents, Engine, Inputs, Opened, Reason, Started};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Level, Metadata, Subscriber};
 
     use super::*;
 
@@ -157,6 +160,29 @@ mod tests {
         fn close(&mut self) {}
     }
 
+    /// Counts what is told as an error while this is done.
+    fn errors(what: impl FnOnce()) -> usize {
+        struct Errors(Arc<AtomicUsize>);
+        impl Subscriber for Errors {
+            fn enabled(&self, of: &Metadata<'_>) -> bool {
+                *of.level() == Level::ERROR
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, _: &Event<'_>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+        let all = Arc::new(AtomicUsize::new(0));
+        tracing::subscriber::with_default(Errors(Arc::clone(&all)), what);
+        all.load(Ordering::Relaxed)
+    }
+
     /// And whether the card was released.
     fn played(comes: mpsc::Receiver<()>) -> (Played, Arc<AtomicBool>) {
         let channels = Channels {
@@ -182,7 +208,7 @@ mod tests {
         }
         assert_eq!(played.hangs(Duration::from_secs(60)), None);
         let began = Instant::now();
-        drop(played);
+        assert_eq!(errors(|| drop(played)), 1);
         assert!(began.elapsed() < 2 * ENDS);
         assert!(!released.load(Ordering::Relaxed));
         drop(comes);
@@ -202,7 +228,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(played.hangs(Duration::ZERO), None);
         let began = Instant::now();
-        drop(played);
+        assert_eq!(errors(|| drop(played)), 0);
         assert!(began.elapsed() < ENDS / 2);
         assert!(released.load(Ordering::Relaxed), "it was not waited for");
     }

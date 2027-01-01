@@ -1,11 +1,13 @@
 //! What is heard.
 
+use std::time::Duration;
+
 use astack_core::{Adjust, Insert};
 use mm_mix::{Level, Mixer};
 use mm_settings::{Change, DeviceSettings, PluginState, Values, What};
 use mm_site::{Site, Tap};
 
-use crate::{REST, close, device, hall, heard, mixer, plain, play};
+use crate::{BLOCK, REST, close, device, hall, heard, mixer, plain, play};
 
 /// Two voices, the later one named first in the alphabet, and their sum.
 fn two() -> Site {
@@ -82,6 +84,24 @@ fn a_level_that_is_off_changes_nothing() {
     play(&mut mixer, 0, REST, &SOUND);
     let all = heard(&mixer);
     assert!(close(all[0].1, 0.2) && close(all[1].1, 0.04), "{all:?}");
+}
+
+#[test]
+fn a_fader_goes_evenly_to_its_level() {
+    let site = two();
+    let mut mixer = mixer(&site, &plain(&site), &[], &[1.0, 0.0]);
+    play(&mut mixer, 0, REST, &SOUND);
+    assert!(close(heard(&mixer)[1].1, 0.1));
+    let blocks = 100;
+    let time = Duration::from_secs_f64((blocks * BLOCK) as f64 / f64::from(site.rate));
+    mixer.controls.fade("voice", -40.0, time).unwrap();
+    for (from, wanted) in [(0, 0.01), (1, 0.001)] {
+        play(&mut mixer, REST + from * 50, 50, &SOUND);
+        let heard = heard(&mixer)[1].1;
+        assert!((heard / wanted - 1.0).abs() < 1e-3, "{heard} {wanted}");
+    }
+    let nobody = mixer.controls.fade("nobody", 0.0, time);
+    assert!(nobody.is_err());
 }
 
 #[test]

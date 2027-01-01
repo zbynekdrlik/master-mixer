@@ -505,6 +505,41 @@ mod tests {
         }
     }
 
+    /// Ten frames in 10 ms each, after two that came in time. Says the numbers of those
+    /// that come then, at so many µs, and nothing comes where there is a no.
+    fn numbers(then: &[(u64, bool)]) -> Vec<u64> {
+        let mut count = Count::default();
+        let in_time = [(10_000, true), (20_000, true)];
+        let all = in_time.iter().chain(then).filter_map(|&(us, comes)| {
+            let now = at(Duration::from_micros(us));
+            let many = if comes { 10 } else { 0 };
+            Some(count.next(many, 1000, 0, now)?.0)
+        });
+        all.skip(2).collect()
+    }
+
+    #[test]
+    fn a_hole_is_only_what_is_longer_than_it_may_be() {
+        // Nothing for 20 ms, and it comes 25 ms late. Nothing for longer than that.
+        assert_eq!(numbers(&[(35_000, false), (55_000, true)]), [20]);
+        assert_eq!(numbers(&[(34_999, false), (55_000, true)]), [45]);
+        // Nothing for 21 ms, and it comes 20 ms late. And later than that.
+        assert_eq!(numbers(&[(29_000, false), (50_000, true)]), [20]);
+        assert_eq!(numbers(&[(29_000, false), (51_000, true)]), [41]);
+        // Late, once only by 20 ms, where the beginning is 10 µs later by then, and after
+        // that for 500 ms and for longer.
+        let late = (75_000..=585_000).step_by(10_000).map(|us| (us, true));
+        let all: Vec<_> = [(55_000, true), (60_010, true)]
+            .into_iter()
+            .chain(late)
+            .collect();
+        let numbers = numbers(&all);
+        let (last, before) = numbers.split_last().unwrap();
+        assert!(before.iter().copied().eq((20..).step_by(10).take(53)));
+        // 25 ms without the 10 µs that the beginning is later with each of them.
+        assert_eq!(*last, 20 + 530 + 24);
+    }
+
     #[test]
     fn the_moment_goes_with_the_clock_of_the_computer() {
         let mut count = Count::default();
