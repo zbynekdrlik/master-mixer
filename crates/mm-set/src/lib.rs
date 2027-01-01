@@ -39,6 +39,8 @@ pub struct Set {
     pub creator: String,
     /// In the order Live shows them, the returns last.
     pub tracks: Vec<Track>,
+    /// Whether what goes to each return is taken before the faders.
+    pub sends_before_fader: Vec<bool>,
 }
 
 /// A track or a return.
@@ -107,6 +109,8 @@ pub struct Chain {
     pub on: bool,
     /// `None` is silence.
     pub level_db: Option<f64>,
+    /// From -1 to 1.
+    pub pan: f64,
     pub devices: Vec<Device>,
 }
 
@@ -135,12 +139,23 @@ impl Set {
         let tracks = root
             .at("LiveSet/Tracks")
             .ok_or(SetError::Missing("tracks"))?;
+        let sends = root.at("LiveSet/SendsPre");
+        let sends = sends.map_or(&[][..], |sends| &sends.children);
+        let from = At { track: "the set" };
         Ok(Self {
             creator: root.attribute("Creator").unwrap_or_default().to_owned(),
             tracks: tracks
                 .children
                 .iter()
                 .map(track)
+                .collect::<Result<_, _>>()?,
+            sends_before_fader: sends
+                .iter()
+                .map(|send| match send.attribute("Value").unwrap_or_default() {
+                    "true" => Ok(true),
+                    "false" => Ok(false),
+                    other => Err(from.wrong("a send before the fader", other)),
+                })
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -317,6 +332,7 @@ impl At<'_> {
                 .to_owned(),
             on: self.switch(mixer, "Speaker/Manual")?,
             level_db: decibels(self.number(mixer, "Volume/Manual")?),
+            pan: self.number(mixer, "Panorama/Manual")?,
             devices: self.devices(inside.and_then(|chain| chain.at("Devices")))?,
         })
     }

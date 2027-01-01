@@ -31,11 +31,11 @@
           <DeviceChain><AudioToAudioDeviceChain Id="0"><Devices>
            <Gate Id="1"><On><Manual Value="false" /></On><UserName Value="" /><Threshold><Manual Value="0.1" /></Threshold><LookAhead><Manual Value="1" /></LookAhead><Live8LegacyMode Value="false" /><SideChainEq><On><Manual Value="true" /></On><Freq><LomId Value="0" /><Manual Value="80" /><AutomationTarget Id="7"><LockEnvelope Value="0" /></AutomationTarget></Freq></SideChainEq></Gate>
           </Devices></AudioToAudioDeviceChain></DeviceChain>
-          <MixerDevice><Speaker><Manual Value="true" /></Speaker><Volume><Manual Value="1" /></Volume></MixerDevice>
+          <MixerDevice><Speaker><Manual Value="true" /></Speaker><Volume><Manual Value="1" /></Volume><Panorama><Manual Value="1" /></Panorama></MixerDevice>
          </AudioEffectBranch>
          <AudioEffectBranch Id="1"><Name><EffectiveName Value="Old" /></Name>
           <DeviceChain><AudioToAudioDeviceChain Id="0"><Devices /></AudioToAudioDeviceChain></DeviceChain>
-          <MixerDevice><Speaker><Manual Value="false" /></Speaker><Volume><Manual Value="0.0003162277571" /></Volume></MixerDevice>
+          <MixerDevice><Speaker><Manual Value="false" /></Speaker><Volume><Manual Value="0.0003162277571" /></Volume><Panorama><Manual Value="0" /></Panorama></MixerDevice>
          </AudioEffectBranch>
         </Branches>
        </AudioEffectGroupDevice>
@@ -57,5 +57,6 @@
     </DeviceChain>
    </ReturnTrack>
   </Tracks>
+  <SendsPre><SendPreBool Id="0" Value="true" /></SendsPre>
  </LiveSet>
 </Ableton>

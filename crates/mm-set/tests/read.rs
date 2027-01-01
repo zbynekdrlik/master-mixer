@@ -28,6 +28,7 @@ fn the_tracks_come_in_their_order_with_ways_and_levels() {
     close(voice.pan, -0.25);
     assert!(!voice.muted);
     assert_eq!(voice.sends_db, [Some(0.0)]);
+    assert_eq!(set.sends_before_fader, [true]);
     let sum = &set.tracks[1];
     assert!(sum.is_return && sum.muted);
     assert_eq!(sum.input, None);
@@ -79,6 +80,7 @@ fn a_rack_has_its_chains_with_what_is_in_them() {
     assert_eq!((chains[0].name.as_str(), chains[0].on), ("In use", true));
     assert_eq!((chains[1].name.as_str(), chains[1].on), ("Old", false));
     close(chains[0].level_db.unwrap(), 0.0);
+    assert_eq!((chains[0].pan, chains[1].pan), (1.0, 0.0));
     // The lowest place of Live's fader is silence and no level.
     assert_eq!(chains[1].level_db, None);
     let gate = &chains[0].devices[0];
