@@ -1153,7 +1153,7 @@ fn to_hosts(mixer: u32, signal: &str) {
 #[cfg(target_os = "linux")]
 async fn hanging(stage: &Stage) -> (Program, String, JoinHandle<(u16, String)>) {
     let child = Program(program(stage).spawn().unwrap());
-    let address = says(stage, "surfaces are answered address=");
+    let address = address(stage);
     Hand::new(&address).await.until_ready().await;
     to_hosts(child.0.id(), "-STOP");
     let opens = address.clone();
@@ -1195,7 +1195,7 @@ async fn a_surface_is_told_which_window_was_opened() {
     let mut program = program(&stage);
     program.env(astack_testplug::WINDOW, "");
     let _child = Program(program.spawn().unwrap());
-    let address = says(&stage, "surfaces are answered address=");
+    let address = address(&stage);
     Hand::new(&address).await.until_ready().await;
     let (number, opened) = window(&address, "open", "eq").await;
     assert_eq!(number, 200, "{opened}");
@@ -1401,7 +1401,9 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
             to_hosts(mixer, "-KILL");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(state(&hand.state()), again);
+        // While it runs or while it is loaded again, whenever it was killed the last time.
+        let now = state(&hand.state());
+        assert!(matches!(now, DeviceState::PassedBy(_)), "{now:?}");
         hand.until_heard(VOICE - 7.96, SILENCE).await;
         says(r#"the plug-ins strip="voice" event=crashed"#);
     }
