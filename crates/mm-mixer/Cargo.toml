@@ -26,9 +26,9 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
-wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.34.0" }
-wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.34.0" }
-wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.34.0", features = ["serve"] }
+wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.36.0" }
+wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.36.0" }
+wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.36.0", features = ["serve"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -41,8 +41,8 @@ astack-dynamics.workspace = true
 astack-testplug.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["io-util"] }
-wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.34.0" }
-wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.34.0", features = ["follow", "serve"] }
+wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.36.0" }
+wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.36.0", features = ["follow", "serve"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }

@@ -28,14 +28,13 @@
     BeforeStop = {
         param($App)
         $status = Invoke-RestMethod (Get-Address $App '/api/status') -TimeoutSec 3
-        $App | Add-Member Before $status -Force
-        Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
+        Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10 | Out-Null
+        @{ plays = [bool]$status.plays; passed_by = @($status.passed_by) }
     }
     Works = {
         param($App, $Status)
-        $before = $App.PSObject.Properties['Before']
-        if (-not $before -or -not $before.Value.plays) { return }
-        $past = @($Status.passed_by | Where-Object { $_ -notin $before.Value.passed_by })
+        if (-not $App.Before -or -not $App.Before.plays) { return }
+        $past = @($Status.passed_by | Where-Object { $_ -notin $App.Before.passed_by })
         $worse = if (-not $Status.plays) { "it played before, and now: $($Status.because)" }
         elseif ($past) { "the plug-ins that are not heard any more are in: $($past -join ', ')" }
         # A plug-in may fail at the first sound, and the status says that up to half a second later.

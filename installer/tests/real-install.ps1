@@ -136,7 +136,7 @@ from = "voice@after-mute"
     Write-Host '=== What is worse than before'
     $how = { param($Plays, $PassedBy) [pscustomobject]@{ plays = $Plays; because = 'no card'; passed_by = @($PassedBy) } }
     $works = { param($Before, $Now) & $app.Works ([pscustomobject]@{ Before = $Before }) $Now }
-    Assert (-not (& $app.Works ([pscustomobject]@{}) (& $how $false))) 'nothing, for the first one'
+    Assert (-not (& $app.Works ([pscustomobject]@{ Before = $null }) (& $how $false))) 'nothing, for the first one'
     Assert (-not (& $works (& $how $false) (& $how $false))) 'nothing, for one that was not heard'
     Assert ((& $works (& $how $true) (& $how $false)) -eq 'it played before, and now: no card') 'silence'
     Assert ((& $works (& $how $true 'b') (& $how $true 'a', 'b')) -match ' in: a$') 'a plug-in less'
