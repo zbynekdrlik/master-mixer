@@ -23,7 +23,7 @@ A release is a zip with the program and the scripts of [`wstack-install`](https:
 
 Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer release at night and goes back to the version before when the new one does not answer, or is not heard where the one before was.
 
-**A new one is switched off**, as another program plays in the hall until then. On the computer itself:
+**A new one is switched off**, as another program plays in the hall until then. On the computer itself, or from elsewhere with the key that may write (`Authorization: Bearer …`):
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays

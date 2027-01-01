@@ -382,8 +382,8 @@ impl Server {
                 tracing::info!(places = ?wanted.sound, "what is listened to");
                 child.say(ToSound::Listen(self.wanted.clone()));
             }
-            // It is ours.
-            Job::List(_) => {}
+            // The list is ours, and no strip in it can be played into.
+            Job::List(_) | Job::Play(_) => {}
         }
     }
 

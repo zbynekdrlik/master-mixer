@@ -864,18 +864,25 @@ async fn it_is_switched_while_the_plug_ins_are_loaded() {
 }
 
 #[tokio::test]
-async fn no_page_in_a_browser_switches_it() {
+async fn no_page_in_a_browser_switches_it_without_the_key() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
     hall.hand.until_ready().await;
-    for what in ["off", "stop", "on"] {
-        let page = "Origin: http://somewhere.example\r\n";
-        let answer = ask(&hall.address, &format!("POST /api/{what}"), page).await;
-        assert_eq!(answer.0, 403, "{what}: {}", answer.1);
+    // Somewhere else, and the mixer's own.
+    let own = format!("Origin: http://{}\r\n", hall.address);
+    for page in ["Origin: http://somewhere.example\r\n", &own] {
+        for what in ["off", "stop", "on"] {
+            let answer = ask(&hall.address, &format!("POST /api/{what}"), page).await;
+            assert_eq!(answer.0, 403, "{what}: {}", answer.1);
+        }
     }
     let status = hall.mixer.status();
     assert!(status.on && status.plays, "{status:?}");
+    // One that has the key does.
+    let with = format!("{own}Authorization: Bearer {KEY}\r\n");
+    assert_eq!(ask(&hall.address, "POST /api/off", &with).await.0, 200);
+    assert!(!hall.mixer.status().on);
 }
 
 #[tokio::test]

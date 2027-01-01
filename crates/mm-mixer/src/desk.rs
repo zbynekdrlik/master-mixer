@@ -27,6 +27,7 @@ pub fn strips(site: &Site) -> Vec<wstack_mixer::Strip> {
             mute: Some(Muting {}),
             trim: Some(Range::new(*TRIM_DB.start(), *TRIM_DB.end())),
             pan: Some(Range::new(-1.0, 1.0)),
+            play: None,
         },
         into: into(site, strip),
         meter_at: Some("after the mute".into()),
@@ -98,6 +99,7 @@ pub fn now(settings: &StripSettings) -> Now {
         pan: Some(Value::is(settings.pan)),
         devices: devices.collect(),
         ramp: None,
+        play: None,
     }
 }
 
@@ -218,6 +220,7 @@ mod tests {
                 mute: Some(Muting {}),
                 trim: Some(Range::new(-35.0, 35.0)),
                 pan: Some(Range::new(-1.0, 1.0)),
+                play: None,
             },
             into: Vec::new(),
             meter_at: Some("after the mute".into()),

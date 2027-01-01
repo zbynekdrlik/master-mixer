@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
-use wstack_mixer::serve::{Keys, WeakKey};
+use wstack_mixer::serve::{Keys, May, WeakKey};
 
 use crate::server::Event;
 use crate::{Mixer, Status};
@@ -73,6 +73,7 @@ pub fn keys(file: &Path) -> Result<Keys, KeyError> {
 /// play in the place of another program or the other way round.
 #[derive(Clone)]
 struct Beside {
+    keys: Keys,
     status: watch::Receiver<Status>,
     events: Sender<Event>,
 }
@@ -89,7 +90,7 @@ impl Beside {
                 post(async |State(to): State<Self>| to.switch(false).await),
             )
             .route("/api/stop", post(async |State(to): State<Self>| to.stop()))
-            .layer(middleware::from_fn(only_from_here))
+            .layer(middleware::from_fn_with_state(self.keys.clone(), only_some))
             .route(
                 "/api/status",
                 get(async |State(to): State<Self>| to.status()),
@@ -126,24 +127,25 @@ fn gone() -> Response {
     (StatusCode::SERVICE_UNAVAILABLE, "the mixer ends").into_response()
 }
 
-async fn only_from_here(
+async fn only_some(
+    State(keys): State<Keys>,
     ConnectInfo(from): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Response {
     let is_page = request.headers().contains_key(ORIGIN);
-    if !may_switch(from.ip(), is_page) {
+    if !may_switch(keys.may(&request), from.ip(), is_page) {
         tracing::warn!(%from, is_page, asked = %request.uri(), "refused");
-        let why = "only a program on the mixer's own computer may do this";
+        let why = "this needs the key that may write, or a program on the mixer's own computer";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
     next.run(request).await
 }
 
-/// Until wstack says whose key may write (zbynekdrlik/wstack#96), only this computer
-/// itself may, and no page that somebody has open on it.
-fn may_switch(from: IpAddr, is_page: bool) -> bool {
-    !is_page && from.to_canonical().is_loopback()
+/// Without a key only this computer itself may, as its installer has none, and no page
+/// that somebody has open on it.
+fn may_switch(key: Option<May>, from: IpAddr, is_page: bool) -> bool {
+    key == Some(May::Write) || !is_page && from.to_canonical().is_loopback()
 }
 
 impl Mixer {
@@ -156,6 +158,7 @@ impl Mixer {
     pub async fn serve(&self, listener: TcpListener, keys: Keys) -> Result<(), ServeError> {
         tracing::info!(address = %listener.local_addr()?, "surfaces are answered");
         let beside = Beside {
+            keys: keys.clone(),
             status: self.status.clone(),
             events: self.events.clone(),
         };
@@ -187,16 +190,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_program_on_this_computer_may_switch() {
-        for (from, is_page, may) in [
-            ("127.0.0.1", false, true),
-            ("::1", false, true),
-            ("::ffff:127.0.0.1", false, true),
-            ("127.0.0.1", true, false),
-            ("192.0.2.7", false, false),
-            ("::ffff:192.0.2.7", false, false),
+    fn a_program_on_this_computer_or_the_key_may_switch() {
+        let (reads, writes) = (Some(May::Read), Some(May::Write));
+        for (key, from, is_page, may) in [
+            (None, "127.0.0.1", false, true),
+            (None, "::1", false, true),
+            (None, "::ffff:127.0.0.1", false, true),
+            (None, "127.0.0.1", true, false),
+            (None, "192.0.2.7", false, false),
+            (None, "::ffff:192.0.2.7", false, false),
+            (reads, "192.0.2.7", false, false),
+            (reads, "127.0.0.1", true, false),
+            (writes, "192.0.2.7", false, true),
+            (writes, "127.0.0.1", true, true),
         ] {
-            assert_eq!(may_switch(from.parse().unwrap(), is_page), may, "{from}");
+            let is = may_switch(key, from.parse().unwrap(), is_page);
+            assert_eq!(is, may, "{key:?} {from} {is_page}");
         }
     }
 }
