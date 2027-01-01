@@ -12,7 +12,6 @@
 #![deny(clippy::indexing_slicing)]
 
 mod files;
-mod hosted;
 mod pace;
 
 use std::error::Error;
@@ -22,11 +21,11 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use mm_mix::{Mixer, Plan};
+use mm_plugins::Plugins;
 use mm_settings::Settings;
 use mm_site::{Site, Source, Tap};
 
 use files::{Recorded, Written};
-use hosted::Plugins;
 use pace::Pace;
 
 /// A block that is not there by then never comes.
@@ -114,8 +113,13 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         return Err("that is more than a WAV file holds".into());
     }
     let plan = Plan::new(&site, &settings, &args.places)?;
-    let (chains, plugins) = hosted::open(&plan.chains(), &args.plugins, &site)?;
-    let mut mixer = plan.build(chains)?;
+    let chains = plan.chains();
+    let program = std::env::current_exe()?;
+    let plugins = mm_plugins::open(&program, &chains, &args.plugins, &site)?;
+    for (strip, names) in plugins.names() {
+        println!("{strip}: {}", names.join(", "));
+    }
+    let mut mixer = plan.build(mm_plugins::enter(&chains, &plugins.doors())?)?;
     let silent = site.strips.iter().filter(|strip| {
         matches!(strip.source, Source::Card(_))
             && !inputs.iter().any(|input| input.strip == strip.id)

@@ -1,0 +1,29 @@
+[package]
+name = "mm-plugins"
+description = "The plug-ins of the mixer: started by one program, heard in another"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-core.workspace = true
+astack-host.workspace = true
+mm-mix = { path = "../mm-mix" }
+mm-site = { path = "../mm-site" }
+thiserror = "2"
+
+[dev-dependencies]
+astack-testplug.workspace = true
+mm-settings = { path = "../mm-settings" }
+tempfile = "3"
+
+# It is the process of a chain once more, so its `main` is its own.
+[[test]]
+name = "chains"
+harness = false
