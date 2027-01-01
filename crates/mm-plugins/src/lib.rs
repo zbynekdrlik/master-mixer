@@ -37,6 +37,7 @@ struct Kept {
     /// What the chain is called.
     name: String,
     strip: String,
+    devices: Vec<String>,
     door: Door,
     keeper: Keeper,
 }
@@ -87,6 +88,7 @@ pub fn open(
         Ok(Kept {
             name: chain.to_string(),
             strip: chain.strip.clone(),
+            devices: (chain.plugins.iter().map(|plugin| plugin.device.clone())).collect(),
             door,
             keeper,
         })
@@ -125,6 +127,15 @@ impl Plugins {
         (self.0.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
     }
 
+    /// Of each chain its strip and its devices, and why the sound goes past them just
+    /// now, if it does.
+    pub fn passed_by(&self) -> impl Iterator<Item = (&str, &[String], Option<&'static str>)> {
+        self.0.iter().map(|kept| {
+            let why = passed_by(&kept.keeper.status());
+            (kept.strip.as_str(), kept.devices.as_slice(), why)
+        })
+    }
+
     /// The chains through which not every one of `blocks` went.
     #[must_use]
     pub fn problems(&self, blocks: u64) -> Vec<String> {
@@ -145,6 +156,14 @@ impl Plugins {
     }
 }
 
+fn passed_by(status: &Status) -> Option<&'static str> {
+    match status {
+        Status { process: None, .. } => Some("their process is started again"),
+        Status { resting: true, .. } => Some("they did not keep up and rest"),
+        _ => None,
+    }
+}
+
 /// Of so many blocks, those that were not heard from the plug-ins; `None` as long
 /// as not every one is counted.
 fn past(status: &Status, blocks: u64) -> Option<u64> {
@@ -155,6 +174,20 @@ fn past(status: &Status, blocks: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_goes_past_what_is_gone_or_rests() {
+        let status = |process, resting| Status {
+            process,
+            resting,
+            ..Status::default()
+        };
+        assert_eq!(passed_by(&status(Some(1), false)), None);
+        let gone = passed_by(&status(None, true));
+        assert_eq!(gone, Some("their process is started again"));
+        let rests = passed_by(&status(Some(1), true));
+        assert_eq!(rests, Some("they did not keep up and rest"));
+    }
 
     #[test]
     fn a_block_that_was_only_handed_over_is_not_counted_yet() {

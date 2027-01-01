@@ -2,12 +2,14 @@
 //! processes of the plug-ins, which the server starts.
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use mm_mixer::{Mixer, Setup};
 use mm_sound::Card;
+use tokio::net::TcpListener;
 
 const LOG: &str = "info";
 
@@ -41,6 +43,13 @@ struct Server {
     /// Where a plug-in is installed, by the name it has in the set-up file
     #[arg(long = "plugin", value_name = "NAME=FILE", value_parser = pair)]
     plugins: Vec<(String, PathBuf)>,
+    /// Where surfaces are answered
+    #[arg(long, value_name = "ADDRESS:PORT")]
+    listen: SocketAddr,
+    /// The file with the keys of those that are let in:
+    /// {"write": "a key", "read": "another"}
+    #[arg(long, value_name = "FILE")]
+    keys: PathBuf,
     /// The ASIO driver of the card. Without one a clock calls for the sound, and
     /// nobody hears it
     #[arg(long)]
@@ -104,8 +113,18 @@ fn serve(server: Server) -> Result<(), Box<dyn Error>> {
         card,
         log,
     };
-    let _mixer = Mixer::start(setup).inspect_err(|error| tracing::error!(%error, "no mixer"))?;
-    loop {
-        std::thread::park();
+    let ended = play(setup, server.listen, &server.keys);
+    if let Err(error) = &ended {
+        tracing::error!(%error, "the mixer ends");
     }
+    ended
+}
+
+fn play(setup: Setup, listen: SocketAddr, keys: &Path) -> Result<(), Box<dyn Error>> {
+    let keys = mm_mixer::keys(keys)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    // Before the sound: a second mixer must not get as far as the card.
+    let listener = runtime.block_on(TcpListener::bind(listen))?;
+    let mixer = Mixer::start(setup)?;
+    Ok(runtime.block_on(mixer.serve(listener, keys))?)
 }

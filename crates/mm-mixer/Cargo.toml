@@ -13,18 +13,24 @@ workspace = true
 
 [dependencies]
 astack-host.workspace = true
+axum = "0.8.9"
 clap = { version = "4", features = ["derive"] }
 mm-mix = { path = "../mm-mix" }
 mm-plugins = { path = "../mm-plugins" }
 mm-settings = { path = "../mm-settings" }
 mm-site = { path = "../mm-site" }
 mm-sound = { path = "../mm-sound" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
 tracing = "0.1"
 wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
 wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
+wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0", features = ["serve"] }
 
 [dev-dependencies]
+astack-dynamics.workspace = true
 astack-testplug.workspace = true
 tempfile = "3"
+wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0", features = ["follow", "serve"] }

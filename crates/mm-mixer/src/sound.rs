@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use mm_sound::ToSound;
 
-use crate::{Event, Setup};
+use crate::Setup;
+use crate::server::Event;
 
 /// The first argument of this program when it is the sound.
 pub const ROLE: &str = "sound";
