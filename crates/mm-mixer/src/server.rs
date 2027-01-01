@@ -298,9 +298,10 @@ impl Server {
                     strip: at.strip,
                     what: What::FaderDb(desk::fader_db(level)),
                 }])),
-                Some(ForSound::Goes(db, ms)) => child.say(ToSound::Fade {
+                Some(ForSound::Goes { from, to, ms }) => child.say(ToSound::Fade {
                     strip: at.strip,
-                    db,
+                    from,
+                    to,
                     ms,
                 }),
                 None => {}

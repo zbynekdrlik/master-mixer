@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 use dstack_asio::{Reason, RunState, Status};
 use mm_mix::{Controls, Mixer, Plan, PlanError};
 use mm_plugins::PluginError;
+use mm_settings::What;
 use mm_site::{Site, SiteError};
 
 use crate::card::Played;
 use crate::ears::Listening;
+use crate::fades::{Fade, Fades};
 use crate::hall::Cables;
 use crate::wire::{FromSound, Now, Start, ToSound};
 
@@ -105,13 +107,14 @@ fn follow(
     played: &Played,
     to: &mut impl Write,
 ) -> Result<(), SoundError> {
+    let mut fades = Fades::default();
     let mut due = Instant::now();
     let mut takes: u64 = 0;
     let mut told: Option<(Instant, Now)> = None;
     loop {
         match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(line) => {
-                asked(&mut controls, &mut listening, &line);
+                asked(&mut controls, &mut listening, &mut fades, &line);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -119,6 +122,7 @@ fn follow(
         }
         let at = Instant::now();
         due = at + TAKES;
+        fades.look(&mut controls, at);
         for word in listening.take(&controls, crate::ears::Now::look) {
             tell(to, &word)?;
         }
@@ -146,16 +150,35 @@ fn is_news(told: &Now, now: &Now, after: Duration) -> bool {
 
 /// The server knows what can be, so what cannot is an error of ours. The sound goes
 /// on as it is.
-fn asked(controls: &mut Controls, listening: &mut Listening, line: &str) {
+fn asked(controls: &mut Controls, listening: &mut Listening, fades: &mut Fades, line: &str) {
     let done = match serde_json::from_str(line) {
-        Ok(ToSound::Change(changes)) => controls.change(&changes).map_err(|e| e.to_string()),
+        Ok(ToSound::Change(changes)) => {
+            for change in &changes {
+                if let What::FaderDb(_) = change.what {
+                    fades.end(&change.strip);
+                }
+            }
+            controls.change(&changes).map_err(|e| e.to_string())
+        }
         Ok(ToSound::Listen(places)) => {
             listening.want(controls, &places);
             Ok(())
         }
-        Ok(ToSound::Fade { strip, db, ms }) => controls
-            .fade(&strip, db, Duration::from_millis(ms.into()))
-            .map_err(|error| error.to_string()),
+        Ok(ToSound::Fade {
+            strip,
+            from,
+            to,
+            ms,
+        }) => {
+            let fade = Fade {
+                from,
+                to,
+                long: Duration::from_millis(ms.into()),
+                began: Instant::now(),
+            };
+            fades.begin(strip, fade);
+            Ok(())
+        }
         Ok(ToSound::Start(_)) => Err("it plays already".to_owned()),
         Err(error) => Err(error.to_string()),
     };

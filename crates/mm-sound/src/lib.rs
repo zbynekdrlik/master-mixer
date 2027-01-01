@@ -7,9 +7,12 @@
 //!
 //! It starts no process. The driver of a card may take that badly.
 
+#[cfg(test)]
+mod by_hand;
 mod card;
 mod clock;
 mod ears;
+mod fades;
 mod hall;
 mod run;
 mod watched;

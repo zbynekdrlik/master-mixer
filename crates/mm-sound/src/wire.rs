@@ -15,11 +15,12 @@ pub enum ToSound {
     Change(Vec<Change>),
     /// The sound of these places is wanted, and of no other.
     Listen(Vec<Tap>),
-    /// A fader goes to this level in this time, evenly in dB. The next change of it
-    /// ends that.
+    /// A fader goes from one level to another in this time, evenly in dB, from when this
+    /// comes on. The next change of it ends that.
     Fade {
         strip: String,
-        db: f64,
+        from: f64,
+        to: f64,
         ms: u32,
     },
 }

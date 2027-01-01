@@ -232,63 +232,27 @@ impl Count {
 mod tests {
     use std::sync::LazyLock;
 
-    use mm_mix::{Mixer, Plan};
-    use mm_settings::{Settings, StripSettings};
-    use mm_site::Site;
-
     use super::*;
+    use crate::by_hand::{self, BLOCK, STEP};
 
-    const BLOCK: usize = 128;
-    /// Hears so many strips, of which each is this much louder than the one before.
+    /// Hears so many strips.
     const STRIPS: usize = 12;
-    const STEP: f32 = 0.05;
 
     /// The mixer, played by hand.
     struct Played {
-        sound: mm_mix::Sound,
-        controls: Controls,
+        by_hand: by_hand::Played,
         listening: Listening,
-        start: u64,
         /// How long no sound was played.
         stood: Duration,
     }
 
     impl Played {
         fn new() -> Self {
-            let strips = (1..=STRIPS).map(|nth| {
-                format!(
-                    "[[strip]]\nid = \"s{nth}\"\nname = \"S\"\nkind = \"input\"\ncard = [{nth}]\n"
-                )
-            });
-            let strips: String = strips.collect();
-            let site = format!("name = \"Test\"\nrate = 96000\nblock = {BLOCK}\n{strips}");
-            let site = Site::parse(&site).unwrap();
-            let strip = StripSettings {
-                trim_db: 0.0,
-                pan: 0.0,
-                fader_db: Some(0.0),
-                muted: false,
-                devices: std::collections::BTreeMap::new(),
-            };
-            let strips = site
-                .strips
-                .iter()
-                .map(|has| (has.id.clone(), strip.clone()));
-            let settings = Settings {
-                strips: strips.collect(),
-            };
-            let plan = Plan::new(&site, &settings, &[]).unwrap();
-            let none: Vec<astack_host::DirectChain> = Vec::new();
-            let Mixer {
-                sound,
-                controls,
-                listeners,
-            } = plan.build(none).unwrap();
+            let mut by_hand = by_hand::Played::new(STRIPS);
+            let listeners = by_hand.listeners.take().unwrap();
             Self {
-                sound,
-                controls,
+                by_hand,
                 listening: Listening::new(listeners, 96_000),
-                start: 0,
                 stood: Duration::ZERO,
             }
         }
@@ -296,7 +260,7 @@ mod tests {
         fn want(&mut self, strips: std::ops::RangeInclusive<usize>) {
             let taps = strips.map(|nth| format!("s{nth}@in").parse().unwrap());
             let taps: Vec<Tap> = taps.collect();
-            self.listening.want(&mut self.controls, &taps);
+            self.listening.want(&mut self.by_hand.controls, &taps);
         }
 
         /// Plays so many blocks and takes what was heard only then.
@@ -317,32 +281,24 @@ mod tests {
 
         /// So many blocks are played right after somebody has looked at the clock.
         fn take_and_play(&mut self, mut blocks: usize) -> Vec<FromSound> {
+            let by_hand::Played {
+                sound,
+                controls,
+                start,
+                ..
+            } = &mut self.by_hand;
             let now = || {
-                let played = Duration::from_secs_f64(self.start as f64 / 96_000.0);
+                let played = Duration::from_secs_f64(*start as f64 / 96_000.0);
                 let now = at(played + self.stood);
-                let blocks = std::mem::take(&mut blocks);
-                play(&mut self.sound, &self.controls, &mut self.start, blocks);
+                by_hand::play(sound, controls, start, std::mem::take(&mut blocks));
                 now
             };
-            self.listening.take(&self.controls, now)
+            self.listening.take(controls, now)
         }
 
         /// Plays so many blocks, and nobody takes what was heard.
         fn pass(&mut self, blocks: usize) {
-            play(&mut self.sound, &self.controls, &mut self.start, blocks);
-        }
-    }
-
-    fn play(sound: &mut mm_mix::Sound, controls: &Controls, start: &mut u64, blocks: usize) {
-        for _ in 0..blocks {
-            for nth in 1..=STRIPS {
-                let strip = controls.strip(&format!("s{nth}")).unwrap();
-                for side in sound.engine.input(strip, BLOCK) {
-                    side.fill(f64::from(STEP) * nth as f64);
-                }
-            }
-            sound.engine.process(*start, BLOCK, &[]);
-            *start += BLOCK as u64;
+            self.by_hand.pass(blocks);
         }
     }
 
@@ -454,7 +410,7 @@ mod tests {
         let third = played.play(1).remove(0);
         assert_eq!(third.first, 19_200 + 160 * 128);
         // Whoever comes back begins anew, and what was lost before does not count.
-        played.listening.want(&mut played.controls, &[]);
+        played.listening.want(&mut played.by_hand.controls, &[]);
         (0..10).for_each(|_| assert_eq!(played.play(1), []));
         played.want(1..=1);
         let again: Vec<u64> = (0..2).map(|_| played.play(1).remove(0).first).collect();

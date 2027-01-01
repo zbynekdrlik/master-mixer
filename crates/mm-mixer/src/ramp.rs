@@ -29,17 +29,8 @@ struct Ramp {
     by: String,
     began: Instant,
     steps: u32,
-    told: Told,
-}
-
-/// What the sound knows of it.
-#[derive(Clone, Copy, PartialEq)]
-enum Told {
-    Nothing,
-    /// Where it begins. What comes next may not be told in the same moment: of two levels
-    /// at once only the last one counts.
-    Begins,
-    Goes,
+    /// The sound knows of it.
+    is_known: bool,
 }
 
 /// Those that go just now, by the strip.
@@ -66,8 +57,8 @@ pub struct At {
 pub enum ForSound {
     /// The fader is there.
     Is(Level),
-    /// It goes to this level, in dB, in so many milliseconds.
-    Goes(f64, u32),
+    /// It goes from one level to the other, in dB, in so many milliseconds.
+    Goes { from: f64, to: f64, ms: u32 },
 }
 
 impl Ramps {
@@ -79,7 +70,7 @@ impl Ramps {
             by: by.to_owned(),
             began: now,
             steps: 0,
-            told: Told::Nothing,
+            is_known: false,
         };
         self.all.insert(strip.to_owned(), ramp);
         self.next = Some(now);
@@ -93,7 +84,7 @@ impl Ramps {
     /// There is another sound, and it knows nothing of them.
     pub fn untold(&mut self) {
         for ramp in self.all.values_mut() {
-            ramp.told = Told::Nothing;
+            ramp.is_known = false;
         }
     }
 
@@ -116,16 +107,17 @@ impl Ramps {
             let is_end = passed >= ms;
             let level = (ramp.to).on_the_way(ramp.from, LOWEST, passed, ms);
             // Silence is no place in between, neither at its begin nor at its end.
-            let (sound, told) = match ramp.told {
-                _ if is_end => (Some(ForSound::Is(ramp.to)), Told::Goes),
-                Told::Nothing => (Some(ForSound::Is(Level::Db(db(level)))), Told::Begins),
-                Told::Begins => {
-                    let rest = (ms - passed).ceil() as u32;
-                    (Some(ForSound::Goes(db(ramp.to), rest)), Told::Goes)
-                }
-                Told::Goes => (None, Told::Goes),
+            let sound = if is_end {
+                Some(ForSound::Is(ramp.to))
+            } else if std::mem::replace(&mut ramp.is_known, true) {
+                None
+            } else {
+                Some(ForSound::Goes {
+                    from: db(level),
+                    to: db(ramp.to),
+                    ms: (ms - passed).ceil() as u32,
+                })
             };
-            ramp.told = told;
             let at = At {
                 strip: strip.clone(),
                 level,
@@ -164,8 +156,8 @@ mod tests {
         Some(ForSound::Is(Level::Db(db)))
     }
 
-    fn goes(db: f64, ms: u32) -> Option<ForSound> {
-        Some(ForSound::Goes(db, ms))
+    fn goes(from: f64, to: f64, ms: u32) -> Option<ForSound> {
+        Some(ForSound::Goes { from, to, ms })
     }
 
     #[test]
@@ -176,11 +168,14 @@ mod tests {
         assert_eq!(ramps.due(), None);
         ramps.begin("a", Level::Db(0.0), Level::Db(-10.0), 50, "scene", began);
         assert_eq!(ramps.due(), Some(began));
-        assert_eq!(ramps.step(began), [at("a", 0.0, true, is(0.0))]);
+        assert_eq!(
+            ramps.step(began),
+            [at("a", 0.0, true, goes(0.0, -10.0, 50))]
+        );
         assert_eq!(ramps.due(), Some(began + STEP));
         assert_eq!(ramps.step(after(9)), []);
         for (ms, db, is_told, sound) in [
-            (10, -2.0, false, goes(-10.0, 40)),
+            (10, -2.0, false, None),
             (20, -4.0, false, None),
             (30, -6.0, false, None),
             (40, -8.0, true, None),
@@ -205,13 +200,12 @@ mod tests {
         assert_eq!(
             ramps.step(now),
             [
-                at("a", -1.0, true, is(-1.0)),
-                at("b", -60.0, true, is(-60.0))
+                at("a", -1.0, true, goes(-1.0, -10.0, 90)),
+                at("b", -60.0, true, goes(-60.0, 0.0, 60))
             ]
         );
         ramps.end("a");
-        let goes = goes(0.0, 50);
-        assert_eq!(ramps.step(now + STEP), [at("b", -50.0, false, goes)]);
+        assert_eq!(ramps.step(now + STEP), [at("b", -50.0, false, None)]);
         ramps.end("b");
         assert_eq!(ramps.due(), None);
     }
@@ -229,11 +223,11 @@ mod tests {
             let all = ramps.step(began + Duration::from_millis(ms));
             all.into_iter().map(|at| at.sound).collect::<Vec<_>>()
         };
-        assert_eq!(sound(0, false), [is(0.0), is(-70.0)]);
-        assert_eq!(sound(10, false), [goes(-70.0, 60), goes(0.0, 60)]);
-        assert_eq!(sound(20, false), [None, None]);
-        assert_eq!(sound(30, true), [is(-30.0), is(-40.0)]);
-        assert_eq!(sound(40, false), [goes(-70.0, 30), goes(0.0, 30)]);
+        let both = |a, b, ms| [goes(a, -70.0, ms), goes(b, 0.0, ms)];
+        assert_eq!(sound(0, false), both(0.0, -70.0, 70));
+        assert_eq!(sound(10, false), [None, None]);
+        assert_eq!(sound(30, true), both(-30.0, -40.0, 40));
+        assert_eq!(sound(40, false), [None, None]);
         let down = Some(ForSound::Is(Level::Down));
         assert_eq!(sound(70, false), [down, is(0.0)]);
     }

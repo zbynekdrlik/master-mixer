@@ -203,9 +203,10 @@ fn a_fader_goes_to_its_level_by_itself() {
         _ => None,
     };
     let mut next = played.until(heard).first;
-    let fade = |strip: &str, db| ToSound::Fade {
+    let fade = |strip: &str, to| ToSound::Fade {
         strip: strip.into(),
-        db,
+        from: 0.0,
+        to,
         ms: 300,
     };
     for fade in [fade("nobody", 0.0), fade("voice", -30.0)] {
