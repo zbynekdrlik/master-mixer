@@ -119,6 +119,12 @@ fn the_files_are_as_0_3_0_writes_them() {
         },
     }}});
     let settings = settings(voice());
+    for device in settings.strips["voice"].devices.values() {
+        match device.values {
+            // A new one is a change of the files too.
+            Values::GainDb(_) | Values::Gate(_) | Values::Compressor(_) | Values::Plugin(_) => {}
+        }
+    }
     assert_eq!(serde_json::to_value(&settings).unwrap(), file);
     assert_eq!(serde_json::from_value::<Settings>(file).unwrap(), settings);
 }

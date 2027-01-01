@@ -208,6 +208,22 @@ mod tests {
     }
 
     #[test]
+    fn what_has_something_else_in_it_is_off_and_told() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("on.json");
+        // The second is what `'true' > on.json` makes in Windows PowerShell 5.1.
+        let utf16: Vec<u8> = "\u{feff}true\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for (text, reads) in [(&b"true\r\n"[..], true), (&utf16, false), (b"", false)] {
+            std::fs::write(&file, text).unwrap();
+            let (switch, on) = Switch::open(file.clone()).unwrap();
+            assert_eq!((on, switch.why().is_none()), (reads, reads), "{text:?}");
+        }
+    }
+
+    #[test]
     fn it_is_told_as_long_as_they_cannot_be_written() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path().join("data");
