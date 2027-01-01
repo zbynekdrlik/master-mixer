@@ -73,6 +73,19 @@ fn plug_ins_that_follow_each_other_are_one_chain() {
 }
 
 #[test]
+fn a_chain_is_passed_by_at_the_lowest_level_of_its_plug_ins() {
+    let at = |id: &str, db: &str| format!(r#"{{ id = "{id}", plugin = "P", without_db = {db} }}"#);
+    let site = voice(
+        &[&at("a", "-3"), &at("b", "-12"), &at("c", "-6"), GATE, EQ]
+            .map(|d| d as &str)
+            .join(", "),
+    );
+    let chains = chains(&site, &plain(&site), &[]);
+    let levels: Vec<f64> = chains.iter().map(|chain| chain.without_db).collect();
+    assert_eq!(levels, [-12.0, 0.0]);
+}
+
+#[test]
 fn a_chain_has_one_key() {
     let other = r#"{ id = "other", plugin = "Other", key = "hall@in" }"#;
     let site = voice(&format!("{FILTER}, {EQ}, {other}, {MORE}"));

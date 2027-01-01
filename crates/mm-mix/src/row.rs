@@ -9,12 +9,15 @@ use mm_site::{Device, Place, Sort, Strip, Tap};
 
 /// Plug-ins that the sound of a strip runs through one after the other. They live
 /// in one process, so the sound goes there and back once for all of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Chain {
     pub strip: String,
     pub plugins: Vec<Hosted>,
     /// Which of them has a second input, by its place.
     pub key: Option<usize>,
+    /// How loud the strip goes on without them, in dB. They are passed by together,
+    /// so it is the lowest of theirs.
+    pub without_db: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +86,7 @@ impl<'a> Row<'a> {
                                 name: name.clone(),
                                 state: state.clone(),
                             };
-                            row.host(&strip.id, hosted, device.key.as_ref(), is_cut);
+                            row.host(&strip.id, hosted, device, is_cut);
                             is_cut = false;
                         }
                     }
@@ -96,7 +99,8 @@ impl<'a> Row<'a> {
         row
     }
 
-    fn host(&mut self, strip: &str, plugin: Hosted, plugin_key: Option<&'a Tap>, is_cut: bool) {
+    fn host(&mut self, strip: &str, plugin: Hosted, device: &'a Device, is_cut: bool) {
+        let plugin_key = device.key.as_ref();
         if let Some(Link::Chain { chain, key }) = self.links.last_mut()
             && !is_cut
             && (key.is_none() || plugin_key.is_none())
@@ -104,6 +108,7 @@ impl<'a> Row<'a> {
             if plugin_key.is_some() {
                 (chain.key, *key) = (Some(chain.plugins.len()), plugin_key);
             }
+            chain.without_db = chain.without_db.min(device.without_db);
             chain.plugins.push(plugin);
             return;
         }
@@ -112,6 +117,7 @@ impl<'a> Row<'a> {
                 strip: strip.to_owned(),
                 plugins: vec![plugin],
                 key: plugin_key.map(|_| 0),
+                without_db: device.without_db,
             },
             key: plugin_key,
         });

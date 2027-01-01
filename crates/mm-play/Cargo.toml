@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+astack-core.workspace = true
 astack-graph.workspace = true
 astack-host.workspace = true
 clap = { version = "4", features = ["derive"] }

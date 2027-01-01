@@ -7,6 +7,9 @@ use crate::{Own, Place, Site, Sort, Source, Strip, StripKind, Tap};
 const RATES: [u32; 2] = [48_000, 96_000];
 const BLOCKS: [usize; 5] = [16, 32, 64, 128, 256];
 
+/// So low that it is as good as silence.
+const LOWEST_DB: f64 = -100.0;
+
 /// All that is wrong with a site.
 pub(crate) fn problems(site: &Site) -> Vec<String> {
     let mut problems = Vec::new();
@@ -80,6 +83,9 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
             (&device.key, &device.sort)
         {
             problems.push(format!("{who}: it has no second input for its key"));
+        }
+        if !(LOWEST_DB..=0.0).contains(&device.without_db) {
+            problems.push(format!("{who}: without_db goes from {LOWEST_DB} to 0"));
         }
     }
     problems

@@ -27,7 +27,7 @@ name = "Voice"
 kind = "input"
 card = [1]
 devices = [
-    { id = "filter", plugin = "astack-testplug", key = "hall@after-mute" },
+    { id = "filter", plugin = "astack-testplug", key = "hall@after-mute", without_db = -12 },
     { id = "eq", plugin = "astack-testplug" },
 ]
 
@@ -276,13 +276,19 @@ fn a_file_goes_on_for_its_tail() {
 fn sound_that_went_past_the_plug_ins_is_no_result() {
     let stage = Stage::new(0.5, 1.0);
     // In front of it is silence, so that the filter takes nothing out of it.
-    let sound = (0..4 * 128).map(|frame| if frame == 128 { CRASH as f32 } else { 0.0 });
+    let sound = (0..4 * 128).map(|frame| match frame {
+        0..128 => 0.0,
+        128 => CRASH as f32,
+        _ => 0.5,
+    });
     stage.wav_of("voice.wav", sound);
     let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
     assert!(error.contains("blocks went past them"), "{error}");
     // Nobody takes what was written for a result.
     assert!(!stage.path("out").exists());
-    assert!(stage.path("out.part").exists());
+    // The voice goes on without them, 12 dB lower.
+    let voice = stage.heard_in("out.part", "out-05.wav")[4 * 128 - 1];
+    assert!((voice - 0.5 * 10f32.powf(-0.6)).abs() < 1e-6, "{voice}");
 }
 
 #[test]

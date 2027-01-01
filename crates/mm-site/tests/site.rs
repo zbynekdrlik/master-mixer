@@ -184,6 +184,23 @@ fn a_device_is_a_plug_in_or_one_of_ours() {
 }
 
 #[test]
+fn only_a_plug_in_may_be_gone_and_nothing_gets_louder_then() {
+    let eq = "devices = [{ id = \"eq\", plugin = \"Pro-Q 4\" }]";
+    let at = |db: &str| eq.replace(" }]", &format!(", without_db = {db} }}]"));
+    for db in ["0.1", "-100.1", "nan", "-inf"] {
+        let words = "strip room, device eq: without_db goes from -100 to 0";
+        assert_eq!(problems(eq, &at(db)), [words], "{db}");
+    }
+    let site = Site::parse(&SMALL.replace(eq, &at("-12"))).unwrap();
+    let room = site.strips.iter().find(|strip| strip.id == "room").unwrap();
+    assert_eq!(room.devices[0].without_db, -12.0);
+    assert_eq!(
+        problems("own = \"limiter\"", "own = \"limiter\", without_db = -3"),
+        ["strip ceiling, device limit: only a plug-in may be gone"]
+    );
+}
+
+#[test]
 fn a_key_needs_a_second_input() {
     for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 1)] {
         let site = format!(

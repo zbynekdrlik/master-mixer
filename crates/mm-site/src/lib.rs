@@ -17,7 +17,7 @@ use std::fmt;
 pub use tap::{Place, Tap, TapError};
 
 /// What the mixer consists of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Site {
     pub name: String,
     /// Samples a second.
@@ -35,7 +35,7 @@ pub struct Site {
 
 /// An input or a bus: a beginning, a row of devices, and then pan, fader and
 /// mute, which every strip has.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Strip {
     /// What programs call it. It stays when the strip is renamed or moved.
     pub id: String,
@@ -68,13 +68,16 @@ pub enum Source {
 }
 
 /// A device in a strip.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     /// What programs call it, within its strip.
     pub id: String,
     pub sort: Sort,
     /// Where its second input takes its sound from.
     pub key: Option<Tap>,
+    /// How loud the strip goes on without the plug-in, when it is late or gone. A
+    /// microphone may howl without its filter at the level it has with it.
+    pub without_db: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

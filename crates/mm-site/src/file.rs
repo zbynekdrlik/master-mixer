@@ -46,6 +46,7 @@ struct DeviceLine {
     own: Option<Own>,
     plugin: Option<String>,
     key: Option<Tap>,
+    without_db: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -123,10 +124,17 @@ impl StripLines {
                     continue;
                 }
             };
+            if line.without_db.is_some() && matches!(sort, Sort::Own(_)) {
+                problems.push(format!(
+                    "strip {id}, device {}: only a plug-in may be gone",
+                    line.id
+                ));
+            }
             devices.push(Device {
                 id: line.id,
                 sort,
                 key: line.key,
+                without_db: line.without_db.unwrap_or(0.0),
             });
         }
         Strip {

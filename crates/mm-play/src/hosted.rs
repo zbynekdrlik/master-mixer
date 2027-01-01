@@ -51,7 +51,9 @@ pub fn open(
                 return Err(format!("{chain}: the file has {name}, not {}", plugin.name).into());
             }
         }
-        sound.push(DirectChain::enter(&door)?);
+        let mut inside = DirectChain::enter(&door)?;
+        inside.stand_in_at(astack_core::setting::gain(chain.without_db));
+        sound.push(inside);
         println!(
             "{}: {}, {} frames",
             chain.strip,
