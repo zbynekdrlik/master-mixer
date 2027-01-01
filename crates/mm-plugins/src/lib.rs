@@ -145,6 +145,7 @@ pub fn open(
                 let off = plugins.filter(|(_, plugin)| !plugin.on);
                 off.map(|(place, _)| place).collect()
             },
+            names: Vec::new(),
             variables: Vec::new(),
         };
         let (door, keeper) = Door::open(program, &plugins, &direct)

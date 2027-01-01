@@ -32,6 +32,8 @@ const KEY: &str = "a-key-that-may-do-everything";
 const LONG: Duration = Duration::from_secs(30);
 /// Every input hears 0.5, and the plug-in makes a quarter of it.
 const VOICE: f64 = -18.06;
+/// And this is heard when it is not there.
+const WITHOUT: f64 = -26.02;
 const BAND: f64 = -6.02;
 const SILENCE: f64 = f64::NEG_INFINITY;
 const COMPUTER_FILE: &str = "site/computer.toml";
@@ -980,6 +982,38 @@ async fn a_plug_in_that_cannot_be_loaded_is_told() {
     assert_eq!(hall.mixer.child(), Child::default());
     let status = hall.mixer.status();
     assert!(status.on && !status.plays, "{status:?}");
+}
+
+/// The others are heard, and it as soon as it is there.
+#[tokio::test]
+async fn one_plug_in_that_cannot_be_loaded_silences_only_itself() {
+    let stage = Stage::new();
+    let computer = std::fs::read_to_string(stage.path(COMPUTER_FILE)).unwrap();
+    let file = computer.rsplit('\'').nth(1).unwrap();
+    let away = format!("{file}-away");
+    std::fs::rename(file, &away).unwrap();
+    let mut hall = Hall::new(&stage).await;
+    // The voice at the level that the set-up file has for that.
+    hall.hand.until_heard(WITHOUT, BAND).await;
+    let eq = |state: &State| state.at["voice"].devices["eq"].state.clone();
+    let why = |state: &State| match eq(state) {
+        DeviceState::PassedBy(why) => why.starts_with("they cannot be loaded: "),
+        _ => false,
+    };
+    hall.hand.until("it is told", why).await;
+    assert_eq!(
+        status(&hall.address).await["passed_by"],
+        serde_json::json!(["voice"])
+    );
+    std::fs::rename(&away, file).unwrap();
+    hall.hand
+        .until("it runs", |state| eq(state) == DeviceState::Runs)
+        .await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    assert_eq!(
+        status(&hall.address).await["passed_by"],
+        serde_json::json!([])
+    );
 }
 
 #[tokio::test]
