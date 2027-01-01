@@ -17,6 +17,7 @@ astack-host.workspace = true
 mm-mix = { path = "../mm-mix" }
 mm-site = { path = "../mm-site" }
 thiserror = "2"
+tracing = "0.1"
 
 [dev-dependencies]
 astack-testplug.workspace = true

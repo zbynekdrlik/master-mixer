@@ -28,6 +28,7 @@ fn main() -> ExitCode {
     // One after the other: each one starts a process.
     sound_goes_through_and_is_counted();
     every_strip_has_its_own_chain();
+    each_plug_in_is_switched_by_itself();
     what_is_not_there_is_told();
     println!("ok");
     ExitCode::SUCCESS
@@ -48,6 +49,7 @@ fn chain(name: &str) -> Chain {
             }
             .to_state(),
         ),
+        on: true,
     };
     Chain {
         strip: "voice".to_owned(),
@@ -159,6 +161,60 @@ fn every_strip_has_its_own_chain() {
         std::thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(crashed, "band");
+}
+
+fn each_plug_in_is_switched_by_itself() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut voice = chain("astack-testplug");
+    voice.plugins[0].on = false;
+    // Two chains of one strip, as sound is taken from between them.
+    let behind = Chain {
+        plugins: vec![Hosted {
+            device: "more".to_owned(),
+            ..voice.plugins[1].clone()
+        }],
+        ..voice.clone()
+    };
+    let chains = [voice, behind];
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let files = [("astack-testplug".to_owned(), file)];
+    let plugins = open(&std::env::current_exe().unwrap(), &chains, &files, &site()).unwrap();
+    let mut inside = enter(&chains, &plugins.doors()).unwrap();
+    let mut play = || {
+        [0, 1].map(|nth: usize| {
+            let (sound, chain): (_, &mut DirectChain) = ([0.8; BLOCK], &mut inside[nth]);
+            chain.hand([&sound, &sound], [&[], &[]]);
+            let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+            chain.take([&mut left, &mut right], Instant::now() + LONG);
+            left[BLOCK - 1]
+        })
+    };
+    let is = |heard: [f64; 2], wanted: [f64; 2]| {
+        let mut both = heard.iter().zip(wanted);
+        both.all(|(heard, wanted)| (heard - wanted).abs() < 1e-6)
+    };
+    let mut until = |wanted| {
+        let end = Instant::now() + LONG;
+        loop {
+            let heard = play();
+            if is(heard, wanted) {
+                return;
+            }
+            assert!(Instant::now() < end, "{heard:?} {wanted:?}");
+        }
+    };
+    until([0.2, 0.2]);
+    assert!(plugins.switch("voice", "filter", true));
+    until([0.1, 0.2]);
+    assert!(plugins.switch("voice", "more", false) && plugins.switch("voice", "eq", false));
+    until([0.4, 0.8]);
+    for (strip, device) in [("band", "eq"), ("voice", "gate")] {
+        assert!(!plugins.switch(strip, device, true), "{strip} {device}");
+    }
+    // At the end none of them works any more, and each one is passed by.
+    drop(plugins);
+    let heard = play();
+    assert!(is(heard, [0.08, 0.08]), "{heard:?}");
 }
 
 fn what_is_not_there_is_told() {

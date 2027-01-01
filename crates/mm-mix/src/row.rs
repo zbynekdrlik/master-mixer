@@ -29,6 +29,8 @@ pub struct Hosted {
     /// What the plug-in calls itself.
     pub name: String,
     pub state: PluginState,
+    /// One that is off works all the same, so it can be switched on while it plays.
+    pub on: bool,
 }
 
 impl fmt::Display for Chain {
@@ -71,7 +73,7 @@ pub(crate) struct Row<'a> {
 
 impl<'a> Row<'a> {
     /// `tapped` are the devices behind which somebody takes sound: a chain ends
-    /// there. A plug-in that is switched off is not hosted.
+    /// there.
     pub fn new(strip: &'a Strip, settings: &'a StripSettings, tapped: &BTreeSet<&str>) -> Self {
         let mut row = Self {
             links: Vec::new(),
@@ -82,15 +84,14 @@ impl<'a> Row<'a> {
             if let Some(set) = settings.devices.get(&device.id) {
                 match (&device.sort, &set.values) {
                     (Sort::Plugin(name), Values::Plugin(state)) => {
-                        if set.on {
-                            let hosted = Hosted {
-                                device: device.id.clone(),
-                                name: name.clone(),
-                                state: state.clone(),
-                            };
-                            row.host(&strip.id, hosted, device, is_cut);
-                            is_cut = false;
-                        }
+                        let hosted = Hosted {
+                            device: device.id.clone(),
+                            name: name.clone(),
+                            state: state.clone(),
+                            on: set.on,
+                        };
+                        row.host(&strip.id, hosted, device, is_cut);
+                        is_cut = false;
                     }
                     _ => row.links.push(Link::Own { device, set }),
                 }

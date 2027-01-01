@@ -478,7 +478,7 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         vec![of("voice", device("gate", true, Values::Gate(gate)))],
         vec![of("voice", device("comp", true, Values::Compressor(comp)))],
         vec![of("voice", device("comp", false, Values::Compressor(comp)))],
-        // It is not the mixer's to change.
+        // It is not the mixer's to change: whoever hosts the plug-in switches it.
         vec![of(
             "voice",
             device("eq", false, Values::Plugin(PluginState(vec![7]))),
@@ -500,20 +500,14 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         set.change(&site, step).unwrap();
         changed.controls.change(step).unwrap();
         play(&mut changed, REST * (nth as u64 + 1), REST, &sound);
-        let mut made = mixer(&site, &before, &[], &[1.0]);
-        if nth != 6 {
-            made = mixer(&site, &set, &[], if nth < 6 { &[1.0] } else { &[] });
-        }
+        let mut made = mixer(&site, &set, &[], &[1.0]);
         play(&mut made, 0, REST, &sound);
         let (now, wanted) = (heard(&changed), heard(&made));
         let is_same = now
             .iter()
             .zip(&wanted)
             .all(|(a, b)| (a.1 - b.1).abs() < 1e-6);
-        assert!(
-            nth == 6 || is_same,
-            "step {nth}: {now:?} and not {wanted:?}"
-        );
+        assert!(is_same, "step {nth}: {now:?} and not {wanted:?}");
         assert_eq!(now == last, nth == 6, "step {nth}: {now:?} after {last:?}");
         last = now;
     }

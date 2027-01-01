@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use wstack_mixer::follow::{Live, NotDone, Surface};
 use wstack_mixer::{
-    DeviceState, End, Frame, Level, Reason, Rule, State, Use, Value, What, Wish, Wishes, Write,
+    DeviceState, End, Frame, Level, Rule, State, Use, Value, What, Wish, Wishes, Write,
 };
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_mm-mixer");
@@ -267,13 +267,6 @@ impl Hand {
         };
         let heard = timeout(LONG, heard).await;
         assert!(heard.is_ok(), "{voice} and {band} wanted: {last:?}");
-    }
-}
-
-fn why(answer: Result<Vec<usize>, NotDone>) -> (Reason, String) {
-    match answer {
-        Err(NotDone::Refused(why)) => (why.code, why.message),
-        other => panic!("{other:?}"),
     }
 }
 
@@ -523,32 +516,35 @@ async fn every_place_can_be_heard_at_once() {
 }
 
 #[tokio::test]
-async fn a_step_is_done_whole_or_as_far_as_it_goes() {
+async fn a_plug_in_is_switched_while_it_plays_and_stays_so() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
     let hand = &mut hall.hand;
     hand.until_heard(VOICE, BAND).await;
-    // The list does not say that this cannot be, so the mixer finds it out.
-    let step = || vec![("band", What::Mute(true)), ("voice", device("eq", false))];
-    let (code, message) = why(hand.set(Rule::All, step()).await);
-    assert_eq!(code, Reason::Cannot);
-    let told = "a plug-in cannot be switched while it plays";
-    assert!(
-        message.starts_with("write 1: ") && message.ends_with(told),
-        "{message}"
-    );
-    assert_eq!(hand.state().at["band"].mute, Some(Value::is(false)));
-    hand.all(vec![("voice", What::Mute(true))]).await;
-    hand.until_heard(SILENCE, BAND).await;
-    let end = Instant::now() + LONG;
-    while !stage.settings().strips["voice"].muted {
-        assert!(Instant::now() < end);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!stage.settings().strips["band"].muted);
-    assert_eq!(hand.set(Rule::Each, step()).await, Ok(vec![1]));
-    hand.until_heard(SILENCE, SILENCE).await;
-    assert_eq!(hand.state().at["voice"].devices["eq"].on, Value::is(true));
+    // Both at once, and the answer says how it is then.
+    hand.all(vec![
+        ("band", What::Mute(true)),
+        ("voice", device("eq", false)),
+    ])
+    .await;
+    let eq = |hand: &Hand| {
+        let eq = hand.state().at["voice"].devices["eq"].clone();
+        (eq.on, eq.state)
+    };
+    assert_eq!(eq(hand), (Value::by(false, "test"), DeviceState::Runs));
+    // It makes a quarter of it.
+    hand.until_heard(BAND, SILENCE).await;
+    signal(hall.mixer.child().process.unwrap(), "-KILL");
+    hall.until_child("another one", |child| child.starts == 2)
+        .await;
+    hall.hand.until_heard(BAND, SILENCE).await;
+    hall.end().await;
+    assert!(!stage.settings().strips["voice"].devices["eq"].on);
+
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(BAND, SILENCE).await;
+    hall.hand.all(vec![("voice", device("eq", true))]).await;
+    hall.hand.until_heard(VOICE, SILENCE).await;
 }
 
 #[tokio::test]

@@ -113,7 +113,7 @@ pub fn fader_db(level: Level) -> Option<f64> {
 }
 
 /// What a write changes.
-pub fn change(site: &Site, settings: &Settings, write: &Write) -> Result<Change, No> {
+pub fn change(settings: &Settings, write: &Write) -> Result<Change, No> {
     use wstack_mixer::What as Wanted;
 
     let what = match &write.what {
@@ -122,12 +122,6 @@ pub fn change(site: &Site, settings: &Settings, write: &Write) -> Result<Change,
         Wanted::Trim(db) => What::TrimDb(*db),
         Wanted::Pan(pan) => What::Pan(*pan),
         Wanted::Device { device, on } => {
-            let strip = site.strip(&write.strip);
-            let mut devices = strip.into_iter().flat_map(|strip| &strip.devices);
-            let sort = devices.find(|one| one.id == *device).map(|one| &one.sort);
-            if let Some(Sort::Plugin(_)) = sort {
-                return Err(cannot("a plug-in cannot be switched while it plays"));
-            }
             let strip = settings.strips.get(&write.strip);
             let set = strip.and_then(|strip| strip.devices.get(device));
             let mut set = set.ok_or_else(|| cannot("it is not there"))?.clone();

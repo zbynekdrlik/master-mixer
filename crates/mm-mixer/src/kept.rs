@@ -66,3 +66,29 @@ fn write(mut keep: Keep, changed: &Receiver<Settings>) {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use wstack_keep::Pace;
+
+    use super::*;
+
+    #[test]
+    fn the_last_settings_are_in_the_file_at_the_end() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.json");
+        let pace = Pace {
+            rest: QUIET,
+            most: QUIET,
+        };
+        let (keep, _) = Keep::open::<Settings>(file.clone(), pace).unwrap();
+        let kept = Kept::new(keep).unwrap();
+        let settings = Settings::default();
+        kept.changed(&settings);
+        drop(kept);
+        let written = std::fs::read(file).unwrap();
+        let written: Settings = serde_json::from_slice(&written).unwrap();
+        assert_eq!(written, settings);
+    }
+}

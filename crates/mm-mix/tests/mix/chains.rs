@@ -143,19 +143,14 @@ fn a_chain_ends_where_somebody_takes_its_sound() {
 }
 
 #[test]
-fn a_plug_in_that_is_off_is_not_hosted() {
+fn a_plug_in_that_is_off_is_hosted_so_that_it_can_be_switched_on() {
     let site = voice(&format!("{FILTER}, {EQ}, {MORE}"));
     let mut settings = plain(&site);
     device(&mut settings, "voice", "eq").on = false;
-    assert_eq!(
-        said(&site, &settings, &[]),
-        [("voice: Filter, More".to_owned(), Some(0))]
-    );
-    // Behind it the sound is taken all the same.
-    let also = ["voice@behind eq".parse().unwrap()];
-    assert_eq!(said(&site, &settings, &also).len(), 2);
-    for id in ["filter", "more"] {
-        device(&mut settings, "voice", id).on = false;
-    }
-    assert_eq!(said(&site, &settings, &also), []);
+    let chains = chains(&site, &settings, &[]);
+    let plugins: Vec<_> = (chains.iter().flat_map(|chain| &chain.plugins))
+        .map(|plugin| (plugin.device.as_str(), plugin.on))
+        .collect();
+    assert_eq!(chains.len(), 1);
+    assert_eq!(plugins, [("filter", true), ("eq", false), ("more", true)]);
 }

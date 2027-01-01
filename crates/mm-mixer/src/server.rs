@@ -12,7 +12,7 @@ use mm_site::{Site, Tap};
 use mm_sound::{FromSound, Start, ToSound};
 use tokio::sync::mpsc::UnboundedReceiver;
 use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
-use wstack_mixer::{DeviceState, End, Reason, Rule, Value, Write};
+use wstack_mixer::{DeviceState, End, Reason, Value, Write};
 
 use crate::due::{after, is_due};
 use crate::kept::Kept;
@@ -227,41 +227,39 @@ impl Server {
     fn step(&mut self, step: Step, child: &Child) {
         let before = self.settings.clone();
         let mut changes = Vec::new();
-        let mut each = Vec::new();
         for (place, write) in step.writes.iter().enumerate() {
             match self.make(write) {
-                Ok(change) => {
-                    changes.push(change);
-                    each.push(Ok(write.what.clone()));
-                }
-                Err(no) if step.rule == Rule::All => {
-                    tracing::warn!(by = step.by, why = no.message, "a step was refused");
+                Ok(change) => changes.push(change),
+                // What cannot be is refused by the list already, so this is a mistake of
+                // ours, and nothing of it is done.
+                Err(no) => {
+                    tracing::error!(by = step.by, why = no.message, "a step was refused");
                     self.settings = before;
                     return step.refused(place, &no);
-                }
-                Err(no) => {
-                    let (strip, why) = (&write.strip, &no.message);
-                    tracing::warn!(by = step.by, strip, why, "a write was refused");
-                    each.push(Err(no));
                 }
             }
         }
         for change in &changes {
             tracing::info!(by = step.by, strip = change.strip, what = ?change.what, "set");
-            if let What::FaderDb(_) = change.what {
-                self.ramps.end(&change.strip);
+            match &change.what {
+                What::FaderDb(_) => self.ramps.end(&change.strip),
+                // The sound passes over those that are plug-ins.
+                What::Device { id, set } => {
+                    self.plugins.switch(&change.strip, id, set.on);
+                }
+                _ => {}
             }
         }
         if !changes.is_empty() {
             child.say(ToSound::Change(changes));
             self.kept.changed(&self.settings);
         }
-        step.answered(each);
+        step.done();
     }
 
     /// Changes the settings as a write wants it.
     fn make(&mut self, write: &Write) -> Result<Change, No> {
-        let change = desk::change(&self.site, &self.settings, write)?;
+        let change = desk::change(&self.settings, write)?;
         let done = (self.settings).change(&self.site, std::slice::from_ref(&change));
         done.map(|()| change).map_err(|problems| No {
             code: Reason::Failed,
@@ -419,20 +417,25 @@ mod tests {
     use std::path::Path;
 
     use tokio::time::timeout;
-    use wstack_mixer::What as Wanted;
     use wstack_mixer::follow::Surface;
     use wstack_mixer::serve::Keys;
+    use wstack_mixer::{Rule, What as Wanted};
 
     use super::*;
 
     const LONG: Duration = Duration::from_secs(10);
 
     fn setup(folder: &Path, program: &Path) -> Setup {
-        let set_up = "name = \"Test\"\nrate = 48000\nblock = 256\n\
-            [[strip]]\nid = \"voice\"\nname = \"Voice\"\nkind = \"input\"\ncard = [1]\n";
-        std::fs::write(folder.join("hall.toml"), set_up).unwrap();
-        let settings =
-            r#"{"strips":{"voice":{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{}}}}"#;
+        let strips = ["voice", "band"];
+        let of = |id| {
+            format!("[[strip]]\nid = \"{id}\"\nname = \"{id}\"\nkind = \"input\"\ncard = [1]\n")
+        };
+        let set_up = "name = \"Test\"\nrate = 48000\nblock = 256\n".to_owned();
+        std::fs::write(folder.join("hall.toml"), set_up + &strips.map(of).concat()).unwrap();
+        let of = |id| {
+            format!(r#""{id}":{{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{{}}}}"#)
+        };
+        let settings = format!(r#"{{"strips":{{{}}}}}"#, strips.map(of).join(","));
         std::fs::write(folder.join("settings.json"), settings).unwrap();
         Setup {
             program: program.to_owned(),
@@ -487,6 +490,32 @@ mod tests {
         let late = timeout(LONG, jobs.recv()).await.unwrap().unwrap();
         server.work(late, &none);
         assert!(server.settings.strips["voice"].muted);
+    }
+
+    #[tokio::test]
+    async fn a_step_that_cannot_be_is_not_done_at_all() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, mut jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new(""))).unwrap();
+        let surface = surface(&server.desk).await;
+        let listed = timeout(LONG, jobs.recv()).await.unwrap();
+        assert!(matches!(listed, Some(Job::List(_))), "{listed:?}");
+        // The list has it, and the settings do not: no surface can bring that about.
+        server.settings.strips.remove("band");
+        let before = server.settings.clone();
+        let writes = ["voice", "band"].map(|strip| Write {
+            strip: strip.into(),
+            what: Wanted::Mute(true),
+        });
+        let none = Child::Comes(Instant::now());
+        for rule in [Rule::All, Rule::Each] {
+            let (answer, ()) = tokio::join!(
+                surface.set(server.list, "test", rule, writes.to_vec()),
+                async { server.work(jobs.recv().await.unwrap(), &none) }
+            );
+            assert!(answer.is_err(), "{rule:?}: {answer:?}");
+            assert_eq!(server.settings, before, "{rule:?}");
+        }
     }
 
     /// It says nothing. What is said to it comes into `heard` in the folder.
