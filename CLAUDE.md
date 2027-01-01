@@ -13,6 +13,15 @@ The owner's rule: what two projects need is kept in one place. Before a part is 
 
 A part that is missing there is asked for there by a ticket; a part written here that another project needs moves there, and the copy here is deleted.
 
+## What the owner decided (1.1.2027, #1)
+
+- **The bought plug-ins stay.** No step away from one that is in the set (Pro-Q 4, true:level) without the owner's explicit approval for that very plug-in, on Windows or on Linux. Don't propose our own equaliser in its place.
+- The first phase runs on `win-ableton-foh` in the master Ableton's place, through the Yamaha card. A Linux computer comes later, then with `dstack`'s low-delay profile as in iemmixer, not `dlink`.
+- What the set can do and is not in use today is used at events: it is postponed with a ticket, never dropped.
+- Ableton is the way back for one or two events, then it is no longer used.
+
+The design: `docs/design.md`.
+
 ## Where the current state is described
 
 - What the master Ableton does, how it is driven, its lock: zbynekdrlik/fohmixer (`CLAUDE.md` and the rules it names), zbynekdrlik/dcontroller (the lock "Master Ableton", names, bookings, the plan of events).

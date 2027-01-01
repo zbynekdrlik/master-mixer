@@ -1,120 +1,113 @@
-# The first version of master-mixer
+# master-mixer: the design
 
-Draft of 1 January 2027, waiting for the owner's word. No code is written before it. Assignment, findings and the answers of the linked projects: ticket 1.
+Approved by the owner on 1 January 2027 with changes, which are worked in here (ticket 1, the last ROZHODNUTÉ). Findings and the answers of the linked projects are on ticket 1 too.
 
 ## 1. What it is
 
-A program in the place of the master Ableton Live at the front of house: it takes the microphones, the band's mix, the computer graphics and the outside console, mixes them, and sends the sound to the loudspeakers and to everybody who takes it today. fohmixer stays the surface; nobody works at the mixer itself.
+A program in the place of the master Ableton Live at the front of house. fohmixer stays the surface.
 
-Measure of success: the hall sounds as before, the microphones are not later than today, and no fault of one program makes the hall silent.
-
-## 2. What stays and what goes
-
-Counted from the set, the connections and 14 service days of fohmixer's log (8.11. to 31.12.2026).
-
-| Stays | Why |
-|---|---|
-| four hand-held microphones: trim, dfb, equaliser, gate, compressor, fader | dfb is wanted on all four (fohmixer's ticket 372) |
-| computer graphics, band, outside console | the hall's sources |
-| the sum with its fader, the room's equaliser with its choice of place, loudspeakers, subwoofer | in use in every service |
-| the ceiling's feed with its compressors and limiter, taken before the sum's fader | in use; also feeds the wall's songs |
-| direct outputs of microphones and computer graphics, the sync feed | smixer, the presenter's computer, the intercom, the in-ear mixer take them |
-| the review player, the pilot tone, listening, REC VOICE, loudness | fohmixer and dasio need them |
-
-| Goes | Why |
-|---|---|
-| nine backing tracks | switched off in the set |
-| the second computer-graphics way | last moved in the middle of November |
-| reverb of the third microphone | muted |
-| interpreters' feed, ears' feed, two stereo ways to stream and ears, solo outputs | no receiver now, and none in any saved scene |
-| second device chains of the microphones, nine MIDI assignments | switched off; no controller left |
-
-What goes is not built. It can come later by a ticket.
-
-## 3. Where it runs
-
-**Proposed: a Linux computer of its own, as iemmixer's.** The owner decides (asked on 1.1.2027).
-
-| | Own Linux computer | The hall's Windows computer |
+| | First phase | Later |
 |---|---|---|
-| Delay to the rack without dfb | 1.0 to 1.33 ms, as iemmixer today | 3.6 ms, as today |
-| With dfb | about 4 ms, calculated | about 4.9 ms, as today |
-| Processors | its own | none free beside two Lives |
-| One computer fails | Ableton on the other one is the spare | the hall and the band are silent together |
-| Pro-Q 4 | no | possible |
-| Cost | one computer, stronger than iemmixer's four cores | none |
+| Computer | the hall's Windows computer; the master Ableton is switched off | a Linux computer of its own |
+| Sound in and out | the Yamaha card through ASIO, as Ableton today | Dante inside the program with `dstack`'s low-delay profile, as iemmixer; not `dlink`, which is slower |
+| Bought plug-ins | the same as today | the same, under Wine, as smixer has proved |
 
-The type of computer is proposed after dfb has measured four microphones at once.
+**The owner's conditions**
 
-## 4. Two processes
+1. No step away from a bought plug-in that is in the set without the owner's explicit approval, in any phase.
+2. What the set can do and is not in use today is postponed, never dropped: it is used at events, the nearest in a few months.
+3. A short silence when the mixer fails is acceptable.
+4. Ableton is the way back for one or two events at most. Once the mixer is confirmed, the master Ableton is no longer used.
 
-```
-Dante  ->  [ desk-io: the Dante device, the emergency sum ]  ->  Dante
-                     |  blocks over shared memory  ^
-                     v                             |
-           [ engine: graph, equalisers, dynamics, dfb ]  <->  [ server: protocol, log, page ]
-```
+From 2 and 4 follows: everything postponed is in master-mixer before the first event that needs it, as there is no Ableton to fall back on then.
 
-- **desk-io** is small and changes rarely. It owns the Dante device, hands each block to the engine and waits for the answer until a deadline, never on a lock.
-- **The emergency sum** is computed in every block, so the change to it is a short fade between two ready signals. It has the last levels and mutes, the fixed part of the equalisers, and a lower level for each microphone that had dfb: without the filter the same gain could howl.
-- **The engine** does all the rest. A new version starts beside the old one and takes over at a block's edge.
-- **The server** speaks the protocol with fohmixer and writes every move with who made it.
+## 2. What the first phase has, and what comes after it
 
-The owner's rule for Dante (1.11.2026) is that each application carries its device in its own process. This is one application of two processes and a departure from the letter of that rule; it is named here so that the owner decides it.
-
-| What fails | What the hall hears |
+| At the change-over | Why |
 |---|---|
-| the engine crashes or is exchanged | a short fade to the emergency sum and back; microphones, band and graphics go on |
-| the server or the network to the tablet | nothing; the levels stay |
-| desk-io | silence of 2 to 2.3 s with our own receivers by dstack's code, about 8 s when a receiver's first try is missed; bought receivers not measured |
-| the whole computer | silence until dcontroller's scene moves the receivers to Ableton's card; the gap is not measured |
+| four hand-held microphones: trim, dfb, Pro-Q 4, gate, compressor, fader | every service |
+| computer graphics, band, outside console | the hall's sources |
+| the sum, the room's Pro-Q 4 with its choice of place, loudspeakers, subwoofer with its Pro-Q 4 | every service |
+| the ceiling's feed with its compressors and limiter, taken before the sum's fader | every service; the wall's songs take it too |
+| direct outputs of microphones and computer graphics, the sync feed | smixer, the presenter's computer, the intercom, the in-ear mixer take them |
+| review player, pilot tone, listening, REC VOICE, loudness | fohmixer and dasio need them |
 
-## 5. Which part comes from where
+| Postponed, before the event that needs it | |
+|---|---|
+| backing tracks | played from the mixer |
+| second computer-graphics way | |
+| reverb on a microphone | Live's own device today, so it needs a replacement; which one is the owner's choice |
+| interpreters' feed, ears' feed with its Pro-Q 4 | |
+| stereo ways to stream and ears, solo outputs | |
+
+## 3. Programs of the first phase
+
+```
+Yamaha card -> [ mixer: card, graph, dynamics ] -> Yamaha card
+                    |  the same block  ^
+                    v                  |
+      [ a process for each chain of plug-ins: dfb, Pro-Q 4 ]
+
+      [ server: protocol with fohmixer, log, page, plug-in windows, starts the others ]
+```
+
+- **The mixer** opens the card with `dstack-asio` and does nothing else but the sound. It starts no process of its own, as a driver may take that badly; the server does.
+- **A chain of plug-ins** lives in a process of its own and gets its sound and gives it back **within the same block**. smixer's host adds four blocks today, but the library under it, as smixer changed it, can already wait for a quantum without adding any (`latency` 0 and `patience`, `vendor/README.md` there). It has to be measured on Windows at 128 samples.
+- **A chain that is late or has crashed** is passed by, at a lower level for a microphone: without dfb and the equaliser the same gain could howl. It is started again beside the sound.
+- **dfb is hosted as the plug-in it is today,** the very file that was judged in the hall, with the loudspeakers' feed as its second input. It becomes a library when the mixer moves to Linux.
+- **The mixer itself crashes:** silence until it runs again; the server starts it at once with the last settings. How long that is, and whether the card's driver opens again at once, is measured in the empty hall.
+
+Left out on purpose: a second engine and an emergency sum. The owner accepts a short silence, so they would be parts nobody asked for.
+
+## 4. Delay
+
+As today: 128 samples at 96 kHz, 3.33 ms in and out by the driver's figure, one step of 1.33 ms more with dfb. Every path is as short as it can be and nobody waits for the slowest. A path that grows fails a check, as in iemmixer.
+
+## 5. Processors
+
+With the master Ableton switched off its processors 8 to 15 are free, and the mixer takes them. The band's Ableton, dasio and the network keep theirs. Before any change of processors on that computer its history is read.
+
+## 6. Which part comes from where
 
 | Part | From | State |
 |---|---|---|
-| graph: inputs, buses, outputs at a named place, "each as early as it can" | astack, new crate; smixer is its second user | new |
-| equaliser: 13 bands, steep cuts, high cut, dynamic bands | astack-eq | to be extended |
-| gate, compressor, limiter | astack-dynamics, measured against Live's | there |
-| multiband and glue compressor (ceiling only) | astack-dynamics | new |
-| loudness, pan, delay, ramps | astack | there |
-| dfb | dfb as a library at a fixed version | dfb moves the parts around `dfb-core` into a crate |
-| Dante device | dstack, its low-latency profile | there |
-| shared memory between two processes | dasio's crate `shm` | there for Windows; for Linux to be added, and where it lives to be agreed |
-| isolated processors, real-time kernel, read-only system, watch over a stalled engine | iemmixer's provisioning | there; to be shared, not copied |
-| protocol between a surface and a mixer | wstack, new crate; agreed with fohmixer on ticket 1 | new |
-| listening, login, HTTPS, look, state | wstack | there |
-| recorder and comparison of two mixes | smixer (`sx-record`) | there |
-| names, connections, lock, scenes | dcontroller | there |
-| **written here** | desk-io, the emergency sum, the set-up file, the server's glue, the page with state and version | new |
+| ASIO host for the card | `dstack-asio` | there |
+| hosting of plug-ins, each chain in a process, and their windows on a page | astack; today `sx-host` and `sx-window` in smixer | to be moved there; new: within the block, a second input |
+| graph: inputs, buses, outputs at a named place, "each as early as it can" | astack; smixer is its second user | new |
+| gate, compressor, limiter | `astack-dynamics`, measured against Live's | there |
+| glue and multiband compressor (ceiling) | `astack-dynamics`, measured against Live's | new: they are Live's own and cannot leave it |
+| loudness, pan, ramps, meters | astack | there |
+| protocol between a surface and a mixer | wstack; agreed with fohmixer on ticket 1 | new |
+| listening, login, HTTPS, look, state, tray | wstack | there |
+| recorder and comparison of two mixes | `sx-record` in smixer | there |
+| names, connections, lock, plan of events | dcontroller | there; nothing of it changes, as the card stays |
+| **at home** | the mixer as a program, the server, the set-up file, the import of today's settings from the set | new |
 
-`sx-host` is not used: a plug-in's chain adds four blocks. Nothing of Live is imitated.
+Nothing of Live is imitated.
 
-## 6. Delay
+## 7. Settings
 
-Each path is as short as it can be and nobody waits for the slowest. Block size 16, 32 or 64 samples at 96 kHz, chosen by measuring the change between the two processes. dfb works in steps of 128 samples in threads of its own and costs 2.67 ms in such blocks. A guard in CI and on the computer fails when a path grows, as in iemmixer.
+The set-up file says what there is (strips, outputs, chains), never how it is set. Settings are saved as they change, survive a crash, and begin once with an import from the set: levels, the plug-ins' own states, the dynamics. Both files are site data and stay outside this repository. Every move is logged with who made it.
 
-## 7. The trial and the way back
+## 8. The change-over
 
-1. **On recordings.** The same recorded inputs through both mixers, compared in numbers per output.
-2. **Along, unheard.** The computer receives the same inputs and the old mixer's outputs during whole services; nobody subscribes to it. The day before, dcontroller reads whether the senders have flows free.
-3. **In the empty hall,** under dcontroller's lock: a scene moves the receivers there and back, and the gap is measured. Engine, desk-io and computer are stopped on purpose.
-4. **A service,** with Ableton running beside it as the spare. The way back is one scene.
-5. **The end of the spare** is the owner's decision, after several services.
+1. **On recordings.** The same recorded inputs through Ableton and through the mixer, every output compared in numbers.
+2. **In the empty hall,** under dcontroller's lock `master-live`: Ableton is closed, the mixer opens the card. All ways are checked, a plug-in and the mixer are crashed on purpose, fohmixer drives it, and Ableton is brought back once to know how long that takes.
+3. **One or two events** with Ableton closed but ready.
+4. **Confirmed by the owner:** the master Ableton is no longer used.
 
-How the spare keeps the present levels (fohmixer writing each move to both) is to be agreed with fohmixer before step 4.
+Running along unheard during a service, as smixer did, is left out: whether two programs can hold the card at once is not known, and its driver is fragile at opening (dasio on ticket 1).
 
-## 8. What is not known yet
+## 9. What is not known yet
 
-- The load of four dfb at once (dfb measures it).
-- The change between two processes in time at 16, 32 and 64 samples.
-- How soon the rack and the in-ear mixer ask again after a break, and whether they hold 0.25 ms from this computer as they do from iemmixer's.
-- The gap when a scene moves the receivers.
-- Whether our equaliser equals Pro-Q 4's dynamic bands closely enough; the comparison on recordings tells.
+- Whether all chains return within a block of 128 samples on that computer, with four dfb at once.
+- Whether Pro-Q 4's licence holds for the account the mixer runs under.
+- How long the silence is after a crash, and whether the driver opens again.
 
-## 9. Rejected
+## 10. Rejected
 
-- One program with smixer, or a copy of its engine: ticket 1, the decision of 1.1.2027.
-- Plug-ins in processes of their own on the way to the loudspeakers: 5.3 ms at 128 samples.
-- A second computer that takes over by itself: a receiver follows a device's name and address, so it has to be subscribed anew.
+- An equaliser of ours in place of Pro-Q 4: refused by the owner, 1.1.2027.
+- A Linux computer of its own at once: refused by the owner for the first phase, 1.1.2027.
+- Plug-ins inside the mixer's process: one crash would silence the hall, and the host in use cannot do it.
+- One program with smixer, or a copy of its engine: ticket 1, the first ROZHODNUTÉ.
 - Imitating Live for fohmixer: smixer did and is removing it.
