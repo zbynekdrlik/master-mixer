@@ -8,7 +8,7 @@ use astack_loudness::LoudnessWindow;
 use mm_mix::{Controls, Listeners};
 use mm_site::Tap;
 
-use crate::wire::{FromSound, Heard, Loud};
+use crate::wire::{FromSound, Heard, Loud, Wanted};
 
 /// How often loudness is told. Surfaces get it 5 times a second.
 const TELLS: Duration = Duration::from_millis(200);
@@ -75,6 +75,7 @@ impl Now {
 /// The frames of a place since it is listened to.
 #[derive(Debug, Default)]
 struct Count {
+    wish: u64,
     /// Those that did not come count too: a number always says when it was.
     frames: u64,
     /// For how many there was no room by then, ever.
@@ -110,22 +111,23 @@ impl Listening {
 
     /// Listens to these places and to no other. One that is heard already goes on
     /// without a hole.
-    pub fn want(&mut self, controls: &mut Controls, wanted: &[Tap]) {
-        for tap in wanted {
-            if self.sounds.iter().all(|sound| sound.at != *tap) {
-                tracing::error!(%tap, "there is nothing to hear");
+    pub fn want(&mut self, controls: &mut Controls, wanted: &[Wanted]) {
+        for Wanted { at, .. } in wanted {
+            if self.sounds.iter().all(|sound| sound.at != *at) {
+                tracing::error!(%at, "there is nothing to hear");
             }
         }
         for (nth, sound) in self.sounds.iter_mut().enumerate() {
-            let is_wanted = wanted.contains(&sound.at);
-            if is_wanted == sound.count.is_some() {
+            let wanted = wanted.iter().find(|wanted| wanted.at == sound.at);
+            if wanted.is_some() == sound.count.is_some() {
                 continue;
             }
-            if let Err(error) = controls.listen(nth, is_wanted) {
+            if let Err(error) = controls.listen(nth, wanted.is_some()) {
                 tracing::error!(%error, "a listener does not take that");
                 continue;
             }
-            sound.count = is_wanted.then(|| Count {
+            sound.count = wanted.map(|wanted| Count {
+                wish: wanted.wish,
                 lost: controls.unheard(nth),
                 ..Count::default()
             });
@@ -148,11 +150,13 @@ impl Listening {
             let samples = self.room.get(..samples).unwrap_or_default();
             if let Some(count) = &mut sound.count {
                 let unheard = controls.unheard(nth);
+                let wish = count.wish;
                 // Not sooner: what came meanwhile would seem to come early.
                 let numbered = count.next(samples.len() as u64 / 2, self.rate, unheard, now());
                 told.extend(numbered.map(|(first, began)| {
                     FromSound::Heard(Heard {
                         at: sound.at.clone(),
+                        wish,
                         first,
                         began_us: began.as_micros() as u64,
                         samples: samples.to_vec(),
@@ -241,6 +245,7 @@ mod tests {
     struct Played {
         by_hand: by_hand::Played,
         listening: Listening,
+        wish: u64,
         /// How long no sound was played.
         stood: Duration,
     }
@@ -252,14 +257,20 @@ mod tests {
             Self {
                 by_hand,
                 listening: Listening::new(listeners, 96_000),
+                wish: 0,
                 stood: Duration::ZERO,
             }
         }
 
         fn want(&mut self, strips: std::ops::RangeInclusive<usize>) {
-            let taps = strips.map(|nth| format!("s{nth}@in").parse().unwrap());
-            let taps: Vec<Tap> = taps.collect();
-            self.listening.want(&mut self.by_hand.controls, &taps);
+            self.wish += 1;
+            let wish = self.wish;
+            let wanted = strips.map(|nth| Wanted {
+                at: format!("s{nth}@in").parse().unwrap(),
+                wish,
+            });
+            let wanted: Vec<_> = wanted.collect();
+            self.listening.want(&mut self.by_hand.controls, &wanted);
         }
 
         /// Plays so many blocks and takes what was heard only then.
@@ -398,11 +409,12 @@ mod tests {
     fn whoever_wants_what_is_not_there_is_told() {
         let mut played = Played::new();
         for (place, wanted) in [("s1@after-mute", 0), ("nobody@after-mute", 1)] {
-            let taps = [place.parse().unwrap()];
+            let at = place.parse().unwrap();
+            let places = [Wanted { at, wish: 1 }];
             let Played {
                 by_hand, listening, ..
             } = &mut played;
-            let told = by_hand::errors(|| listening.want(&mut by_hand.controls, &taps));
+            let told = by_hand::errors(|| listening.want(&mut by_hand.controls, &places));
             assert_eq!(told, wanted, "{place}");
         }
     }
@@ -425,8 +437,9 @@ mod tests {
         played.listening.want(&mut played.by_hand.controls, &[]);
         (0..10).for_each(|_| assert_eq!(played.play(1), []));
         played.want(1..=1);
-        let again: Vec<u64> = (0..2).map(|_| played.play(1).remove(0).first).collect();
-        assert_eq!(again, [0, 128]);
+        let again = (0..2).map(|_| played.play(1).remove(0));
+        let again: Vec<_> = again.map(|heard| (heard.wish, heard.first)).collect();
+        assert_eq!((third.wish, again), (1, vec![(2, 0), (2, 128)]));
     }
 
     #[test]

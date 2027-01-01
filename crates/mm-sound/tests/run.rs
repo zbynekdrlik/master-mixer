@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mm_settings::{Change, Settings, StripSettings, What};
-use mm_sound::{Card, FromSound, Now, Playhead, SoundError, Start, ToSound, run};
+use mm_sound::{Card, FromSound, Now, Playhead, SoundError, Start, ToSound, Wanted, run};
 
 const SET_UP: &str = r#"
 name = "Test"
@@ -238,6 +238,14 @@ fn what_is_played_is_told_with_how_far_it_is_and_only_while_it_plays() {
     assert_eq!(places(&mut played), [[]; 0]);
 }
 
+fn listen(places: &[&str]) -> String {
+    let wanted = places.iter().map(|place| Wanted {
+        at: place.parse().unwrap(),
+        wish: 1,
+    });
+    serde_json::to_string(&ToSound::Listen(wanted.collect())).unwrap()
+}
+
 #[test]
 fn a_fader_goes_to_its_level_by_itself() {
     let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock {
@@ -245,8 +253,7 @@ fn a_fader_goes_to_its_level_by_itself() {
         opens_ms: 0,
     }))));
     played.until_levels([[0.5; 2]; 2]);
-    let places = vec!["voice@after-fader".parse().unwrap()];
-    played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
+    played.say(&listen(&["voice@after-fader"]));
     // When it has come in.
     let heard = |word| match word {
         FromSound::Heard(heard) => (heard.first >= 480).then_some(heard),
@@ -291,10 +298,6 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
         hears: 0.5,
         opens_ms: 0,
     }))));
-    let listen = |places: &[&str]| {
-        let places = places.iter().map(|place| place.parse().unwrap());
-        serde_json::to_string(&ToSound::Listen(places.collect())).unwrap()
-    };
     let heard = |place: &'static str| {
         move |word| match word {
             FromSound::Heard(heard) => (heard.at.to_string() == place).then_some(heard),
@@ -360,8 +363,7 @@ fn levels_come_thirty_times_a_second_and_loudness_five() {
         hears: 0.5,
         opens_ms: 0,
     }))));
-    let places = vec!["voice@in".parse().unwrap()];
-    played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
+    played.say(&listen(&["voice@in"]));
     // By the time of the sound itself, as this here may be held up.
     let (mut takes, mut levels, mut louds, mut first) = (0, 0, 0, None);
     let ms = loop {

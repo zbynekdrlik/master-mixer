@@ -12,7 +12,7 @@ use mm_mix::Plan;
 use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, Settings, What};
 use mm_site::{Site, Sort, Tap};
-use mm_sound::{FromSound, Start, ToSound};
+use mm_sound::{FromSound, Heard, Start, ToSound, Wanted};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Block, Desk, Job, No, PlayStep, RampStep, Step};
@@ -84,7 +84,9 @@ pub(crate) struct Server {
     ramps: Ramps,
     plays: Plays,
     /// The places whose sound somebody wants.
-    wanted: Vec<Tap>,
+    wanted: Vec<Wanted>,
+    /// How often others were wanted.
+    wishes: u64,
     pub events: Sender<Event>,
     pub child: Arc<Mutex<crate::Child>>,
     /// Those that were killed and are still there: a driver holds them, and they the card.
@@ -176,6 +178,7 @@ impl Server {
             ramps: Ramps::default(),
             plays: Plays::default(),
             wanted: Vec::new(),
+            wishes: 0,
             events,
             child: Arc::default(),
             stuck: Vec::new(),
@@ -395,6 +398,11 @@ impl Server {
                 // The list has no other places than those that can be read.
                 let places =
                     places.filter_map(|(strip, place)| format!("{strip}@{place}").parse().ok());
+                self.wishes += 1;
+                let before = std::mem::take(&mut self.wanted);
+                let same = |at: &Tap| before.iter().find(|wanted| wanted.at == *at).cloned();
+                let wish = self.wishes;
+                let places = places.map(|at| same(&at).unwrap_or(Wanted { at, wish }));
                 self.wanted = places.collect();
                 tracing::info!(places = ?wanted.sound, "what is listened to");
                 child.say(ToSound::Listen(self.wanted.clone()));
@@ -577,19 +585,8 @@ impl Server {
                 let places = desk::loudness(loud, self.site.strips.len());
                 self.desk.loudness(self.list, &places);
             }
-            FromSound::Heard(heard) => {
-                let first = Duration::from_secs_f64(heard.first as f64 / f64::from(self.site.rate));
-                let block = Block {
-                    first: heard.first,
-                    at: UNIX_EPOCH + Duration::from_micros(heard.began_us) + first,
-                    rate: self.site.rate,
-                    channels: 2,
-                    samples: &heard.samples,
-                };
-                // Nobody wants it any more, when it was on its way.
-                let place = heard.at.place.to_string();
-                self.desk.sound(&heard.at.strip, &place, &block);
-            }
+            // Nobody may want it any more: it was on its way.
+            FromSound::Heard(heard) => drop(self.sound(&heard)),
             FromSound::Playing(all) => self.plays.heard(&all),
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
@@ -611,6 +608,20 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// Whether somebody wants it.
+    fn sound(&mut self, heard: &Heard) -> bool {
+        let first = Duration::from_secs_f64(heard.first as f64 / f64::from(self.site.rate));
+        let block = Block {
+            first: heard.first,
+            at: UNIX_EPOCH + Duration::from_micros(heard.began_us) + first,
+            rate: self.site.rate,
+            channels: 2,
+            samples: &heard.samples,
+        };
+        let place = heard.at.place.to_string();
+        self.desk.sound(&heard.at.strip, &place, &block)
     }
 
     /// The status first, here and in [`tell`](Self::tell): whoever hears something at a
@@ -694,9 +705,9 @@ mod tests {
     use std::path::Path;
 
     use tokio::time::timeout;
-    use wstack_mixer::follow::Surface;
+    use wstack_mixer::follow::{Live, Surface};
     use wstack_mixer::serve::Keys;
-    use wstack_mixer::{Rule, What as Wanted};
+    use wstack_mixer::{Rule, Use, What as ToWhat, Wish, Wishes};
 
     use super::*;
 
@@ -773,6 +784,11 @@ mod tests {
 
     /// A surface that sees the mixer already.
     async fn surface(desk: &Desk) -> Surface {
+        listener(desk).await.0
+    }
+
+    /// One that can listen too, as long as it has the second of the two.
+    async fn listener(desk: &Desk) -> (Surface, tokio::sync::mpsc::Receiver<Live>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let key = "a-key-that-may-do-everything";
@@ -780,11 +796,11 @@ mod tests {
         let router = desk.router(keys, &[], axum::Router::new());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, service).await });
-        let (surface, _live) = Surface::open(&address, key, "test").unwrap();
+        let (surface, live) = Surface::open(&address, key, "test").unwrap();
         let mut seen = surface.seen();
         let there = seen.wait_for(|seen| seen.state.is_some());
         drop(timeout(LONG, there).await.unwrap().unwrap());
-        surface
+        (surface, live)
     }
 
     #[tokio::test]
@@ -797,7 +813,7 @@ mod tests {
         let set = |is_muted| {
             let write = Write {
                 strip: "voice".into(),
-                what: Wanted::Mute(is_muted),
+                what: ToWhat::Mute(is_muted),
             };
             surface.set(list, "test", Rule::All, vec![write])
         };
@@ -829,7 +845,7 @@ mod tests {
         let before = server.settings.clone();
         let writes = ["voice", "band"].map(|strip| Write {
             strip: strip.into(),
-            what: Wanted::Mute(true),
+            what: ToWhat::Mute(true),
         });
         let none = Child::Comes(Instant::now());
         for rule in [Rule::All, Rule::Each] {
@@ -1120,7 +1136,7 @@ mod tests {
         };
         until(true, 1);
         // All that is set in one step is said in one word, so it is heard at once.
-        let writes = [Wanted::Mute(true), Wanted::Pan(0.5)].map(|what| Write {
+        let writes = [ToWhat::Mute(true), ToWhat::Pan(0.5)].map(|what| Write {
             strip: "voice".into(),
             what,
         });
@@ -1181,6 +1197,56 @@ mod tests {
         assert_eq!((status.crashes, status.counts), (1, None));
         events.send(Event::End).unwrap();
         thread.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn whoever_comes_hears_nothing_of_a_count_that_is_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, mut jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new(""))).unwrap();
+        let (surface, _live) = listener(&server.desk).await;
+        let listed = timeout(LONG, jobs.recv()).await.unwrap();
+        assert!(matches!(listed, Some(Job::List(_))), "{listed:?}");
+        let mut wished = Vec::new();
+        for strips in [vec!["voice", "band"], vec!["band"], vec!["voice", "band"]] {
+            let sound = strips.into_iter().map(|strip| Wish {
+                strip: strip.into(),
+                place: "in".into(),
+                to: Use::Recording,
+            });
+            surface.wish(Wishes {
+                sound: sound.collect(),
+                ..Wishes::default()
+            });
+            let job = timeout(LONG, jobs.recv()).await.unwrap().unwrap();
+            assert!(matches!(job, Job::Wanted(_)), "{job:?}");
+            server.work(job, &Child::Waits);
+            wished.push(server.wanted.clone());
+        }
+        // So much was on its way each time.
+        let mut is_heard = |wanted: &Wanted| {
+            server.sound(&Heard {
+                at: wanted.at.clone(),
+                wish: wanted.wish,
+                first: 0,
+                began_us: 0,
+                samples: vec![0.0; 2],
+            })
+        };
+        let heard = wished.iter().map(|wanted| {
+            let heard = wanted.iter().map(|wanted| {
+                let strip = wanted.at.strip.clone();
+                (strip, is_heard(wanted))
+            });
+            heard.collect::<BTreeMap<_, _>>()
+        });
+        let heard: Vec<_> = heard.collect();
+        // Nobody stopped listening to the band.
+        assert!(heard.iter().all(|heard| heard["band"]), "{heard:?}");
+        assert_eq!(
+            [&heard[0], &heard[2]].map(|heard| heard["voice"]),
+            [false, true]
+        );
     }
 
     #[test]

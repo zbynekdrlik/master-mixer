@@ -20,4 +20,4 @@ mod watched;
 mod wire;
 
 pub use run::{SoundError, run};
-pub use wire::{Card, FromSound, Heard, Loud, Now, Playhead, Start, ToSound};
+pub use wire::{Card, FromSound, Heard, Loud, Now, Playhead, Start, ToSound, Wanted};
