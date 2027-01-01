@@ -16,12 +16,13 @@ use mm_sound::{FromSound, Start, ToSound};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
 use wstack_keep::{For, replace};
-use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
+use wstack_mixer::serve::{Block, Desk, Job, No, PlayStep, RampStep, Step};
 use wstack_mixer::{DeviceState, End, Reason, Value, Write};
 
 use crate::due::{after, is_due};
 use crate::editor::{NoWindow, Which};
 use crate::kept::Kept;
+use crate::plays::Plays;
 use crate::ramp::{ForSound, Ramps};
 use crate::sound::Sound;
 use crate::{MixerError, Setup, Status, desk, lock};
@@ -79,6 +80,7 @@ pub(crate) struct Server {
     /// The version of the list of strips.
     list: u64,
     ramps: Ramps,
+    plays: Plays,
     /// The places whose sound somebody wants.
     wanted: Vec<Tap>,
     pub events: Sender<Event>,
@@ -161,6 +163,7 @@ impl Server {
             status,
             list: 0,
             ramps: Ramps::default(),
+            plays: Plays::default(),
             wanted: Vec::new(),
             events,
             child: Arc::default(),
@@ -230,6 +233,9 @@ impl Server {
             *child = self.begin();
         }
         self.move_faders(child, Instant::now());
+        for word in self.plays.step(Instant::now()) {
+            child.say(word);
+        }
         if is_due(self.look) {
             self.look = after(LOOK);
             self.look_at_plugins();
@@ -240,7 +246,8 @@ impl Server {
             Child::Comes(at) => *at,
             Child::Waits => self.look,
         };
-        let next = (self.ramps.due().into_iter()).fold(next.min(self.look), Instant::min);
+        let due = self.ramps.due().into_iter().chain(self.plays.due());
+        let next = due.fold(next.min(self.look), Instant::min);
         match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
             // Of one that was ended already.
             Ok(Event::Said(from, _) | Event::Ended(from) | Event::Gone(from, _))
@@ -306,6 +313,7 @@ impl Server {
             // end.
             std::mem::replace(child, Child::Waits).finish();
             self.plugins = None;
+            self.plays.fail(OFF);
             lock(&self.child).process = None;
             self.tell(Err(OFF.into()));
             self.tell_plugins(&off());
@@ -392,8 +400,9 @@ impl Server {
                 tracing::info!(places = ?wanted.sound, "what is listened to");
                 child.say(ToSound::Listen(self.wanted.clone()));
             }
-            // The list is ours, and no strip in it can be played into.
-            Job::List(_) | Job::Play(_) => {}
+            Job::Play(play) => self.play(play, child),
+            // It is ours.
+            Job::List(_) => {}
         }
     }
 
@@ -451,6 +460,19 @@ impl Server {
         let from = desk::level(from.and_then(|strip| strip.fader_db));
         self.ramps.begin(strip, from, *to, *ms, by, Instant::now());
         ramp.started();
+    }
+
+    /// While nothing is heard nobody can play, as the sound would only wait.
+    fn play(&mut self, play: PlayStep, child: &Child) {
+        let because = self.status.borrow().because.clone();
+        tracing::info!(wanted = ?play.wanted(), ?because, "a surface plays");
+        match because {
+            None => child.say(self.plays.begin(play, Instant::now())),
+            Some(message) => play.refused(No {
+                code: Reason::Unavailable,
+                message,
+            }),
+        }
     }
 
     fn move_faders(&mut self, child: &Child, now: Instant) {
@@ -527,7 +549,7 @@ impl Server {
     }
 
     /// The sound is heard no more, and there will be another one.
-    fn end(&self, child: &mut Child) {
+    fn end(&mut self, child: &mut Child) {
         match std::mem::replace(child, Child::Comes(Instant::now())) {
             Child::Runs { sound, since, .. } => {
                 let thread = sound.gone(self.starts, self.events.clone());
@@ -536,10 +558,12 @@ impl Server {
             other => return *child = other,
         }
         lock(&self.child).process = None;
-        self.tell(Err("the sound ended and is started again".into()));
+        let why = "the sound ended and is started again";
+        self.plays.fail(why);
+        self.tell(Err(why.into()));
     }
 
-    fn heard(&self, word: FromSound) {
+    fn heard(&mut self, word: FromSound) {
         match word {
             FromSound::Levels(levels) => {
                 self.desk.peaks(self.list, &desk::peaks(&levels));
@@ -561,6 +585,7 @@ impl Server {
                 let place = heard.at.place.to_string();
                 self.desk.sound(&heard.at.strip, &place, &block);
             }
+            FromSound::Playing(all) => self.plays.heard(&all),
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
                 let because = now.because.unwrap_or_else(|| "the card is opened".into());

@@ -21,9 +21,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use wstack_mixer::follow::{Live, NotDone, Surface};
+use wstack_mixer::follow::{Live, NotDone, Playing, Surface};
 use wstack_mixer::{
-    DeviceState, End, Frame, Level, Rule, State, Use, Value, What, Wish, Wishes, Write,
+    DeviceState, End, Frame, Level, Play, PlayEnd, Reason, Rule, State, Takes, Use, Value, What,
+    Wish, Wishes, Write,
 };
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_mm-mixer");
@@ -128,6 +129,18 @@ impl Stage {
         stage.write(SETTINGS, &serde_json::to_string(&settings).unwrap());
         stage.write(KEYS, &format!("{{\"write\": \"{KEY}\"}}"));
         stage.write(ON, "true");
+        stage
+    }
+
+    /// The same with a strip that a surface can play into.
+    fn with_song() -> Self {
+        let stage = Self::new();
+        let song = "[[strip]]\nid = \"song\"\nname = \"Song\"\nkind = \"input\"\nplayer = true\n";
+        stage.write(HALL_FILE, &format!("{HALL}\n{song}"));
+        let mut settings = stage.settings();
+        let strip = settings.strips["band"].clone();
+        settings.strips.insert("song".into(), strip);
+        stage.write(SETTINGS, &serde_json::to_string(&settings).unwrap());
         stage
     }
 
@@ -285,6 +298,146 @@ impl Hand {
         };
         let heard = timeout(LONG, heard).await;
         assert!(heard.is_ok(), "{voice} and {band} wanted: {last:?}");
+    }
+}
+
+impl Hand {
+    /// The rate is that of the hall.
+    async fn play(&self, from: u64) -> Result<Playing, NotDone> {
+        let play = Play {
+            set_up: self.state().mixer.set_up.version,
+            strip: "song".into(),
+            by: "test".into(),
+            rate: 48_000,
+            channels: 2,
+        };
+        self.surface.play(play, from).await
+    }
+
+    /// Waits until the song is as loud as this, left and right.
+    async fn until_song(&mut self, wanted: [f64; 2]) {
+        let heard = async {
+            while let Some(live) = self.live.recv().await {
+                let Live::Frame(Frame::Peaks { peaks, .. }) = live else {
+                    continue;
+                };
+                let is = [peaks[6], peaks[7]].map(f64::from);
+                let close = |(is, wanted): (f64, f64)| match wanted {
+                    SILENCE => is < -90.0,
+                    _ => (is - wanted).abs() < 0.02,
+                };
+                if is.into_iter().zip(wanted).all(close) {
+                    return;
+                }
+            }
+            panic!("the surface ended")
+        };
+        let heard = timeout(LONG, heard).await;
+        assert!(heard.is_ok(), "{wanted:?}");
+    }
+}
+
+/// So many seconds of a song that is 0.5 left and 0.25 right.
+fn song(seconds: f64) -> Vec<f32> {
+    [0.5, 0.25].repeat((seconds * 48_000.0) as usize)
+}
+
+const SONG: [f64; 2] = [-6.02, -12.04];
+
+#[tokio::test]
+async fn a_surface_plays_into_a_strip_and_knows_how_far_it_is() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    let state = hall.hand.until_ready().await;
+    let can: Vec<_> = state.strips.iter().map(|s| s.can.play.clone()).collect();
+    let takes = Takes {
+        rates: vec![48_000],
+        channels: 2,
+    };
+    assert_eq!(can, [None, None, None, Some(takes)]);
+    hall.hand.until_song([SILENCE; 2]).await;
+    // Twice, as the second one has nothing of the first.
+    for from in [96_000, 0] {
+        let mut playing = hall.hand.play(from).await.unwrap();
+        let began = Instant::now();
+        let mut head = playing.head();
+        assert_eq!(head.borrow().heard, from);
+        let sends = async {
+            playing.send(&song(1.5)).await.unwrap();
+            playing.finish().await
+        };
+        let (end, ()) = tokio::join!(timeout(LONG, sends), hall.hand.until_song(SONG));
+        let end = end.unwrap();
+        assert_eq!(end, PlayEnd::Finished);
+        // All of it was heard. On a busy computer its clock is behind, and it takes longer.
+        let took = began.elapsed().as_secs_f64();
+        assert!(took > 1.4, "{took}");
+        let ended = head.wait_for(|head| head.end.is_some()).await.unwrap();
+        // The last place that is told is a little before the end.
+        let heard = ended.heard - from;
+        assert!((48_000..=72_000).contains(&heard), "{heard}");
+        drop(ended);
+        hall.hand.until_song([SILENCE; 2]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_surface_that_stops_is_quiet_and_one_that_sends_nothing_loses_the_strip() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    let mut playing = hall.hand.play(0).await.unwrap();
+    playing.send(&song(0.4)).await.unwrap();
+    hall.hand.until_song(SONG).await;
+    assert_eq!(playing.stop().await, PlayEnd::Stopped);
+    hall.hand.until_song([SILENCE; 2]).await;
+
+    let mut playing = hall.hand.play(0).await.unwrap();
+    playing.send(&song(0.4)).await.unwrap();
+    let began = Instant::now();
+    let mut head = playing.head();
+    let ended = head.wait_for(|head| head.end.is_some());
+    let ended = timeout(LONG, ended).await.unwrap().unwrap().clone();
+    assert_eq!((ended.end, ended.heard), (Some(PlayEnd::Late), 19_200));
+    // All of it was heard, and then it had its time.
+    let took = began.elapsed().as_secs_f64();
+    assert!(took > 2.3, "{took}");
+    hall.hand.play(0).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_surface_is_told_that_the_sound_it_plays_into_is_gone() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    for is_off in [false, true] {
+        let mut playing = hall.hand.play(0).await.unwrap();
+        playing.send(&song(0.4)).await.unwrap();
+        hall.hand.until_song(SONG).await;
+        if is_off {
+            assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+        } else {
+            signal(hall.mixer.child().process.unwrap(), "-KILL");
+        }
+        let mut head = playing.head();
+        let ended = head.wait_for(|head| head.end.is_some());
+        let end = timeout(LONG, ended).await.unwrap().unwrap().end.clone();
+        let why = if is_off {
+            "the mixer is switched off"
+        } else {
+            "the sound ended and is started again"
+        };
+        assert_eq!(end, Some(PlayEnd::Failed(why.into())));
+        if is_off {
+            let Err(NotDone::Refused(no)) = hall.hand.play(0).await else {
+                panic!("it plays")
+            };
+            assert_eq!((no.code, no.message.as_str()), (Reason::Unavailable, why));
+        } else {
+            hall.until_child("another one", |child| child.starts == 2)
+                .await;
+            hall.hand.until_ready().await;
+        }
     }
 }
 

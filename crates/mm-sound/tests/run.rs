@@ -98,7 +98,7 @@ impl Played {
             match &word {
                 FromSound::Now(now) => self.now = now.clone(),
                 FromSound::Levels(_) => self.levels += 1,
-                FromSound::Loud(_) | FromSound::Heard(_) => {}
+                FromSound::Loud(_) | FromSound::Heard(_) | FromSound::Playing(_) => {}
             }
             if let Some(found) = look(word) {
                 return found;

@@ -36,3 +36,6 @@ It stays on or off over every end and every update.
 The same callers open the window of a plug-in, to show and work it elsewhere, and close it:
 `POST /api/window/open` and `/api/window/close` with `{"strip": "…", "device": "…"}` as JSON. Opening
 answers with `{"handle": …, "process": …}`, the window and the process that it belongs to.
+
+A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
+set-up file and with two channels (`play` of `wstack-mixer`).

@@ -23,6 +23,21 @@ pub enum ToSound {
         to: f64,
         ms: u32,
     },
+    /// This strip plays what is fed to it from now on. Each playing has a number.
+    Play {
+        strip: String,
+        play: u64,
+    },
+    /// The next of it, left and right in turn, ahead of when it is heard.
+    Feed {
+        strip: String,
+        #[serde(with = "samples")]
+        samples: Vec<f32>,
+    },
+    /// It is quiet.
+    Stop {
+        strip: String,
+    },
 }
 
 /// What to play.
@@ -65,6 +80,17 @@ pub enum FromSound {
     Loud(Option<Vec<Loud>>),
     /// The sound of a place that is wanted, about 100 times a second.
     Heard(Heard),
+    /// How far each strip is that plays, with the levels.
+    Playing(Vec<Playhead>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Playhead {
+    pub strip: String,
+    /// The number of its [`ToSound::Play`].
+    pub play: u64,
+    /// So many frames of it were heard.
+    pub frames: u64,
 }
 
 /// In LUFS, over the last three seconds. None is silence.

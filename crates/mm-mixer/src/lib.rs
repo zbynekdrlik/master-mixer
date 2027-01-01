@@ -13,6 +13,7 @@ mod desk;
 mod due;
 mod editor;
 mod kept;
+mod plays;
 mod ramp;
 mod serve;
 mod server;

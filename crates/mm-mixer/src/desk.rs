@@ -7,8 +7,8 @@ use mm_site::{Own, Place, Site, Sort, Source, Strip, StripKind};
 use mm_sound::Loud;
 use wstack_mixer::serve::No;
 use wstack_mixer::{
-    Can, Device, DeviceNow, DeviceState, Kind, Level, Loudness, Muting, Now, Range, Reason, Value,
-    Write,
+    Can, Device, DeviceNow, DeviceState, Kind, Level, Loudness, Muting, Now, Range, Reason, Takes,
+    Value, Write,
 };
 
 /// What there is, for surfaces.
@@ -27,7 +27,10 @@ pub fn strips(site: &Site) -> Vec<wstack_mixer::Strip> {
             mute: Some(Muting {}),
             trim: Some(Range::new(*TRIM_DB.start(), *TRIM_DB.end())),
             pan: Some(Range::new(-1.0, 1.0)),
-            play: None,
+            play: (strip.source == Source::Player).then(|| Takes {
+                rates: vec![site.rate],
+                channels: 2,
+            }),
         },
         into: into(site, strip),
         meter_at: Some("after the mute".into()),
