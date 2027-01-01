@@ -124,10 +124,10 @@ jobs:
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content SHA256SUMS
       # By itself: what is released is built without what only tests use.
       - name: The plug-in of the tests
-        run: cargo build --locked --release -p mm-mixer -p astack-testplug --lib
+        run: cargo run --locked --release -p mm-mixer --example testplug -- plugin
       - name: It is installed, plays when it is switched on, and goes back from what does not play
         shell: powershell
-        run: installer/tests/real-install.ps1 -Package "$PWD\package" -Plugin "$PWD\target\release\astack_testplug.dll"
+        run: installer/tests/real-install.ps1 -Package "$PWD\package" -Plugin "$PWD\plugin\astack-testplug.vst3"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: master-mixer-windows
