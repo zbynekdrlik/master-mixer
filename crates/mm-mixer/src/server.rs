@@ -3,15 +3,15 @@
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mm_plugins::Plugins;
 use mm_settings::{Change, Settings, What};
-use mm_site::Site;
+use mm_site::{Site, Tap};
 use mm_sound::{FromSound, Start, ToSound};
 use wstack_keep::Keep;
-use wstack_mixer::serve::{Desk, Job, No, RampStep, Step};
-use wstack_mixer::{DeviceState, End, Reason, Rule, Value, Write};
+use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
+use wstack_mixer::{DeviceState, End, Loudness, Reason, Rule, Value, Write};
 
 use crate::ramp::Ramps;
 use crate::sound::Sound;
@@ -50,6 +50,8 @@ pub(crate) struct Server {
     /// The version of the list of strips.
     pub list: u64,
     pub ramps: Ramps,
+    /// The places whose sound somebody wants.
+    pub wanted: Vec<Tap>,
     pub events: Sender<Event>,
     pub child: Arc<Mutex<crate::Child>>,
 }
@@ -68,9 +70,9 @@ enum Child {
 impl Child {
     /// It starts with the settings as they are then, so one that is not there misses
     /// nothing.
-    fn say(&self, changes: Vec<Change>) {
+    fn say(&self, word: ToSound) {
         if let Self::Runs { sound, .. } = self {
-            sound.say(ToSound::Change(changes));
+            sound.say(word);
         }
     }
 }
@@ -153,8 +155,17 @@ impl Server {
             _ if job.is_abandoned() => tracing::warn!(?job, "too late, and not done"),
             Job::Step(step) => self.step(step, child),
             Job::Ramp(ramp) => self.ramp(ramp),
-            // The list is ours, and there is no sound to be had yet.
-            Job::List(_) | Job::Wanted(_) => {}
+            Job::Wanted(wanted) => {
+                let places = wanted.sound.iter();
+                // The list has no other places than those that can be read.
+                let places =
+                    places.filter_map(|(strip, place)| format!("{strip}@{place}").parse().ok());
+                self.wanted = places.collect();
+                tracing::info!(places = ?wanted.sound, "what is listened to");
+                child.say(ToSound::Listen(self.wanted.clone()));
+            }
+            // It is ours.
+            Job::List(_) => {}
         }
     }
 
@@ -183,7 +194,7 @@ impl Server {
             }
         }
         if !changes.is_empty() {
-            child.say(changes);
+            child.say(ToSound::Change(changes));
             self.keep.changed(Instant::now());
         }
         step.answered(each);
@@ -231,7 +242,7 @@ impl Server {
             });
         }
         if !changes.is_empty() {
-            child.say(changes);
+            child.say(ToSound::Change(changes));
             self.keep.changed(now);
         }
     }
@@ -247,6 +258,7 @@ impl Server {
         match Sound::start(&self.setup, starts, self.events.clone()) {
             Ok(sound) => {
                 sound.say(ToSound::Start(Box::new(start)));
+                sound.say(ToSound::Listen(self.wanted.clone()));
                 tracing::info!(process = sound.id(), starts, "the sound was started");
                 *lock(&self.child) = crate::Child {
                     process: Some(sound.id()),
@@ -285,6 +297,23 @@ impl Server {
         match word {
             FromSound::Levels(levels) => {
                 self.desk.peaks(self.list, &desk::peaks(&levels));
+            }
+            FromSound::Loud(loud) => {
+                let places: Vec<Loudness> = loud.into_iter().map(desk::loudness).collect();
+                self.desk.loudness(self.list, &places);
+            }
+            FromSound::Heard(heard) => {
+                let first = Duration::from_secs_f64(heard.first as f64 / f64::from(self.site.rate));
+                let block = Block {
+                    first: heard.first,
+                    at: UNIX_EPOCH + Duration::from_micros(heard.began_us) + first,
+                    rate: self.site.rate,
+                    channels: 2,
+                    samples: &heard.samples,
+                };
+                // Nobody wants it any more, when it was on its way.
+                let place = heard.at.place.to_string();
+                self.desk.sound(&heard.at.strip, &place, &block);
             }
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");

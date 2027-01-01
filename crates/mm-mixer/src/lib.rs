@@ -133,6 +133,7 @@ impl Mixer {
             desk: desk.clone(),
             list: 0,
             ramps: ramp::Ramps::default(),
+            wanted: Vec::new(),
             events: events.clone(),
             child: Arc::clone(&child),
         };

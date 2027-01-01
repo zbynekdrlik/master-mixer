@@ -3,16 +3,21 @@
 use std::collections::BTreeMap;
 
 use astack_dynamics::{Compressor, Gate};
-use astack_graph::{Change, ChangeError, Control, DeviceId, Engine, Feed, OutputId, StripId};
+use astack_graph::{
+    Change, ChangeError, Control, DeviceId, Engine, Feed, ListenerId, OutputId, StripId,
+};
 use mm_settings::{DeviceSettings, Values, What};
+use mm_site::Tap;
 
 use crate::level::Level;
+use crate::listen::{Listeners, fixed};
 use crate::pilot::Pilot;
 
-/// Its two halves, for two threads.
+/// Its parts, each for a thread.
 pub struct Mixer {
     pub sound: Sound,
     pub controls: Controls,
+    pub listeners: Listeners,
 }
 
 /// The half of the thread with the sound.
@@ -37,6 +42,8 @@ pub struct Controls {
     pub(crate) own: BTreeMap<(String, String), Handle>,
     /// The chains of plug-ins, with what they are called.
     pub(crate) chains: Vec<(String, DeviceId)>,
+    /// Who can be given the sound of any place.
+    pub(crate) sounds: Vec<ListenerId>,
 }
 
 impl Controls {
@@ -73,6 +80,32 @@ impl Controls {
             };
         }
         next.give()
+    }
+
+    /// Gives one of the listeners for sounds ([`Listeners::sounds`]) the sound of a
+    /// place, or silence. It goes out and in again within 10 ms.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a listener and for a place that are not there, such as one behind a
+    /// device.
+    pub fn listen(&mut self, sound: usize, at: Option<&Tap>) -> Result<(), ChangeError> {
+        let listener = self.sounds.get(sound);
+        let listener = *listener.ok_or_else(|| ChangeError::Unknown(format!("sound {sound}")))?;
+        let place = |tap: &Tap| {
+            let place = self.strip(&tap.strip).zip(fixed(&tap.place));
+            let place = place.map(|(strip, place)| strip.at(place));
+            place.ok_or_else(|| ChangeError::Unknown(tap.to_string()))
+        };
+        let at = at.map(place).transpose()?;
+        self.graph.change().listen(listener, at).give()
+    }
+
+    /// Frames that one of them had no room for, as nobody took them.
+    #[must_use]
+    pub fn unheard(&self, sound: usize) -> u64 {
+        let listener = self.sounds.get(sound);
+        listener.map_or(0, |listener| self.graph.unheard(*listener))
     }
 
     /// The strips into which sound came that is none, and the devices that made

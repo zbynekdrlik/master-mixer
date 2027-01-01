@@ -9,6 +9,7 @@ use mm_settings::{DeviceSettings, Settings, Values};
 use mm_site::{Place, Site, Source, Tap};
 
 use crate::level::Level;
+use crate::listen::Listening;
 use crate::mixer::{Channel, Controls, Handle, Mixer, Sound};
 use crate::pilot::Pilot;
 use crate::row::{Chain, Link, Row};
@@ -175,8 +176,11 @@ impl<'a> Plan<'a> {
             places.push(layout.output(from, None));
         }
 
+        let order = self.site.strips.iter();
+        let order = order.filter_map(|strip| strips.get(&strip.id).copied());
+        let listening = Listening::new(&mut layout, rate, order);
         let (engine, mut graph) = layout.build()?;
-        let mut change = graph.change();
+        let mut change = listening.begin(graph.change());
         for (name, settings) in &self.settings.strips {
             let id = at(&strips, name)?;
             change = change
@@ -201,8 +205,13 @@ impl<'a> Plan<'a> {
             strips,
             own,
             chains,
+            sounds: listening.sounds,
         };
-        Ok(Mixer { sound, controls })
+        Ok(Mixer {
+            sound,
+            controls,
+            listeners: listening.listeners,
+        })
     }
 
     fn links(&self, strip: &str) -> &[Link<'a>] {

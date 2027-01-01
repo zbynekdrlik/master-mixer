@@ -3,6 +3,7 @@
 
 use astack_host::Door;
 use mm_settings::{Change, Settings};
+use mm_site::Tap;
 use serde::{Deserialize, Serialize};
 
 /// The first one is a start, and there is no other.
@@ -12,6 +13,8 @@ pub enum ToSound {
     Start(Box<Start>),
     /// All of them in the same block. The settings took them already.
     Change(Vec<Change>),
+    /// The sound of these places is wanted, and of no other.
+    Listen(Vec<Tap>),
 }
 
 /// What to play.
@@ -30,8 +33,8 @@ pub struct Start {
 pub enum Card {
     /// The name of its ASIO driver.
     Asio(String),
-    /// None: a clock calls for the sound and nobody hears it. Each input hears this
-    /// value all the time.
+    /// None: a clock calls for the sound and nobody hears it. Each input hears a
+    /// square wave of 1 kHz that is this high.
     Clock { hears: f32 },
 }
 
@@ -41,8 +44,59 @@ pub enum FromSound {
     /// Of each strip in the order of the set-up file, the highest level behind its
     /// mute since the last time, left and right, as an amplitude.
     Levels(Vec<[f32; 2]>),
-    /// Whenever it changed, once a second at most.
+    /// At once when it plays or stops, and what it counts once a second at most.
     Now(Now),
+    /// How loud it is at each place of [`mm_mix::LOUDNESS`] of the first strip, then
+    /// of the next. 5 times a second.
+    Loud(Vec<Loud>),
+    /// The sound of a place that is wanted, about 100 times a second.
+    Heard(Heard),
+}
+
+/// In LUFS, over the last three seconds. None is silence, and the first three seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Loud {
+    pub short: Option<f32>,
+    /// Of the voice in it.
+    pub voice: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Heard {
+    pub at: Tap,
+    /// The number of its first frame since this place is listened to. One that is
+    /// further on than the last ended says how much was lost.
+    pub first: u64,
+    /// When the frame with the number 0 was, in microseconds since 1970.
+    pub began_us: u64,
+    /// Left and right in turn.
+    #[serde(with = "samples")]
+    pub samples: Vec<f32>,
+}
+
+/// As numbers they would be five times as long.
+mod samples {
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use serde::de::Error as _;
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(samples: &[f32], to: S) -> Result<S::Ok, S::Error> {
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        to.serialize_str(&BASE64_STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<f32>, D::Error> {
+        let bytes = BASE64_STANDARD.decode(String::deserialize(from)?);
+        let bytes = bytes.map_err(D::Error::custom)?;
+        let (samples, rest) = bytes.as_chunks();
+        if rest.is_empty() {
+            return Ok(samples.iter().copied().map(f32::from_le_bytes).collect());
+        }
+        Err(D::Error::custom("a sample has four bytes"))
+    }
 }
 
 /// How it stands.
@@ -61,4 +115,29 @@ pub struct Now {
     pub resets: u64,
     /// What made sound that is none, and in how many blocks.
     pub broken: Vec<(String, u64)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_go_over_as_they_are() -> Result<(), Box<dyn std::error::Error>> {
+        let heard = Heard {
+            at: "voice@after-mute".parse()?,
+            first: 960,
+            began_us: 1,
+            samples: vec![0.1, -0.5, f32::MIN_POSITIVE, 1.0],
+        };
+        let line = serde_json::to_string(&heard)?;
+        assert!(line.contains(r#""at":"voice@after-mute""#), "{line}");
+        assert_eq!(serde_json::from_str::<Heard>(&line)?, heard);
+        let half = line.replace("\"samples\":\"", "\"samples\":\"AAAA");
+        let error = serde_json::from_str::<Heard>(&half).unwrap_err();
+        assert!(
+            error.to_string().starts_with("a sample has four bytes"),
+            "{error}"
+        );
+        Ok(())
+    }
 }

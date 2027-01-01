@@ -58,9 +58,10 @@ impl Device for Clock {
         let stop = Arc::new(AtomicBool::new(false));
         let counters = engine.counters();
         let block = Duration::from_secs_f64(f64::from(self.block) / f64::from(self.rate));
-        let heard: Vec<u8> = (0..self.block)
-            .flat_map(|_| self.hears.to_le_bytes())
-            .collect();
+        let (hears, half) = (self.hears, self.rate / 2000);
+        let mut frame = 0;
+        let block_frames = self.block;
+        let mut heard: Vec<u8> = Vec::new();
         let is_stopped = Arc::clone(&stop);
         let thread = std::thread::Builder::new().name("clock".into());
         let thread = thread.spawn(move || {
@@ -70,6 +71,12 @@ impl Device for Clock {
                 std::thread::sleep(due.saturating_sub(began.elapsed()));
                 due += block;
                 engine.note_callback(began.elapsed().as_nanos() as i64);
+                heard.clear();
+                for _ in 0..block_frames {
+                    let is_up = frame % (2 * half) < half;
+                    frame = (frame + 1) % (2 * half);
+                    heard.extend(if is_up { hears } else { -hears }.to_le_bytes());
+                }
                 (0..engine.inputs()).for_each(|nth| engine.decode_input(nth, &heard));
                 engine.run();
             }

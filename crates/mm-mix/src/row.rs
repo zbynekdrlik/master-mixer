@@ -7,6 +7,8 @@ use std::fmt;
 use mm_settings::{DeviceSettings, PluginState, StripSettings, Values};
 use mm_site::{Device, Place, Sort, Strip, Tap};
 
+use crate::listen::fixed;
+
 /// Plug-ins that the sound of a strip runs through one after the other. They live
 /// in one process, so the sound goes there and back once for all of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,15 +127,13 @@ impl<'a> Row<'a> {
 
     /// The place in the graph. `None` for a device that is not there.
     pub fn place(&self, place: &Place) -> Option<astack_graph::Place> {
-        Some(match place {
-            Place::In => astack_graph::Place::In,
+        match place {
             Place::Behind(device) => {
-                astack_graph::Place::Behind(*self.behind.get(device.as_str())?)
+                let behind = self.behind.get(device.as_str()).copied();
+                behind.map(astack_graph::Place::Behind)
             }
-            Place::BeforeFader => astack_graph::Place::BeforeFader,
-            Place::AfterFader => astack_graph::Place::AfterFader,
-            Place::AfterMute => astack_graph::Place::AfterMute,
-        })
+            other => fixed(other),
+        }
     }
 
     /// Behind how many links a place is at least.

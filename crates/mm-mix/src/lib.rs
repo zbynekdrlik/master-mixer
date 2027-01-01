@@ -10,12 +10,14 @@
 #![cfg_attr(not(test), deny(clippy::indexing_slicing))]
 
 mod level;
+mod listen;
 mod mixer;
 mod pilot;
 mod plan;
 mod row;
 
 pub use level::Level;
+pub use listen::{LOUDNESS, Listeners, SOUNDS};
 pub use mixer::{Channel, Controls, Mixer, Sound};
 pub use pilot::Pilot;
 pub use plan::{Plan, PlanError};

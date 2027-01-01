@@ -9,9 +9,10 @@
 
 mod card;
 mod clock;
+mod ears;
 mod hall;
 mod run;
 mod wire;
 
 pub use run::{SoundError, run};
-pub use wire::{Card, FromSound, Now, Start, ToSound};
+pub use wire::{Card, FromSound, Heard, Loud, Now, Start, ToSound};

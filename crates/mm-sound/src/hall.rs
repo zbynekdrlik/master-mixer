@@ -245,7 +245,9 @@ mod tests {
         };
         let plan = Plan::new(&site, &settings, &[]).unwrap();
         let none: Vec<astack_host::DirectChain> = Vec::new();
-        let Mixer { sound, controls } = plan.build(none).unwrap();
+        let Mixer {
+            sound, controls, ..
+        } = plan.build(none).unwrap();
         let cables = Cables::new(&site, &sound, &controls);
         (site, Arc::new(Mutex::new(Some(sound))), cables)
     }

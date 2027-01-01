@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use wstack_mixer::follow::{Live, NotDone, Surface};
 use wstack_mixer::{
-    DeviceState, End, Frame, Level, Reason, Rule, State, Value, What, Wishes, Write,
+    DeviceState, End, Frame, Level, Reason, Rule, State, Use, Value, What, Wish, Wishes, Write,
 };
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_mm-mixer");
@@ -376,6 +376,77 @@ async fn what_a_surface_writes_is_heard_and_kept() {
     let voice = &settings.strips["voice"];
     assert_eq!((voice.trim_db, voice.fader_db), (3.0, Some(-10.0)));
     assert_eq!(settings.strips["band"].fader_db, None);
+}
+
+#[tokio::test]
+async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    let hand = &mut hall.hand;
+    hand.until_heard(VOICE, BAND).await;
+    let state = hand.state();
+    let band = &state.strips[1];
+    assert_eq!(band.loudness, ["before-fader", "after-mute"]);
+    let places: Vec<&str> = band.sound.iter().map(|place| place.id.as_str()).collect();
+    assert_eq!(places, ["in", "before-fader", "after-fader", "after-mute"]);
+    hand.all(vec![("band", What::Fader(Level::Db(-20.0)))])
+        .await;
+    let wish = |place: &str| Wish {
+        strip: "band".into(),
+        place: place.into(),
+        to: Use::Listening,
+    };
+    hand.surface.wish(Wishes {
+        loudness: true,
+        sound: vec![wish("before-fader"), wish("after-fader")],
+        ..Wishes::default()
+    });
+    let mut numbers = Vec::new();
+    let (mut loud, mut heard) = (None, [0, 0]);
+    let all = async {
+        while loud.is_none() || heard.iter().any(|heard| *heard < 50) {
+            match hand.live.recv().await.unwrap() {
+                Live::Given(given) => {
+                    numbers = given.sound.iter().map(|wanted| wanted.number).collect();
+                }
+                Live::Frame(Frame::Loudness { places, .. }) => {
+                    // Of the band before the fader, which the voice does not touch.
+                    loud = places.get(2).filter(|loud| loud.short.is_finite()).copied();
+                }
+                Live::Frame(Frame::Sound(sound)) => {
+                    let nth = numbers
+                        .iter()
+                        .position(|number| *number == Some(sound.number));
+                    let nth = nth.unwrap();
+                    assert_eq!((sound.rate, sound.channels), (96_000, 2));
+                    let high = [0.5, 0.05][nth];
+                    let is = |sample: &f32| (sample.abs() - high).abs() < 1e-3;
+                    assert!(sound.samples.iter().all(is), "{:?}", sound.samples);
+                    heard[nth] += 1;
+                }
+                _ => {}
+            }
+        }
+    };
+    timeout(LONG, all).await.unwrap();
+    assert!((loud.unwrap().short - -3.0).abs() < 1.0, "{loud:?}");
+
+    // After a crash it goes on by itself.
+    let first = hall.mixer.child();
+    signal(first, "-KILL");
+    hall.until_child("another one", |child| child.starts == 2)
+        .await;
+    while !hall.hand.state().mixer.ready {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    while hall.hand.live.try_recv().is_ok() {}
+    let goes_on = async {
+        while !matches!(
+            hall.hand.live.recv().await,
+            Some(Live::Frame(Frame::Sound(_)))
+        ) {}
+    };
+    timeout(LONG, goes_on).await.unwrap();
 }
 
 #[tokio::test]

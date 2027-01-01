@@ -98,6 +98,7 @@ impl Played {
             match &word {
                 FromSound::Now(now) => self.now = now.clone(),
                 FromSound::Levels(_) => self.levels += 1,
+                FromSound::Loud(_) | FromSound::Heard(_) => {}
             }
             if let Some(found) = look(word) {
                 return found;
@@ -111,7 +112,7 @@ impl Played {
             |(a, b): (&[f32; 2], &[f32; 2])| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
         self.until(|word| match word {
             FromSound::Levels(levels) => levels.iter().zip(&wanted).all(close).then_some(()),
-            FromSound::Now(_) => None,
+            _ => None,
         });
     }
 }
@@ -159,6 +160,85 @@ fn it_plays_and_takes_changes_until_nobody_speaks_to_it() {
 }
 
 #[test]
+fn loudness_is_told_before_the_fader_and_after_the_mute() {
+    let mut first = start(Card::Clock { hears: 0.5 });
+    first.settings.strips.get_mut("voice").unwrap().fader_db = Some(-10.0);
+    let mut played = Played::new(&ToSound::Start(Box::new(first)));
+    let loud = played.until(|word| match word {
+        FromSound::Loud(loud) => loud[0].short.is_some().then_some(loud),
+        _ => None,
+    });
+    let [before, after, bus, hall] = [0, 1, 2, 3].map(|nth| loud[nth].short.unwrap());
+    // Two channels of a square wave at -6 dB, and what the standard adds at 1 kHz.
+    assert!((before - -3.0).abs() < 1.0, "{before}");
+    assert!((before - after - 10.0).abs() < 0.1, "{before} {after}");
+    assert!(
+        (after - bus).abs() < 0.1 && (bus - hall).abs() < 0.1,
+        "{loud:?}"
+    );
+    assert!(loud[0].voice.is_some());
+}
+
+#[test]
+fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
+    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+    let listen = |places: &[&str]| {
+        let places = places.iter().map(|place| place.parse().unwrap());
+        serde_json::to_string(&ToSound::Listen(places.collect())).unwrap()
+    };
+    let heard = |place: &'static str| {
+        move |word| match word {
+            FromSound::Heard(heard) => (heard.at.to_string() == place).then_some(heard),
+            _ => None,
+        }
+    };
+    let change = Change {
+        strip: "voice".into(),
+        what: What::FaderDb(Some(-20.0)),
+    };
+    played.say(&serde_json::to_string(&ToSound::Change(vec![change])).unwrap());
+    played.say(&listen(&["voice@before-fader"]));
+    let first = played.until(heard("voice@before-fader"));
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_micros() as u64;
+    assert!((first.began_us..first.began_us + 20_000_000).contains(&now));
+    // Another one beside it, and the first goes on without a hole.
+    played.say(&listen(&["hall@after-mute", "voice@before-fader"]));
+    let (mut next, mut is_other_there) = (first.first + first.samples.len() as u64 / 2, false);
+    for _ in 0..40 {
+        let word = played.until(|word| match word {
+            FromSound::Heard(heard) => Some(heard),
+            _ => None,
+        });
+        let high = if word.at.strip == "voice" { 0.5 } else { 0.05 };
+        let is = |sample: &f32| (sample.abs() - high).abs() < 1e-3;
+        assert!(
+            word.samples.iter().all(is),
+            "{} {:?}",
+            word.at,
+            word.samples
+        );
+        if word.at.strip == "voice" {
+            assert_eq!(word.first, next);
+            next += word.samples.len() as u64 / 2;
+        } else {
+            is_other_there = true;
+        }
+    }
+    assert!(is_other_there);
+    // Nobody wants the first any more, and what is not there is told in the log.
+    played.say(&listen(&["hall@after-mute", "nobody@in"]));
+    let quiet = Instant::now() + Duration::from_millis(300);
+    let mut last = String::new();
+    while Instant::now() < quiet {
+        last = played.until(|word| match word {
+            FromSound::Heard(heard) => Some(heard.at.to_string()),
+            _ => None,
+        });
+    }
+    assert_eq!(last, "hall@after-mute");
+}
+
+#[test]
 fn levels_come_thirty_times_a_second() {
     let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
     let levels = |word| matches!(word, FromSound::Levels(_)).then_some(());
@@ -176,7 +256,7 @@ fn a_card_that_is_not_there_is_told() {
     )))));
     let now = played.until(|word| match word {
         FromSound::Now(now) => now.because.is_some().then_some(now),
-        FromSound::Levels(_) => None,
+        _ => None,
     });
     assert!(!now.plays, "{now:?}");
     assert_eq!(
@@ -199,7 +279,7 @@ fn what_cannot_begin_says_why() {
         (String::new(), "the first line is no start: nothing came"),
         (
             r#"{"change":[]}"#.into(),
-            "the first line is no start: it is a change",
+            "the first line is no start: it is something else",
         ),
         ("{}".into(), "the first line is no start: "),
         (

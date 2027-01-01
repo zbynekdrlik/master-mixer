@@ -1,7 +1,7 @@
 //! What is heard.
 
 use astack_core::{Adjust, Insert};
-use mm_mix::Level;
+use mm_mix::{Level, Mixer, SOUNDS};
 use mm_settings::{Change, DeviceSettings, PluginState, Values, What};
 use mm_site::{Site, Tap};
 
@@ -516,4 +516,67 @@ fn a_change_that_cannot_be_changes_nothing() {
         play(&mut mixer, REST, REST, &SOUND);
         assert_eq!(heard(&mixer), before);
     }
+}
+
+#[test]
+fn whoever_listens_hears_the_places_he_is_given() {
+    let site = two();
+    let mut mixer = mixer(&site, &plain(&site), &[], &[2.0, 0.5]);
+    let change = |strip: &str, what| Change {
+        strip: strip.into(),
+        what,
+    };
+    let muted = change("voice", What::Muted(true));
+    mixer.controls.change(&[muted]).unwrap();
+    let tap = |tap: &str| tap.parse::<Tap>().unwrap();
+    mixer.controls.listen(0, Some(&tap("band@in"))).unwrap();
+    mixer
+        .controls
+        .listen(7, Some(&tap("voice@after-fader")))
+        .unwrap();
+    for (nth, place) in [(8, "voice@in"), (0, "voice@behind eq"), (0, "nobody@in")] {
+        let refused = mixer.controls.listen(nth, Some(&tap(place)));
+        assert!(refused.is_err(), "{place}");
+    }
+    let inputs = [("voice", [0.25, 0.25]), ("band", [0.1, 0.2])];
+    let mut room = vec![0.0; 96_000];
+    play(&mut mixer, 0, REST, &inputs);
+    // Nobody took it for longer than it waits, and that is counted.
+    assert!(mixer.controls.unheard(0) > 0 && mixer.controls.unheard(1) == 0);
+    let mut last = |mixer: &mut Mixer| -> Vec<Option<[f32; 2]>> {
+        let listeners = &mut mixer.listeners;
+        let all = listeners.loudness.iter_mut().chain(&mut listeners.sounds);
+        let all = all.map(|ears| match ears.take(&mut room) {
+            0 => None,
+            samples => Some([room[samples - 2], room[samples - 1]]),
+        });
+        all.collect()
+    };
+    last(&mut mixer);
+    play(&mut mixer, REST, 1, &inputs);
+    let heard = last(&mut mixer);
+    let close = |heard: Option<[f32; 2]>, wanted: [f32; 2]| {
+        let heard = heard.unwrap();
+        let is_close = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-6;
+        assert!(
+            heard.iter().zip(&wanted).all(is_close),
+            "{heard:?} {wanted:?}"
+        );
+    };
+    // Of each strip before its fader and after its mute.
+    let (voice, band) = ([0.5, 0.5], [0.05, 0.1]);
+    for (heard, wanted) in heard.iter().zip([voice, [0.0; 2], band, band, band, band]) {
+        close(*heard, wanted);
+    }
+    let sounds = &heard[6..];
+    assert_eq!(sounds.len(), SOUNDS);
+    close(sounds[0], [0.1, 0.2]);
+    close(sounds[7], voice);
+    assert!(sounds[1..7].iter().all(Option::is_none));
+    // And no more.
+    mixer.controls.listen(0, None).unwrap();
+    play(&mut mixer, REST + 1, REST, &inputs);
+    last(&mut mixer);
+    play(&mut mixer, 2 * REST + 1, 1, &inputs);
+    assert_eq!(last(&mut mixer)[6], None);
 }

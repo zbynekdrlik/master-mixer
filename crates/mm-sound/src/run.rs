@@ -11,9 +11,12 @@ use mm_plugins::PluginError;
 use mm_site::{Site, SiteError};
 
 use crate::card::Played;
+use crate::ears::Listening;
 use crate::hall::Cables;
 use crate::wire::{FromSound, Now, Start, ToSound};
 
+/// How often what the listeners heard is taken.
+const TAKES: Duration = Duration::from_millis(10);
 /// How often levels are told, and looked whether it plays. Surfaces get them 30 times
 /// a second.
 const LEVELS: Duration = Duration::from_millis(33);
@@ -50,7 +53,7 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
         .ok_or_else(|| SoundError::NoStart("nothing came".into()))??;
     let start = match serde_json::from_str(&first) {
         Ok(ToSound::Start(start)) => start,
-        Ok(ToSound::Change(_)) => return Err(SoundError::NoStart("it is a change".into())),
+        Ok(_) => return Err(SoundError::NoStart("it is something else".into())),
         Err(error) => return Err(SoundError::NoStart(error.to_string())),
     };
     let Start {
@@ -62,7 +65,12 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
     let site = Site::parse(&set_up)?;
     let plan = Plan::new(&site, &settings, &[])?;
     let chains = mm_plugins::enter(&plan.chains(), &doors)?;
-    let Mixer { sound, controls } = plan.build(chains)?;
+    let Mixer {
+        sound,
+        controls,
+        listeners,
+    } = plan.build(chains)?;
+    let listening = Listening::new(listeners, site.rate);
     let cables = Cables::new(&site, &sound, &controls);
     let home = Arc::new(Mutex::new(Some(sound)));
     tracing::info!(?card, "the sound begins");
@@ -78,7 +86,7 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
                 }
             }
         })?;
-    match follow(&asks, controls, &site, &played, &mut to) {
+    match follow(&asks, (controls, listening), &site, &played, &mut to) {
         // Nobody listens any more, which may be seen before nobody speaks any more.
         Err(SoundError::Pipe(error)) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
         ended => ended,
@@ -87,20 +95,28 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
 
 fn follow(
     asks: &Receiver<String>,
-    mut controls: Controls,
+    (mut controls, mut listening): (Controls, Listening),
     site: &Site,
     played: &Played,
     to: &mut impl Write,
 ) -> Result<(), SoundError> {
     let mut levels = Instant::now();
+    let mut takes = Instant::now();
     let mut told: Option<(Instant, Now)> = None;
     loop {
-        match asks.recv_timeout(levels.saturating_duration_since(Instant::now())) {
-            Ok(line) => change(&mut controls, &line),
+        match asks.recv_timeout(takes.saturating_duration_since(Instant::now())) {
+            Ok(line) => asked(&mut controls, &mut listening, &line),
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => {}
         }
         let at = Instant::now();
+        if at < takes {
+            continue;
+        }
+        takes = at + TAKES;
+        for word in listening.take(&controls) {
+            tell(to, &word)?;
+        }
         if at < levels {
             continue;
         }
@@ -122,14 +138,18 @@ fn is_news(told: &Now, now: &Now, after: Duration) -> bool {
 
 /// The server knows what can be, so what cannot is an error of ours. The sound goes
 /// on as it is.
-fn change(controls: &mut Controls, line: &str) {
+fn asked(controls: &mut Controls, listening: &mut Listening, line: &str) {
     let done = match serde_json::from_str(line) {
         Ok(ToSound::Change(changes)) => controls.change(&changes).map_err(|e| e.to_string()),
+        Ok(ToSound::Listen(places)) => {
+            listening.want(controls, &places);
+            Ok(())
+        }
         Ok(ToSound::Start(_)) => Err("it plays already".to_owned()),
         Err(error) => Err(error.to_string()),
     };
     if let Err(error) = done {
-        tracing::error!(error, "a change was not made");
+        tracing::error!(error, "what was asked for was not done");
     }
 }
 
