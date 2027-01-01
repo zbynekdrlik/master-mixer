@@ -133,13 +133,19 @@ fn mixer(site: &Site, settings: &Settings, also: &[Tap], times: &[f64]) -> Mixer
 fn play(mixer: &mut Mixer, from: u64, blocks: u64, inputs: &[(&str, [f64; 2])]) {
     for block in from..from + blocks {
         for (name, values) in inputs {
-            let strip = mixer.strip(name).unwrap();
-            for (to, value) in mixer.engine.input(strip, BLOCK).into_iter().zip(values) {
+            let strip = mixer.controls.strip(name).unwrap();
+            for (to, value) in mixer
+                .sound
+                .engine
+                .input(strip, BLOCK)
+                .into_iter()
+                .zip(values)
+            {
                 to.fill(*value);
             }
         }
         let start = block * BLOCK as u64;
-        mixer.engine.process(start, BLOCK, &[Instant::now()]);
+        mixer.sound.engine.process(start, BLOCK, &[Instant::now()]);
     }
 }
 
@@ -147,10 +153,10 @@ fn play(mixer: &mut Mixer, from: u64, blocks: u64, inputs: &[(&str, [f64; 2])]) 
 fn heard(mixer: &Mixer) -> Vec<(u16, f64)> {
     let last = |channel: &mm_mix::Channel| {
         let mut sound = [0.0; BLOCK];
-        channel.read(&mixer.engine, &mut sound);
+        channel.read(&mixer.sound.engine, &mut sound);
         (channel.card, sound[BLOCK - 1])
     };
-    mixer.channels.iter().map(last).collect()
+    mixer.sound.channels.iter().map(last).collect()
 }
 
 /// Long enough for every ramp and every device to rest.

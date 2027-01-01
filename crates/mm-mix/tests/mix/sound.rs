@@ -2,7 +2,7 @@
 
 use astack_core::{Adjust, Insert};
 use mm_mix::Level;
-use mm_settings::Values;
+use mm_settings::{Change, DeviceSettings, PluginState, Values, What};
 use mm_site::{Site, Tap};
 
 use crate::{REST, close, device, hall, heard, mixer, plain, play};
@@ -68,7 +68,7 @@ fn everything_is_set_as_the_settings_say() {
     assert!(close(all[1].1, voice), "{all:?}");
     // One channel has both sides, 6 dB lower.
     assert!(close(all[2].1, voice + band / 2.0), "{all:?}");
-    assert_eq!(mixer.broken(), []);
+    assert_eq!(mixer.controls.broken(), []);
 }
 
 #[test]
@@ -100,8 +100,13 @@ fn a_place_is_heard_where_it_is_asked_for() {
     let also = places.map(|place| format!("voice@{place}").parse::<Tap>().unwrap());
     let mut mixer = mixer(&site, &settings, &also, &[0.5, 1.0]);
     play(&mut mixer, 0, REST, &SOUND);
-    let left = |place| mixer.engine.output(place, 128)[0][127];
-    let levels: Vec<f64> = mixer.places.iter().map(|place| left(*place)).collect();
+    let left = |place| mixer.sound.engine.output(place, 128)[0][127];
+    let levels: Vec<f64> = mixer
+        .sound
+        .places
+        .iter()
+        .map(|place| left(*place))
+        .collect();
     for (level, wanted) in levels.iter().zip([1.0, 0.5, 0.5, 0.05, 0.0]) {
         assert!(close(*level, wanted), "{levels:?}");
     }
@@ -246,7 +251,7 @@ fn what_is_no_sound_is_told_with_its_strip() {
         2,
         &[("voice", [f64::NAN; 2]), ("band", [0.1; 2])],
     );
-    let broken = mixer.broken();
+    let broken = mixer.controls.broken();
     let names: Vec<&str> = broken.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["voice", "band: Eq"]);
     assert!(broken.iter().all(|(_, blocks)| *blocks == 2), "{broken:?}");
@@ -269,11 +274,17 @@ fn a_player_plays_what_is_written_to_it() {
         "#,
     );
     let mut mixer = mixer(&site, &plain(&site), &[], &[]);
-    let feed = mixer.feeds.get_mut("review").unwrap();
+    let feed = mixer.controls.feeds.get_mut("review").unwrap();
     assert_eq!(feed.room(), 2 * 96_000);
     while feed.write([0.5, 0.25]) {}
-    let review = mixer.strip("review").unwrap();
-    mixer.control.change().play(review, 0).give().unwrap();
+    let review = mixer.controls.strip("review").unwrap();
+    mixer
+        .controls
+        .graph
+        .change()
+        .play(review, 0)
+        .give()
+        .unwrap();
     play(&mut mixer, 0, REST, &[]);
     assert!(close(heard(&mixer)[0].1, (0.5 + 0.25) / 2.0));
 }
@@ -283,12 +294,13 @@ fn the_pilot_is_a_tone_without_a_break() {
     let mut site = two();
     assert!(
         mixer(&site, &plain(&site), &[], &[1.0, 1.0])
+            .sound
             .pilot
             .is_none()
     );
     site.pilot = Some(vec![1, 2]);
     let mut mixer = mixer(&site, &plain(&site), &[], &[1.0, 1.0]);
-    let pilot = mixer.pilot.as_mut().unwrap();
+    let pilot = mixer.sound.pilot.as_mut().unwrap();
     assert_eq!(pilot.card, [1, 2]);
     // Over the second after which it repeats, in blocks that do not fit into it.
     let mut sound = vec![0.0; 3 * 96_000];
@@ -308,7 +320,7 @@ fn a_longer_piece_than_the_block_is_silent_behind_it() {
     let mut mixer = mixer(&site, &plain(&site), &[], &[1.0, 1.0]);
     play(&mut mixer, 0, REST, &SOUND);
     let mut sound = [9.0; 128 + 2];
-    mixer.channels[1].read(&mixer.engine, &mut sound);
+    mixer.sound.channels[1].read(&mixer.sound.engine, &mut sound);
     assert!(close(sound[127], 0.14), "{}", sound[127]);
     assert_eq!(sound[128..], [0.0; 2]);
 }
@@ -379,4 +391,125 @@ fn a_level_gets_to_another_one_without_a_click() {
     level.adjust(&-20.0, true);
     level.restart();
     assert!(close(play(&mut level).0, 0.1));
+}
+
+#[test]
+fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
+    let site = hall(
+        r#"
+        [[strip]]
+        id = "voice"
+        name = "Voice"
+        kind = "input"
+        card = [1, 2]
+        devices = [
+          { id = "level", own = "gain" },
+          { id = "eq", plugin = "Eq" },
+          { id = "gate", own = "gate" },
+          { id = "comp", own = "compressor" },
+        ]
+
+        [[strip]]
+        id = "band"
+        name = "Band"
+        kind = "input"
+        card = [3]
+
+        [[output]]
+        name = "Voice"
+        card = [1, 2]
+        from = "voice@after-mute"
+
+        [[output]]
+        name = "Band"
+        card = [3]
+        from = "band@after-mute"
+        "#,
+    );
+    let before = plain(&site);
+    let mut set = before.clone();
+    let of = |strip: &str, what| Change {
+        strip: strip.to_owned(),
+        what,
+    };
+    let device = |id: &str, on, values| What::Device {
+        id: id.to_owned(),
+        set: DeviceSettings { on, values },
+    };
+    let Values::Gate(mut gate) = before.strips["voice"].devices["gate"].values.clone() else {
+        panic!("a gate")
+    };
+    gate.threshold_db = -3.0;
+    gate.floor_db = -10.0;
+    let Values::Compressor(mut comp) = before.strips["voice"].devices["comp"].values.clone() else {
+        panic!("a compressor")
+    };
+    comp.gain_db = 3.0;
+    let steps = [
+        vec![of("voice", What::TrimDb(-6.0)), of("voice", What::Pan(0.5))],
+        vec![of("voice", What::FaderDb(Some(-10.0)))],
+        vec![of("voice", device("level", true, Values::GainDb(4.0)))],
+        vec![of("voice", device("gate", true, Values::Gate(gate)))],
+        vec![of("voice", device("comp", true, Values::Compressor(comp)))],
+        vec![of("voice", device("comp", false, Values::Compressor(comp)))],
+        // It is not the mixer's to change.
+        vec![of(
+            "voice",
+            device("eq", false, Values::Plugin(PluginState(vec![7]))),
+        )],
+        vec![
+            of("band", What::Muted(true)),
+            of("voice", What::FaderDb(Some(0.0))),
+        ],
+        vec![
+            of("band", What::Muted(false)),
+            of("voice", What::FaderDb(None)),
+        ],
+    ];
+    let sound = [("voice", [0.4, 0.3]), ("band", [0.2; 2])];
+    let mut changed = mixer(&site, &before, &[], &[1.0]);
+    play(&mut changed, 0, REST, &sound);
+    let mut last = heard(&changed);
+    for (nth, step) in steps.iter().enumerate() {
+        set.change(&site, step).unwrap();
+        changed.controls.change(step).unwrap();
+        play(&mut changed, REST * (nth as u64 + 1), REST, &sound);
+        let mut made = mixer(&site, &before, &[], &[1.0]);
+        if nth != 6 {
+            made = mixer(&site, &set, &[], if nth < 6 { &[1.0] } else { &[] });
+        }
+        play(&mut made, 0, REST, &sound);
+        let (now, wanted) = (heard(&changed), heard(&made));
+        let is_same = now
+            .iter()
+            .zip(&wanted)
+            .all(|(a, b)| (a.1 - b.1).abs() < 1e-6);
+        assert!(
+            nth == 6 || is_same,
+            "step {nth}: {now:?} and not {wanted:?}"
+        );
+        assert_eq!(now == last, nth == 6, "step {nth}: {now:?} after {last:?}");
+        last = now;
+    }
+}
+
+#[test]
+fn a_change_that_cannot_be_changes_nothing() {
+    let site = two();
+    let mut mixer = mixer(&site, &plain(&site), &[], &[1.0, 1.0]);
+    play(&mut mixer, 0, REST, &SOUND);
+    let before = heard(&mixer);
+    let of = |strip: &str, what| Change {
+        strip: strip.to_owned(),
+        what,
+    };
+    let down = || of("voice", What::FaderDb(None));
+    for wrong in [
+        of("nobody", What::Pan(0.0)),
+        of("voice", What::TrimDb(f64::NAN)),
+    ] {
+        mixer.controls.change(&[down(), wrong]).unwrap_err();
+        play(&mut mixer, REST, REST, &SOUND);
+        assert_eq!(heard(&mixer), before);
+    }
 }

@@ -9,7 +9,7 @@ use mm_settings::{DeviceSettings, Settings, Values};
 use mm_site::{Place, Site, Source, Tap};
 
 use crate::level::Level;
-use crate::mixer::{Channel, Handle, Mixer};
+use crate::mixer::{Channel, Controls, Handle, Mixer, Sound};
 use crate::pilot::Pilot;
 use crate::row::{Chain, Link, Row};
 
@@ -118,7 +118,7 @@ impl<'a> Plan<'a> {
             strips.insert(strip.id.clone(), id);
         }
 
-        let mut devices = Vec::new();
+        let (mut own, mut chains) = (BTreeMap::new(), Vec::new());
         let mut sets = Vec::new();
         for strip in &self.site.strips {
             let id = at(&strips, &strip.id)?;
@@ -140,14 +140,14 @@ impl<'a> Plan<'a> {
                         // As many were given as there are.
                         if let Some(hosted) = hosted.next() {
                             let hosted = layout.beside(id, hosted, key);
-                            devices.push((chain.to_string(), Handle::Chain(hosted)));
+                            chains.push((chain.to_string(), hosted));
                         }
                     }
                     Link::Own { device, set } => {
-                        let name = format!("{}: {}", strip.id, device.id);
-                        let handle = own(&mut layout, rate, (id, key), set)?;
+                        let name = (strip.id.clone(), device.id.clone());
+                        let handle = ours(&mut layout, rate, (id, key), set)?;
                         sets.extend(handle.map(|handle| (handle, *set)));
-                        devices.extend(handle.map(|handle| (name, handle)));
+                        own.extend(handle.map(|handle| (name, handle)));
                     }
                 }
             }
@@ -175,8 +175,8 @@ impl<'a> Plan<'a> {
             places.push(layout.output(from, None));
         }
 
-        let (engine, mut control) = layout.build()?;
-        let mut change = control.change();
+        let (engine, mut graph) = layout.build()?;
+        let mut change = graph.change();
         for (name, settings) in &self.settings.strips {
             let id = at(&strips, name)?;
             change = change
@@ -189,16 +189,20 @@ impl<'a> Plan<'a> {
             change = handle.set(change, set);
         }
         change.give()?;
-        Ok(Mixer {
+        let sound = Sound {
             engine,
-            control,
             channels,
             pilot: (self.site.pilot.as_ref()).map(|card| Pilot::new(card.clone(), rate)),
             places,
+        };
+        let controls = Controls {
+            graph,
             feeds,
             strips,
-            devices,
-        })
+            own,
+            chains,
+        };
+        Ok(Mixer { sound, controls })
     }
 
     fn links(&self, strip: &str) -> &[Link<'a>] {
@@ -268,7 +272,7 @@ fn at(strips: &BTreeMap<String, StripId>, name: &str) -> Result<StripId, PlanErr
 }
 
 /// Puts a device of ours behind the others of a strip.
-fn own(
+fn ours(
     layout: &mut Layout,
     rate: u32,
     (strip, key): (StripId, Key),

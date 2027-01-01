@@ -139,12 +139,12 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         }
         if is_sound {
             for input in &mut inputs {
-                let strip = mixer.strip(&input.strip).ok_or("no such strip")?;
-                input.read(mixer.engine.input(strip, site.block))?;
+                let strip = mixer.controls.strip(&input.strip).ok_or("no such strip")?;
+                input.read(mixer.sound.engine.input(strip, site.block))?;
             }
         }
         let start = block * site.block as u64;
-        (mixer.engine).process(start, site.block, &[Instant::now() + PATIENCE]);
+        (mixer.sound.engine).process(start, site.block, &[Instant::now() + PATIENCE]);
         if is_sound {
             written.write(&mut mixer, site.block)?;
         }
@@ -163,7 +163,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 /// Whether what was written is what the mixer makes of the files.
 fn check(mixer: &Mixer, plugins: &Plugins, blocks: u64) -> Result<(), Box<dyn Error>> {
     let mut problems = plugins.problems(blocks);
-    let broken = mixer.broken().into_iter();
+    let broken = mixer.controls.broken().into_iter();
     problems.extend(broken.map(|(name, blocks)| format!("{name}: {blocks} blocks were no sound")));
     if problems.is_empty() {
         return Ok(());

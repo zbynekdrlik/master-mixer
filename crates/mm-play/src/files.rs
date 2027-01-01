@@ -116,11 +116,11 @@ impl Written {
             Ok(WavWriter::new(BufWriter::new(file), spec)?)
         };
         let of_card = |channel: u16| create(&format!("out-{channel:02}"));
-        let channels = mixer.channels.iter();
+        let channels = mixer.sound.channels.iter();
         let channels = channels.map(|channel| Ok((*channel, of_card(channel.card)?)));
-        let pilot = mixer.pilot.iter().flat_map(|pilot| &pilot.card);
+        let pilot = mixer.sound.pilot.iter().flat_map(|pilot| &pilot.card);
         let pilot = pilot.map(|channel| of_card(*channel));
-        let places = mixer.places.iter().zip(places).map(|(output, tap)| {
+        let places = mixer.sound.places.iter().zip(places).map(|(output, tap)| {
             let name = tap.to_string().replace(' ', "-");
             let sides = [
                 create(&format!("{name}.left"))?,
@@ -139,17 +139,20 @@ impl Written {
     pub fn write(&mut self, mixer: &mut Mixer, frames: usize) -> hound::Result<()> {
         let mut block = vec![0.0; frames];
         for (channel, file) in &mut self.channels {
-            channel.read(&mixer.engine, &mut block);
+            channel.read(&mixer.sound.engine, &mut block);
             append(file, &block)?;
         }
-        if let Some(pilot) = &mut mixer.pilot {
+        if let Some(pilot) = &mut mixer.sound.pilot {
             pilot.play(&mut block);
             self.pilot
                 .iter_mut()
                 .try_for_each(|file| append(file, &block))?;
         }
         for (output, files) in &mut self.places {
-            for (file, side) in files.iter_mut().zip(mixer.engine.output(*output, frames)) {
+            for (file, side) in files
+                .iter_mut()
+                .zip(mixer.sound.engine.output(*output, frames))
+            {
                 append(file, side)?;
             }
         }

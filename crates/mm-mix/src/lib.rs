@@ -16,7 +16,7 @@ mod plan;
 mod row;
 
 pub use level::Level;
-pub use mixer::{Channel, Mixer};
+pub use mixer::{Channel, Controls, Mixer, Sound};
 pub use pilot::Pilot;
 pub use plan::{Plan, PlanError};
 pub use row::{Chain, Hosted};

@@ -3,34 +3,76 @@
 use std::collections::BTreeMap;
 
 use astack_dynamics::{Compressor, Gate};
-use astack_graph::{Change, Control, DeviceId, Engine, Feed, OutputId, StripId};
-use mm_settings::{DeviceSettings, Values};
+use astack_graph::{Change, ChangeError, Control, DeviceId, Engine, Feed, OutputId, StripId};
+use mm_settings::{DeviceSettings, Values, What};
 
 use crate::level::Level;
 use crate::pilot::Pilot;
 
+/// Its two halves, for two threads.
 pub struct Mixer {
-    /// For the thread with the sound.
+    pub sound: Sound,
+    pub controls: Controls,
+}
+
+/// The half of the thread with the sound.
+pub struct Sound {
     pub engine: Engine,
-    /// For whoever changes it.
-    pub control: Control,
     /// What the card plays.
     pub channels: Vec<Channel>,
     /// What it plays besides, when the set-up file wants it.
     pub pilot: Option<Pilot>,
     /// The places that were asked for beside that, in their order.
     pub places: Vec<OutputId>,
+}
+
+/// The half of whoever turns something and looks how it goes.
+pub struct Controls {
+    /// What is not turned but looked at, such as levels, and the players.
+    pub graph: Control,
     /// Of each strip that is a player, where its sound is written to.
     pub feeds: BTreeMap<String, Feed>,
     pub(crate) strips: BTreeMap<String, StripId>,
-    pub(crate) devices: Vec<(String, Handle)>,
+    /// The devices of ours, by the ids of strip and device.
+    pub(crate) own: BTreeMap<(String, String), Handle>,
+    /// The chains of plug-ins, with what they are called.
+    pub(crate) chains: Vec<(String, DeviceId)>,
 }
 
-impl Mixer {
+impl Controls {
     /// The strip with this id in the set-up file.
     #[must_use]
     pub fn strip(&self, id: &str) -> Option<StripId> {
         self.strips.get(id).copied()
+    }
+
+    /// Makes changes that the settings took
+    /// ([`Settings::change`](mm_settings::Settings::change)), all in the same block.
+    /// A plug-in is passed over: whoever keeps its process changes it.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a strip that is not there and for a value that a device refuses;
+    /// then none is made.
+    pub fn change(&mut self, changes: &[mm_settings::Change]) -> Result<(), ChangeError> {
+        let mut next = self.graph.change();
+        for change in changes {
+            let strip = self.strips.get(&change.strip);
+            let strip = *strip.ok_or_else(|| ChangeError::Unknown(change.strip.clone()))?;
+            next = match &change.what {
+                What::TrimDb(db) => next.trim(strip, *db),
+                What::Pan(pan) => next.pan(strip, *pan),
+                What::FaderDb(db) => next.fader(strip, db.unwrap_or(f64::NEG_INFINITY)),
+                What::Muted(is_muted) => next.mute(strip, *is_muted),
+                What::Device { id, set } => {
+                    match self.own.get(&(change.strip.clone(), id.clone())) {
+                        Some(device) => device.set(next, set),
+                        None => next,
+                    }
+                }
+            };
+        }
+        next.give()
     }
 
     /// The strips into which sound came that is none, and the devices that made
@@ -38,11 +80,13 @@ impl Mixer {
     #[must_use]
     pub fn broken(&self) -> Vec<(String, u64)> {
         let strips = self.strips.iter();
-        let strips = strips.map(|(name, id)| (name.clone(), self.control.broken_input(*id)));
-        let devices = self.devices.iter();
-        let devices = devices.map(|(name, handle)| (name.clone(), handle.broken(&self.control)));
-        strips
-            .chain(devices)
+        let strips = strips.map(|(name, id)| (name.clone(), self.graph.broken_input(*id)));
+        let own = self.own.iter().map(|((strip, device), handle)| {
+            (format!("{strip}: {device}"), handle.broken(&self.graph))
+        });
+        let chains = self.chains.iter();
+        let chains = chains.map(|(name, id)| (name.clone(), self.graph.broken(*id)));
+        (strips.chain(own).chain(chains))
             .filter(|(_, blocks)| *blocks > 0)
             .collect()
     }
@@ -99,17 +143,16 @@ impl Channel {
     }
 }
 
-/// A device as the graph knows it.
+/// A device of ours as the graph knows it.
 #[derive(Clone, Copy)]
 pub(crate) enum Handle {
     Level(DeviceId<Level>),
     Gate(DeviceId<Gate>),
     Compressor(DeviceId<Compressor>),
-    Chain(DeviceId),
 }
 
 impl Handle {
-    /// Plug-ins are not set this way, they have their state.
+    /// Settings of another sort of device change nothing.
     pub fn set<'a>(self, change: Change<'a>, set: &DeviceSettings) -> Change<'a> {
         match (self, &set.values) {
             (Self::Level(device), Values::GainDb(db)) => change.set(device, db, set.on),
@@ -126,7 +169,6 @@ impl Handle {
             Self::Level(device) => control.broken(device),
             Self::Gate(device) => control.broken(device),
             Self::Compressor(device) => control.broken(device),
-            Self::Chain(device) => control.broken(device),
         }
     }
 }
