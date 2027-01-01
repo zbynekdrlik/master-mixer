@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -719,28 +720,40 @@ async fn somebody_at_the_command_line_sets_and_records() {
     let places = "band@in band@after-fader hall@after-mute";
     // A busy computer holds up the clock that stands in for the card, and then samples are
     // missing. So it is tried again, into another folder, as long as it says that.
-    let record = async |seconds: f64, begun: &(dyn Fn(&str) + Sync)| {
+    let record = async |seconds: f64, begun: &(dyn Fn() + Sync)| {
         for nth in 1..=10 {
             let into = format!("{seconds}-{nth}");
             std::fs::create_dir(stage.path(&into)).unwrap();
             let words = format!("record --seconds {seconds} --into {into} {places}");
-            let (ended, ()) = tokio::join!(hand(&words), async {
-                let file = stage.path(&format!("{into}/band@in.wav.part"));
-                let whole = stage.path(&format!("{into}/band@in.wav"));
-                let end = Instant::now() + LONG;
-                while !file.exists() && !whole.exists() && Instant::now() < end {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
+            let file = stage.path(&format!("{into}/band@in.wav.part"));
+            let ended = {
+                let mut ends = pin!(hand(&words));
+                let mut is_begun = false;
+                loop {
+                    tokio::select! {
+                        ended = &mut ends => break ended,
+                        () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                    if !is_begun && file.exists() {
+                        is_begun = true;
+                        begun();
+                    }
                 }
-                begun(&into);
-            });
+            };
             if !matches!(&ended, Err(why) if why.contains("samples are missing")) {
                 return (ended, into, words);
             }
         }
         panic!("there is a hole in each");
     };
-    let (ended, into, words) = record(0.3, &|_| {}).await;
-    assert_eq!(ended, Ok(String::new()));
+    let (ended, into, words) = record(0.3, &|| {}).await;
+    assert_eq!(
+        ended,
+        Ok(String::new()),
+        "{:?} {:?}",
+        hall.mixer.child(),
+        hall.mixer.status()
+    );
     for (place, level) in places.split(' ').zip([0.5, 0.05, 0.0]) {
         let file = stage.path(&format!("{into}/{place}.wav"));
         let mut file = hound::WavReader::open(file).unwrap();
@@ -761,11 +774,7 @@ async fn somebody_at_the_command_line_sets_and_records() {
     fails("set nobody mute=true", "nobody").await;
     fails("set band loud=1", "loud").await;
     // The sound crashes meanwhile, and the one that comes then counts from 0 again.
-    let crash = |_: &str| {
-        if let Some(process) = hall.mixer.child().process {
-            signal(process, "-KILL");
-        }
-    };
+    let crash = || signal(hall.mixer.child().process.unwrap(), "-KILL");
     let (ended, into, _) = record(8.0, &crash).await;
     assert!(
         ended.clone().unwrap_err().contains("the mixer began anew"),

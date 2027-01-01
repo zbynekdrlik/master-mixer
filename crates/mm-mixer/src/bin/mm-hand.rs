@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{BufWriter, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,7 +24,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// The mixer lets the sound of a place rise from silence, which is over by then.
 const RISES_MS: f64 = 100.0;
 /// A WAV file says in 32 bits how long it is, and has a little before the sound.
-const MOST_BYTES: u64 = u32::MAX as u64 - 1024;
+const MOST_BYTES: u64 = 4_294_966_000;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -183,7 +183,8 @@ async fn record(
     // The disk may take its time, and the sound is not to wait for it.
     let (to, sounds) = mpsc::channel();
     let (into, names) = (into.to_owned(), places.iter().map(Tap::to_string).collect());
-    let writes = std::thread::spawn(move || Recording::new(into, names, seconds).run(&sounds));
+    let recording = Recording::new(into, names, seconds)?;
+    let writes = std::thread::spawn(move || recording.run(&sounds));
     let mut given = Given::default();
     while !writes.is_finished() {
         let next = timeout(PATIENCE, live.recv()).await;
@@ -248,6 +249,7 @@ struct Recording {
 
 struct Track {
     file: WavWriter<BufWriter<File>>,
+    lock: File,
     path: PathBuf,
     /// The sample that comes next, and where it ends.
     next: u64,
@@ -255,12 +257,30 @@ struct Track {
 }
 
 impl Recording {
-    fn new(into: PathBuf, names: Vec<String>, seconds: f64) -> Self {
-        Self {
+    /// What was recorded before stays.
+    fn new(into: PathBuf, names: Vec<String>, seconds: f64) -> Result<Self, NotWhole> {
+        let recording = Self {
             into,
             names,
             seconds,
+        };
+        for name in &recording.names {
+            recording.is_free(name)?;
         }
+        Ok(recording)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.into.join(format!("{}.wav", name.replace(' ', "-")))
+    }
+
+    fn is_free(&self, name: &str) -> Result<(), NotWhole> {
+        let path = self.path(name);
+        if path.exists() {
+            let there = std::io::Error::from(ErrorKind::AlreadyExists);
+            return Err(NotWhole::File(path, there.into()));
+        }
+        Ok(())
     }
 
     fn run(&self, sounds: &mpsc::Receiver<(usize, Moment, Sound)>) -> Result<(), NotWhole> {
@@ -285,10 +305,11 @@ impl Recording {
             tracks[nth].write(&sound)?;
         }
         // They have their names once all are whole.
-        let paths = tracks.into_iter().map(Track::finish);
-        for path in paths.collect::<Result<Vec<_>, _>>()? {
+        let whole = tracks.into_iter().map(Track::finish);
+        for (path, lock) in whole.collect::<Result<Vec<_>, _>>()? {
             let named = std::fs::rename(part(&path), &path);
             named.map_err(|error| NotWhole::File(path, error.into()))?;
+            drop(lock);
         }
         Ok(())
     }
@@ -322,7 +343,7 @@ impl Recording {
     }
 
     fn track(&self, name: &str, begins: f64, heard: &Heard) -> Result<Track, NotWhole> {
-        let path = self.into.join(format!("{}.wav", name.replace(' ', "-")));
+        let path = self.path(name);
         let spec = WavSpec {
             channels: heard.channels.into(),
             sample_rate: heard.rate,
@@ -335,16 +356,14 @@ impl Recording {
             return Err(NotWhole::TooLong(name.into()));
         }
         let failed = |error| NotWhole::File(path.clone(), error);
-        // What was recorded before stays.
-        if path.exists() {
-            return Err(failed(
-                std::io::Error::from(ErrorKind::AlreadyExists).into(),
-            ));
-        }
-        let file = WavWriter::create(part(&path), spec).map_err(failed)?;
+        let (file, lock) = take(&path).map_err(|error| failed(error.into()))?;
+        // Whoever had it may have ended since.
+        self.is_free(name)?;
+        let file = WavWriter::new(BufWriter::new(file), spec).map_err(failed)?;
         let next = heard.at(begins);
         Ok(Track {
             file,
+            lock,
             path,
             next,
             end: next + frames,
@@ -354,6 +373,20 @@ impl Recording {
 
 fn part(path: &Path) -> PathBuf {
     path.with_added_extension("part")
+}
+
+/// The file for what is to have this name once it is whole, without what somebody began and
+/// never ended. Nobody else gets it as long as the second of the two is open.
+fn take(path: &Path) -> std::io::Result<(File, File)> {
+    let mut open = File::options();
+    let file = (open.write(true).create(true).truncate(false)).open(part(path))?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => std::io::Error::other("somebody records it just now"),
+        TryLockError::Error(error) => error,
+    })?;
+    file.set_len(0)?;
+    let lock = file.try_clone()?;
+    Ok((file, lock))
 }
 
 impl Heard {
@@ -387,10 +420,10 @@ impl Track {
         Ok(())
     }
 
-    /// The path that it is to have.
-    fn finish(self) -> Result<PathBuf, NotWhole> {
+    /// The path that it is to have. Until then it stays taken.
+    fn finish(self) -> Result<(PathBuf, File), NotWhole> {
         match self.file.finalize() {
-            Ok(()) => Ok(self.path),
+            Ok(()) => Ok((self.path, self.lock)),
             Err(error) => Err(NotWhole::File(self.path, error)),
         }
     }
@@ -439,7 +472,8 @@ mod tests {
         sounds.into_iter().for_each(|sound| to.send(sound).unwrap());
         drop(to);
         let recording = Recording::new(into.into(), NAMES.map(str::to_owned).into(), seconds);
-        recording.run(&from).map_err(|why| why.to_string())
+        let done = recording.and_then(|recording| recording.run(&from));
+        done.map_err(|why| why.to_string())
     }
 
     fn pieces<const N: usize>(all: [(usize, u64, u64); N]) -> Vec<(usize, Moment, Sound)> {
@@ -515,9 +549,27 @@ mod tests {
     }
 
     #[test]
+    fn nobody_else_writes_into_a_recording() {
+        let folder = tempfile::tempdir().unwrap();
+        let sounds = || pieces([(0, 0, 30), (1, 1000, 30)]);
+        let begun = folder.path().join("pa@behind-my-eq.wav.part");
+        std::fs::write(&begun, [1; 9000]).unwrap();
+        let other = File::open(&begun).unwrap();
+        other.lock().unwrap();
+        let why = record(folder.path(), 0.1, sounds()).unwrap_err();
+        assert!(why.ends_with("somebody records it just now"), "{why}");
+        assert_eq!(other.metadata().unwrap().len(), 9000);
+        // Whoever began it is gone.
+        drop(other);
+        assert_eq!(record(folder.path(), 0.1, sounds()), Ok(()));
+        let whole = folder.path().join("pa@behind-my-eq.wav");
+        assert!(whole.metadata().unwrap().len() < 1000);
+    }
+
+    #[test]
     fn a_recording_fits_into_its_file() {
         // 800 bytes a second.
-        let most = (MOST_BYTES / 800) as f64;
+        let most = 5_368_707.0;
         let why = [
             (most, "the sound ended too soon"),
             (most + 1.0, "hand1@in: a WAV file does not hold that much"),

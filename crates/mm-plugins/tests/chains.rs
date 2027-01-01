@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use astack_host::DirectChain;
+#[cfg(unix)]
+use astack_host::HostError;
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
 use mm_plugins::{Look, PluginError, Plugins, State, enter, open};
@@ -306,6 +308,9 @@ fn one_that_hangs_holds_nobody_up() {
         assert!(plugins.switch(strip, "eq", false));
     }
     let began = Instant::now();
+    // Its window would be there only when its plug-ins are.
+    let window = plugins.editor("band", "eq").unwrap().open();
+    assert!(matches!(window, Err(HostError::Down)), "{window:?}");
     until(&mut inside[1], 0.4);
     // And where none is on any more, that is heard at once, whatever its process does.
     assert!(plugins.switch("band", "filter", false));
