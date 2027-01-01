@@ -27,17 +27,31 @@ fn call(site: &str, left_out: &str) -> Output {
 }
 
 fn call_with(xml: &str, site: &str, left_out: &str) -> Output {
+    call_by_hand(xml, site, left_out, None)
+}
+
+/// Also with settings written by hand, which were read from [`SET`].
+fn call_by_hand(xml: &str, site: &str, left_out: &str, by_hand: Option<&str>) -> Output {
     // Of its own, as the tests run beside each other.
     let folder = tempfile::tempdir().unwrap();
     let file = |name: &str| folder.path().join(name);
-    let mut set = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    set.write_all(xml.as_bytes()).unwrap();
-    std::fs::write(file("copy.als"), set.finish().unwrap()).unwrap();
+    for (name, xml) in [("copy.als", xml), ("read.als", SET)] {
+        let mut set = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        set.write_all(xml.as_bytes()).unwrap();
+        std::fs::write(file(name), set.finish().unwrap()).unwrap();
+    }
     std::fs::write(file("site.toml"), site).unwrap();
     std::fs::write(file("left-out.toml"), left_out).unwrap();
+    let mut more = Vec::new();
+    if let Some(by_hand) = by_hand {
+        std::fs::write(file("by-hand.toml"), by_hand).unwrap();
+        more.push(file("by-hand.toml"));
+    }
     Command::new(env!("CARGO_BIN_EXE_mm-import"))
-        .current_dir(folder.path())
-        .args(["copy.als", "site.toml", "left-out.toml"])
+        // The files are beside the one that names them, and not where the program runs.
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["copy.als", "site.toml", "left-out.toml"].map(file))
+        .args(more)
         .output()
         .unwrap()
 }
@@ -55,6 +69,44 @@ fn it_prints_the_settings_and_tells_what_is_left_out() {
     assert_eq!(
         text(&told.stderr).trim_end(),
         "left out: tracks 1: comes later"
+    );
+}
+
+#[test]
+fn settings_written_by_hand_hold_as_long_as_their_track() {
+    let site = format!(
+        "{SITE}[[strip]]\nid = \"wide\"\nname = \"Wide\"\nkind = \"bus\"\n\
+         strips = [\"voice@after-mute\"]\ndevices = [{{ id = \"level\", own = \"gain\" }}]\n"
+    );
+    let by_hand = r#"
+        ["tracks 1"]
+        as-in = "read.als"
+        ["tracks 1".strips.wide]
+        trim_db = 15.5
+        pan = 0
+        fader_db = 0
+        muted = false
+        devices.level = { on = true, values = { gain-db = -3.5 } }
+    "#;
+    let told = call_by_hand(SET, &site, "", Some(by_hand));
+    assert!(told.status.success(), "{told:?}");
+    let settings: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
+    let wide = &settings["strips"]["wide"];
+    assert_eq!(wide["trim_db"], 15.5);
+    assert_eq!(wide["devices"]["level"]["values"]["gain-db"], -3.5);
+
+    let (voice, later) = SET.split_at(SET.find("Later").unwrap());
+    let later = later.replacen(
+        "<Volume><Manual Value=\"1\" />",
+        "<Volume><Manual Value=\"2\" />",
+        1,
+    );
+    let told = call_by_hand(&format!("{voice}{later}"), &site, "", Some(by_hand));
+    assert_eq!(told.status.code(), Some(1));
+    assert_eq!(text(&told.stdout), "");
+    assert_eq!(
+        text(&told.stderr).trim_end(),
+        "tracks 1: DeviceChain/Mixer/Volume/Manual is 2 and was 1"
     );
 }
 
