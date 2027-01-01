@@ -153,6 +153,7 @@ impl Server {
             because: None,
             passed_by: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
+            older: None,
         };
         let status = watch::Sender::new(status);
         let tells = status.clone();

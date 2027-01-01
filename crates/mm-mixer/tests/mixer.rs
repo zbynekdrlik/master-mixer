@@ -39,7 +39,9 @@ const SILENCE: f64 = f64::NEG_INFINITY;
 const COMPUTER_FILE: &str = "site/computer.toml";
 const HALL_FILE: &str = "site/hall.toml";
 const KEYS: &str = "site/keys.json";
+/// As an import out of the set leaves them. The mixer writes its own beside them.
 const SETTINGS: &str = "data/settings.json";
+const OWN_SETTINGS: &str = concat!("data/settings.", env!("CARGO_PKG_VERSION"), ".json");
 const ON: &str = "data/on.json";
 const HALL: &str = r#"
 name = "Test"
@@ -159,9 +161,11 @@ impl Stage {
         installed.unwrap().setup
     }
 
+    /// What the mixer has written, and until then what there was.
     fn settings(&self) -> Settings {
-        let text = std::fs::read(self.path(SETTINGS)).unwrap();
-        serde_json::from_slice(&text).unwrap()
+        let text = std::fs::read(self.path(OWN_SETTINGS));
+        let text = text.or_else(|_| std::fs::read(self.path(SETTINGS)));
+        serde_json::from_slice(&text.unwrap()).unwrap()
     }
 
     /// What the mixer or the sound wrote into its log.
@@ -903,6 +907,33 @@ async fn settings_are_kept_while_it_plays_and_it_comes_back_with_them() {
     hall.hand.until_heard(VOICE, SILENCE).await;
 }
 
+/// The version after this one has written something that this one does not know.
+#[tokio::test]
+async fn an_update_that_is_taken_back_leaves_settings_to_play_with() {
+    let stage = Stage::new();
+    let before = std::fs::read_to_string(stage.path(SETTINGS)).unwrap();
+    let newer = "data/settings.99.0.0.json";
+    let unknown = before.replacen("{", "{\"new\":1,", 1);
+    stage.write(newer, &unknown);
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    // The hall sounds as it did before the update.
+    let older = hall.mixer.status().older.unwrap();
+    assert!(
+        older.contains("settings.99.0.0.json") && older.contains("settings.json"),
+        "{older}"
+    );
+    hall.hand.all(vec![("band", What::Mute(true))]).await;
+    hall.end().await;
+    assert!(stage.settings().strips["band"].muted);
+    let text = |file| std::fs::read_to_string(stage.path(file)).unwrap();
+    assert_eq!((text(SETTINGS), text(newer)), (before, unknown));
+    // From now on its own ones are the last.
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, SILENCE).await;
+    assert_eq!(hall.mixer.status().older, None);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sound_that_hangs_is_started_again() {
@@ -939,8 +970,14 @@ fn what_is_missing_is_told() {
     let why = |stage: &Stage| Mixer::start(stage.setup()).err().unwrap().to_string();
     let stage = Stage::new();
     stage.write(SETTINGS, "{");
-    let told = why(&stage);
-    assert!(told.starts_with("the settings do not read ("), "{told}");
+    // At every start, as it stays where it is.
+    for _ in 0..2 {
+        let told = why(&stage);
+        assert!(
+            told.contains("no settings that read") && told.contains("settings.json: it ends"),
+            "{told}"
+        );
+    }
     let stage = Stage::new();
     std::fs::remove_file(stage.path(SETTINGS)).unwrap();
     let told = why(&stage);
@@ -1042,7 +1079,7 @@ async fn it_has_nothing_until_it_is_switched_on() {
     let status = status(&hall.address).await;
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
-        "passed_by": [], "unsaved": null,
+        "passed_by": [], "unsaved": null, "older": null,
     });
     assert_eq!(status, wanted);
     // Once more changes nothing.

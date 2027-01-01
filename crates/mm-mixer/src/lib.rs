@@ -123,6 +123,9 @@ pub struct Status {
     /// Why the settings, or whether it is on, are not in their files. After a restart the
     /// hall would sound as it did before.
     pub unsaved: Option<String>,
+    /// Why the settings are not the last ones: another version wrote those, and this one
+    /// cannot read them.
+    pub older: Option<String>,
 }
 
 /// A mixer that runs until it is dropped, or until somebody ends it through the network.
