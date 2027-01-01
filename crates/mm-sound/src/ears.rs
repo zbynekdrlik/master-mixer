@@ -235,6 +235,7 @@ impl Count {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
     use super::*;
@@ -247,6 +248,8 @@ mod tests {
     struct Played {
         by_hand: by_hand::Played,
         listening: Listening,
+        /// The strips that are heard, each with the number of its wish.
+        wanted: BTreeMap<usize, u64>,
         wish: u64,
         /// How long no sound was played.
         stood: Duration,
@@ -259,17 +262,20 @@ mod tests {
             Self {
                 by_hand,
                 listening: Listening::new(listeners, 96_000),
+                wanted: BTreeMap::new(),
                 wish: 0,
                 stood: Duration::ZERO,
             }
         }
 
-        fn want(&mut self, strips: std::ops::RangeInclusive<usize>) {
+        /// Those that are heard already keep their numbers.
+        fn want(&mut self, strips: impl IntoIterator<Item = usize>) {
             self.wish += 1;
-            let wish = self.wish;
-            let wanted = strips.map(|nth| Wanted {
+            let wish = |nth| (nth, *self.wanted.get(&nth).unwrap_or(&self.wish));
+            self.wanted = strips.into_iter().map(wish).collect();
+            let wanted = self.wanted.iter().map(|(nth, wish)| Wanted {
                 at: format!("s{nth}@in").parse().unwrap(),
-                wish,
+                wish: *wish,
             });
             let wanted: Vec<_> = wanted.collect();
             self.listening.want(&mut self.by_hand.controls, &wanted);
@@ -413,12 +419,28 @@ mod tests {
         played.want(1..=1);
         // Nobody took it, and the two words come together.
         played.pass(100);
-        played.listening.want(&mut played.by_hand.controls, &[]);
+        played.want([]);
         played.pass(1);
         played.want(1..=1);
         let heard = played.play(20).remove(0);
-        assert_eq!((heard.wish, heard.first), (2, 0));
+        assert_eq!((heard.wish, heard.first), (3, 0));
         assert_eq!(heard.samples.len(), 2 * 20 * BLOCK);
+    }
+
+    #[test]
+    fn another_number_begins_a_count_without_an_end_before() {
+        let mut played = Played::new();
+        played.want(1..=2);
+        played.play(1);
+        played.pass(5);
+        // Somebody begins anew with the first, and the second goes on.
+        played.wanted.remove(&1);
+        played.want(1..=2);
+        let heard = played.play(1);
+        let told: Vec<_> = (heard.iter())
+            .map(|heard| (heard.wish, heard.first, heard.samples.len() / 2 / BLOCK))
+            .collect();
+        assert_eq!(told, [(2, 0, 1), (1, 128, 6)]);
     }
 
     #[test]
@@ -450,12 +472,12 @@ mod tests {
         let third = played.play(1).remove(0);
         assert_eq!(third.first, 19_200 + 160 * 128);
         // Whoever comes back begins anew, and what was lost before does not count.
-        played.listening.want(&mut played.by_hand.controls, &[]);
+        played.want([]);
         (0..10).for_each(|_| assert_eq!(played.play(1), []));
         played.want(1..=1);
         let again = (0..2).map(|_| played.play(1).remove(0));
         let again: Vec<_> = again.map(|heard| (heard.wish, heard.first)).collect();
-        assert_eq!((third.wish, again), (1, vec![(2, 0), (2, 128)]));
+        assert_eq!((third.wish, again), (1, vec![(3, 0), (3, 128)]));
     }
 
     #[test]
