@@ -100,7 +100,8 @@ impl Switches {
         self.places = None;
     }
 
-    pub fn has_ended(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    /// Whether one is being switched still.
+    pub fn is_busy(&self) -> bool {
+        (self.thread.as_ref()).is_some_and(|thread| !thread.is_finished())
     }
 }

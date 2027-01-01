@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use astack_host::DirectChain;
+use astack_host::{DirectChain, Event};
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
 use mm_plugins::{Look, PluginError, Plugins, enter, open};
@@ -32,6 +32,8 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     one_that_hangs_holds_nobody_up();
     a_chain_that_is_off_harms_nothing();
+    #[cfg(target_os = "linux")]
+    nothing_is_left_of_what_was_opened();
     what_is_not_there_is_told();
     println!("ok");
     ExitCode::SUCCESS
@@ -304,11 +306,40 @@ fn one_that_hangs_holds_nobody_up() {
     }
     let began = Instant::now();
     until(&mut inside[1], 0.4);
+    // And where none is on any more, that is heard at once, whatever its process does.
+    assert!(plugins.switch("band", "filter", false));
+    until(&mut inside[0], 0.8);
     assert!(began.elapsed() < Duration::from_secs(2));
     let began = Instant::now();
     drop(plugins);
     let took = began.elapsed();
     assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+/// Also while one is switched, and it takes no longer than that.
+#[cfg(target_os = "linux")]
+fn nothing_is_left_of_what_was_opened() {
+    for is_switched in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let plugins = opened(folder.path(), "astack-testplug").unwrap();
+        let started = plugins.look().flat_map(|look| look.events);
+        let mut processes = started.filter_map(|event| match event {
+            Event::Started { process, .. } => Some(process),
+            _ => None,
+        });
+        let process = processes.next().unwrap();
+        drop(processes);
+        let is_there = || Path::new(&format!("/proc/{process}")).exists();
+        assert!(is_there());
+        if is_switched {
+            assert!(plugins.switch("voice", "eq", false));
+        }
+        let began = Instant::now();
+        drop(plugins);
+        assert!(!is_there(), "switched: {is_switched}");
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
 }
 
 /// The file in a plug-in's folder that is loaded.
