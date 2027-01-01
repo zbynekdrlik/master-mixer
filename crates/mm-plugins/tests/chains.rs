@@ -183,15 +183,8 @@ fn each_plug_in_is_switched_by_itself() {
     let files = [("astack-testplug".to_owned(), file)];
     let plugins = open(&std::env::current_exe().unwrap(), &chains, &files, &site()).unwrap();
     let mut inside = enter(&chains, &plugins.doors()).unwrap();
-    let mut play = || {
-        [0, 1].map(|nth: usize| {
-            let (sound, chain): (_, &mut DirectChain) = ([0.8; BLOCK], &mut inside[nth]);
-            chain.hand([&sound, &sound], [&[], &[]]);
-            let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
-            chain.take([&mut left, &mut right], Instant::now() + LONG);
-            left[BLOCK - 1]
-        })
-    };
+    let mut play =
+        |patience| [0, 1].map(|nth: usize| through_within(&mut inside[nth], 0.8, patience));
     let is = |heard: [f64; 2], wanted: [f64; 2]| {
         let mut both = heard.iter().zip(wanted);
         both.all(|(heard, wanted)| (heard - wanted).abs() < 1e-6)
@@ -199,7 +192,7 @@ fn each_plug_in_is_switched_by_itself() {
     let mut until = |wanted| {
         let end = Instant::now() + LONG;
         loop {
-            let heard = play();
+            let heard = play(LONG);
             if is(heard, wanted) {
                 return;
             }
@@ -217,16 +210,20 @@ fn each_plug_in_is_switched_by_itself() {
     // At the end none of them works any more, and each one is passed by: the one that is
     // on at its level for that, and of the one that is off nobody hears it.
     drop(plugins);
-    let heard = play();
+    let heard = play(Duration::from_millis(50));
     assert!(is(heard, [0.08, 0.8]), "{heard:?}");
 }
 
 /// Plays a block of this value through a chain, and gives its last sample.
 fn through(chain: &mut DirectChain, value: f64) -> f64 {
+    through_within(chain, value, LONG)
+}
+
+fn through_within(chain: &mut DirectChain, value: f64, patience: Duration) -> f64 {
     let sound = [value; BLOCK];
     chain.hand([&sound, &sound], [&[], &[]]);
     let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
-    chain.take([&mut left, &mut right], Instant::now() + LONG);
+    chain.take([&mut left, &mut right], Instant::now() + patience);
     left[BLOCK - 1]
 }
 
