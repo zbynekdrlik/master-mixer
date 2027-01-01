@@ -93,9 +93,9 @@ impl Fades {
                 Told::Is(at) if !stands && blocks >= at + glides => {
                     *told = Told::Goes;
                     // A shorter one would be a click. Without a time it is none.
-                    let is_short = rest < Duration::from_millis(GLIDES_MS.into());
-                    let rest = if is_short { Duration::ZERO } else { rest };
-                    controls.fade(strip, fade.to, rest)
+                    let long = Duration::from_millis(GLIDES_MS.into())..;
+                    let rest = Some(rest).filter(|rest| long.contains(rest));
+                    controls.fade(strip, fade.to, rest.unwrap_or_default())
                 }
                 // It is on its way there, which every further word would begin anew.
                 Told::Is(_) if !stands && !rest.is_zero() => Ok(()),
