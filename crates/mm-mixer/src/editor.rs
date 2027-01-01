@@ -47,10 +47,7 @@ pub(crate) async fn work(events: &Sender<Event>, which: Which, opens: bool) -> R
         }
         Err(_) => return gone(),
     };
-    let done = spawn_blocking(move || match opens {
-        true => editor.open().map(Some),
-        false => editor.close().map(|()| None),
-    });
+    let done = spawn_blocking(move || editor.show(opens));
     match done.await {
         Ok(Ok(window)) => {
             tracing::info!(?which, ?window, "a plug-in's window");

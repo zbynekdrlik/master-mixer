@@ -73,25 +73,21 @@ pub struct Editor {
 
 impl Editor {
     /// Opens its window, or finds the one that is open, and closes those of the other
-    /// plug-ins of its chain. Making one takes seconds.
+    /// plug-ins of its chain. Making one takes seconds. Or closes it.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run, for one without a window, and where there is
     /// no desktop.
-    pub fn open(&self) -> Result<Window, HostError> {
+    pub fn show(&self, is_open: bool) -> Result<Option<Window>, HostError> {
+        if !is_open {
+            return self.keeper.close_window(self.place).map(|()| None);
+        }
         let opened = self.keeper.open_window(self.place)?;
-        Ok(Window {
+        Ok(Some(Window {
             handle: opened.handle,
             process: opened.process,
-        })
-    }
-
-    /// # Errors
-    ///
-    /// Fails while the plug-ins do not run.
-    pub fn close(&self) -> Result<(), HostError> {
-        self.keeper.close_window(self.place)
+        }))
     }
 }
 
