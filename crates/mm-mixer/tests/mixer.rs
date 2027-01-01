@@ -965,3 +965,42 @@ async fn whoever_closes_its_console_loses_no_setting() {
     assert!(child.0.wait().unwrap().success());
     assert!(stage.settings().strips["voice"].muted);
 }
+
+/// Nothing has to be written or released then.
+#[cfg(unix)]
+#[test]
+fn it_can_be_ended_while_a_plug_in_hangs_that_is_loaded() {
+    let stage = Stage::new();
+    // As long as this file is there, the plug-in hangs when it is asked for its settings.
+    let silent = stage.path("silent");
+    std::fs::write(&silent, "").unwrap();
+    let mut program = program(&stage);
+    program.arg("--plugin");
+    program.arg(format!("astack-testplug={}", stage.plugin.display()));
+    program.env(astack_testplug::SILENT, &silent);
+    let mut child = Program(program.spawn().unwrap());
+    std::thread::sleep(Duration::from_secs(1));
+    signal(child.0.id(), "-TERM");
+    let told = Instant::now();
+    assert!(child.0.wait().unwrap().success());
+    assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn whoever_starts_it_with_nohup_may_close_the_console() {
+    let stage = Stage::new();
+    let program = program(&stage);
+    let mut without = Command::new("sh");
+    without.args(["-c", r#"trap "" HUP; exec "$0" "$@""#]);
+    without.arg(program.get_program()).args(program.get_args());
+    without.arg("--plugin");
+    without.arg(format!("astack-testplug={}", stage.plugin.display()));
+    let mut child = Program(without.spawn().unwrap());
+    says(&stage, "surfaces are answered address=");
+    signal(child.0.id(), "-HUP");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(child.0.try_wait().unwrap().is_none());
+    signal(child.0.id(), "-TERM");
+    assert!(child.0.wait().unwrap().success());
+}
