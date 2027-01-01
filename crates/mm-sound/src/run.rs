@@ -15,6 +15,7 @@ use crate::card::Played;
 use crate::ears::Listening;
 use crate::fades::{Fade, Fades};
 use crate::hall::Cables;
+use crate::players::Players;
 use crate::wire::{FromSound, Now, Start, ToSound};
 
 /// How often what the listeners heard is taken.
@@ -107,14 +108,17 @@ fn follow(
     played: &Played,
     to: &mut impl Write,
 ) -> Result<(), SoundError> {
-    let mut fades = Fades::new(site.rate, site.block);
+    let mut ways = Ways {
+        fades: Fades::new(site.rate, site.block),
+        players: Players::default(),
+    };
     let mut due = Instant::now();
     let mut takes: u64 = 0;
     let mut told: Option<(Instant, Now)> = None;
     loop {
         match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(line) => {
-                asked(&mut controls, &mut listening, &mut fades, &line);
+                asked(&mut controls, &mut listening, &mut ways, &line);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -122,7 +126,7 @@ fn follow(
         }
         let at = Instant::now();
         due = at + TAKES;
-        fades.look(&mut controls, at);
+        ways.fades.look(&mut controls, at);
         for word in listening.take(&controls, crate::ears::Now::look) {
             tell(to, &word)?;
         }
@@ -131,6 +135,10 @@ fn follow(
             continue;
         }
         tell(to, &FromSound::Levels(heard(&controls, site)))?;
+        let playing = ways.players.heard(&controls);
+        if !playing.is_empty() {
+            tell(to, &FromSound::Playing(playing))?;
+        }
         if let Some(call) = played.hangs(HANGS) {
             return Err(SoundError::Driver(format!("it hangs in {call}")));
         }
@@ -148,14 +156,20 @@ fn is_news(told: &Now, now: &Now, after: Duration) -> bool {
     plays(told) != plays(now) || (told != now && after >= COUNTS)
 }
 
+/// What goes on by itself once it was asked for.
+struct Ways {
+    fades: Fades,
+    players: Players,
+}
+
 /// The server knows what can be, so what cannot is an error of ours. The sound goes
 /// on as it is.
-fn asked(controls: &mut Controls, listening: &mut Listening, fades: &mut Fades, line: &str) {
+fn asked(controls: &mut Controls, listening: &mut Listening, ways: &mut Ways, line: &str) {
     let done = match serde_json::from_str(line) {
         Ok(ToSound::Change(changes)) => {
             for change in &changes {
                 if let What::FaderDb(_) = change.what {
-                    fades.end(&change.strip);
+                    ways.fades.end(&change.strip);
                 }
             }
             controls.change(&changes).map_err(|e| e.to_string())
@@ -176,9 +190,12 @@ fn asked(controls: &mut Controls, listening: &mut Listening, fades: &mut Fades, 
                 long: Duration::from_millis(ms.into()),
                 began: Instant::now(),
             };
-            fades.begin(strip, fade);
+            ways.fades.begin(strip, fade);
             Ok(())
         }
+        Ok(ToSound::Play { strip, play }) => ways.players.play(controls, &strip, play),
+        Ok(ToSound::Feed { strip, samples }) => ways.players.feed(controls, &strip, &samples),
+        Ok(ToSound::Stop { strip }) => ways.players.stop(controls, &strip),
         Ok(ToSound::Start(_)) => Err("it plays already".to_owned()),
         Err(error) => Err(error.to_string()),
     };

@@ -11,8 +11,8 @@ kind = "input"
 card = [1]
 replaces = "tracks 0"
 devices = [
-  { id = "noise", plugin = "dfb", key = "room@after-mute" },
-  { id = "eq", plugin = "Pro-Q 4" },
+  { id = "noise", plugin = "dfb", key = "room@after-mute", without_db = -12 },
+  { id = "eq", plugin = "Pro-Q 4", without_db = 0 },
   { id = "gate", own = "gate" },
   { id = "comp", own = "compressor" },
 ]

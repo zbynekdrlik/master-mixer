@@ -4,10 +4,17 @@
 //! When the sound crashes or says nothing any more, it is started again at once with
 //! the settings as they are then. The plug-ins go on meanwhile and are not loaded
 //! again.
+//!
+//! It is off until somebody switches it on, and stays as it was switched. While it is
+//! off it answers surfaces and has neither the card nor a plug-in, but for one whose window
+//! was being opened: that one ends as soon as it is open.
 
+mod computer;
 mod desk;
 mod due;
+mod editor;
 mod kept;
+mod plays;
 mod ramp;
 mod serve;
 mod server;
@@ -17,6 +24,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,10 +36,12 @@ use mm_plugins::PluginError;
 use mm_settings::Settings;
 use mm_site::SiteError;
 use mm_sound::Card;
+use serde::Serialize;
 use tokio::sync::watch;
 use wstack_keep::{Found, Keep, Pace};
 use wstack_mixer::serve::Desk;
 
+pub use computer::{Installed, logs};
 pub use serve::{KeyError, ServeError, keys};
 use server::{Event, Server};
 #[cfg(unix)]
@@ -56,6 +66,8 @@ pub struct Setup {
     pub set_up: PathBuf,
     /// The settings. They are written there as they change.
     pub settings: PathBuf,
+    /// Whether it is switched on: `true` or `false`. Without the file it is off.
+    pub on: PathBuf,
     /// Where each plug-in is installed, by the name it has in the set-up file.
     pub plugins: Vec<(String, PathBuf)>,
     pub card: Card,
@@ -68,6 +80,8 @@ pub struct Setup {
 pub enum MixerError {
     #[error("{0}: {1}")]
     File(PathBuf, std::io::Error),
+    #[error("{0}: {1}")]
+    Computer(PathBuf, toml::de::Error),
     #[error(transparent)]
     Site(#[from] SiteError),
     #[error("{0}: there are no settings. mm-import makes them out of a copy of the set")]
@@ -93,28 +107,48 @@ pub struct Child {
     pub starts: u64,
 }
 
-/// A mixer that runs until it is dropped.
+/// How the mixer is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Status {
+    pub version: &'static str,
+    /// It is switched on.
+    pub on: bool,
+    /// It is heard.
+    pub plays: bool,
+    /// Why not.
+    pub because: Option<String>,
+    /// The strips with plug-ins that are not heard just now, each at the level that the
+    /// set-up file has for that. What happened is told with the plug-ins.
+    pub passed_by: BTreeSet<String>,
+    /// Why the settings, or whether it is on, are not in their files. After a restart the
+    /// hall would sound as it did before.
+    pub unsaved: Option<String>,
+}
+
+/// A mixer that runs until it is dropped, or until somebody ends it through the network.
 pub struct Mixer {
     desk: Desk,
     events: Sender<Event>,
     child: Arc<Mutex<Child>>,
-    /// Ends with the thread.
-    runs: watch::Receiver<()>,
+    status: watch::Receiver<Status>,
+    /// Ends with the thread, and says then that it ended as it should.
+    runs: watch::Receiver<bool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Mixer {
-    /// Reads the files, loads the plug-ins and starts the sound.
+    /// Reads the files. When it is switched on, it loads the plug-ins and starts the
+    /// sound.
     ///
     /// # Errors
     ///
-    /// Fails for files that are not there or do not fit, and for a plug-in that
-    /// cannot be loaded. A card that is not there is no error: it is opened again
-    /// and again, and surfaces are told why it does not play.
+    /// Fails for files that are not there or do not fit. A card that is not there is no
+    /// error: it is tried again and again, and surfaces are told why it does not play. Nor
+    /// is a plug-in that cannot be loaded: the rest is heard without it.
     pub fn start(setup: Setup) -> Result<Self, MixerError> {
         let (server, mut jobs, queue) = Server::new(setup)?;
         let (desk, events) = (server.desk.clone(), server.events.clone());
-        let child = Arc::clone(&server.child);
+        let (child, status) = (Arc::clone(&server.child), server.status.subscribe());
         let asked = events.clone();
         std::thread::Builder::new()
             .name("asked".into())
@@ -125,16 +159,17 @@ impl Mixer {
                     }
                 }
             })?;
-        let (runs, seen) = watch::channel(());
+        let (runs, seen) = watch::channel(false);
         let thread = std::thread::Builder::new().name("mixer".into());
         let thread = thread.spawn(move || {
-            let _runs = runs;
             server.run(&queue);
+            runs.send_replace(true);
         })?;
         Ok(Self {
             desk,
             events,
             child,
+            status,
             runs: seen,
             thread: Some(thread),
         })
@@ -143,6 +178,11 @@ impl Mixer {
     #[must_use]
     pub fn child(&self) -> Child {
         *lock(&self.child)
+    }
+
+    #[must_use]
+    pub fn status(&self) -> Status {
+        self.status.borrow().clone()
     }
 }
 

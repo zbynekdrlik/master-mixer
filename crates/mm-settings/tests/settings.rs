@@ -24,7 +24,7 @@ fn site() -> Site {
         kind = "input"
         card = [1]
         devices = [
-          { id = "eq", plugin = "Pro-Q 4" },
+          { id = "eq", plugin = "Pro-Q 4", without_db = 0 },
           { id = "gate", own = "gate" },
           { id = "comp", own = "compressor" },
           { id = "level", own = "gain" },
@@ -94,6 +94,39 @@ fn what_is_written_is_read_back() {
     let text = serde_json::to_string(&settings).unwrap();
     assert!(text.contains(r#""plugin":"AAH+""#), "{text}");
     assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+}
+
+/// Settings are in files, and an update can go back to the version before, which reads what
+/// this one wrote. So before this text changes, each version has to have a file of its own
+/// (zbynekdrlik/wstack#103).
+#[test]
+fn the_files_are_as_0_3_0_writes_them() {
+    let compressor = serde_json::json!({
+        "threshold_db": -18.0, "ratio": null, "attack_ms": 1.0, "release_ms": 120.0,
+        "knee_db": 0.5, "gain_db": 0.0, "look_ahead_ms": 0.0,
+    });
+    let gate = serde_json::json!({
+        "threshold_db": -40.0, "return_db": 0.0, "attack_ms": 3.0, "hold_ms": 60.0,
+        "release_ms": 150.0, "floor_db": -8.0, "look_ahead_ms": 0.0, "flip": false,
+        "keyed": false,
+    });
+    let file = serde_json::json!({"strips": {"voice": {
+        "trim_db": 5.0, "pan": 0.0, "fader_db": -4.5, "muted": false, "devices": {
+            "comp": {"on": true, "values": {"compressor": compressor}},
+            "eq": {"on": true, "values": {"plugin": "AAH+"}},
+            "gate": {"on": true, "values": {"gate": gate}},
+            "level": {"on": true, "values": {"gain-db": -6.0}},
+        },
+    }}});
+    let settings = settings(voice());
+    for device in settings.strips["voice"].devices.values() {
+        match device.values {
+            // A new one is a change of the files too.
+            Values::GainDb(_) | Values::Gate(_) | Values::Compressor(_) | Values::Plugin(_) => {}
+        }
+    }
+    assert_eq!(serde_json::to_value(&settings).unwrap(), file);
+    assert_eq!(serde_json::from_value::<Settings>(file).unwrap(), settings);
 }
 
 #[test]

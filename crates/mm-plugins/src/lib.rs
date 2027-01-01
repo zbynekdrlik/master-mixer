@@ -5,15 +5,16 @@
 mod switch;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use astack_host::{
     Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, RoomError,
     SavedState, Status,
 };
-use mm_mix::Chain;
+use mm_mix::{Chain, Hosted};
 use mm_site::Site;
+use serde::Serialize;
 use switch::Switches;
 
 /// A chain counts beside the sound, a little later.
@@ -21,18 +22,15 @@ const LOOK: Duration = Duration::from_millis(20);
 const LOOKS: usize = 250;
 /// How often it is looked at the end whether nothing is switched any more.
 const ENDS: usize = 100;
+const AGAIN: &str = "their process is started again";
 
 /// Why a chain is not there.
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
     #[error("where is the plug-in {0}?")]
     NoFile(String),
-    #[error("{chain}: the file has {has}, not {wanted}")]
-    Other {
-        chain: String,
-        has: String,
-        wanted: String,
-    },
+    #[error("{0}: {1}")]
+    NotLoaded(String, String),
     #[error("{0}: {1}")]
     Host(String, HostError),
     #[error("{0}: {1}")]
@@ -44,7 +42,11 @@ pub enum PluginError {
 }
 
 /// Looks after the chains; without it they end.
-pub struct Plugins(Vec<Kept>);
+pub struct Plugins {
+    all: Vec<Kept>,
+    /// It is gone when these are.
+    here: Arc<()>,
+}
 
 struct Kept {
     /// What the chain is called.
@@ -54,79 +56,180 @@ struct Kept {
     door: Door,
     keeper: Arc<Keeper>,
     switches: Switches,
+    /// What it said since the last look.
+    events: Vec<Event>,
+    known: Known,
+}
+
+/// What is known of a chain from its events.
+#[derive(Default)]
+struct Known {
+    /// Its plug-ins ran once.
+    ran: bool,
+    /// Why they could not be loaded the last time, as long as they do not run.
+    why: Option<String>,
+}
+
+impl Known {
+    fn hear(&mut self, event: &Event) {
+        match event {
+            Event::Started { .. } | Event::Back { .. } => (self.ran, self.why) = (true, None),
+            Event::Failed {
+                how: Failure::NotStarted,
+                reason,
+                ..
+            } => self.why = Some(reason.clone()),
+            _ => {}
+        }
+    }
+
+    fn state(&self, status: &Status, events: &[Event]) -> State {
+        match (&self.why, self.ran, passed_by(status, events)) {
+            (Some(why), ..) => State::PassedBy(format!("they cannot be loaded: {why}")),
+            (None, false, _) => State::Starts,
+            (None, true, Some(past)) => State::PassedBy(past.into()),
+            (None, true, None) => State::Runs,
+        }
+    }
+}
+
+impl Kept {
+    fn hear(&mut self) {
+        for event in self.keeper.events() {
+            if let Event::Started { .. } = event {
+                let plugins = self.keeper.names().join(", ");
+                tracing::info!(chain = self.name, plugins, "loaded");
+            }
+            self.known.hear(&event);
+            self.events.push(event);
+        }
+    }
+}
+
+/// A window on the desktop of this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Window {
+    /// Windows gives that of a closed one to another, so the process counts too.
+    pub handle: u64,
+    pub process: u32,
+}
+
+/// A plug-in whose window somebody wants. As long as there is this, its process is there.
+pub struct Editor {
+    keeper: Arc<Keeper>,
+    place: usize,
+    here: Weak<()>,
+}
+
+impl Editor {
+    /// Opens its window, or finds the one that is open, and closes those of the other
+    /// plug-ins of its chain. Or closes it. Opening takes seconds, and up to a minute when
+    /// the plug-in hangs; nobody looks after its chain meanwhile (zbynekdrlik/astack#44).
+    ///
+    /// # Errors
+    ///
+    /// Fails while the plug-ins do not run or when they were ended meanwhile, for one
+    /// without a window, and where there is no desktop.
+    pub fn show(&self, is_open: bool) -> Result<Option<Window>, HostError> {
+        if !is_open {
+            return self.keeper.close_window(self.place).map(|()| None);
+        }
+        let opened = self.keeper.open_window(self.place);
+        // With this, the window goes too.
+        if self.here.strong_count() == 0 {
+            return Err(HostError::Down);
+        }
+        let opened = opened?;
+        Ok(Some(Window {
+            handle: opened.handle,
+            process: opened.process,
+        }))
+    }
 }
 
 /// How a chain is.
 pub struct Look<'a> {
     pub strip: &'a str,
     pub devices: &'a [String],
+    /// What happened since the last look.
     pub events: Vec<Event>,
-    /// Why the sound went past them, if it did since the last look. That may be over
-    /// already: one that is started again is back within a second.
-    pub passed_by: Option<&'static str>,
+    pub state: State,
 }
 
-/// Starts all chains. `files` says where each plug-in is installed, and `program` is
-/// one that calls [`astack_host::run_if_helper`] first of all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Runs,
+    /// Its plug-ins are loaded for the first time.
+    Starts,
+    /// Why the sound went past them since the last look. That may be over already: one
+    /// that is started again is back within a second.
+    PassedBy(String),
+}
+
+/// Starts all chains, and waits for none. One whose plug-ins cannot be loaded, or are not
+/// those that the set-up file names, is tried again and again. `files` says where each
+/// plug-in is installed, and `program` is one that calls [`astack_host::run_if_helper`]
+/// first of all.
 ///
 /// # Errors
 ///
-/// Fails for a plug-in that cannot be loaded or is not the one that the set-up file
-/// names.
+/// Fails for a plug-in that is nowhere.
 pub fn open(
     program: &Path,
     chains: &[Chain],
     files: &[(String, PathBuf)],
     site: &Site,
 ) -> Result<Plugins, PluginError> {
-    let kept = chains.iter().enumerate().map(|(nth, chain)| {
-        let plugins = chain.plugins.iter().map(|plugin| {
-            let file = files.iter().find(|(name, _)| *name == plugin.name);
-            let (_, file) = file.ok_or_else(|| PluginError::NoFile(plugin.name.clone()))?;
-            Ok(Plugin {
-                file: file.clone(),
-                state: Some(SavedState::new(plugin.state.0.clone())),
+    let plugin = |plugin: &Hosted| {
+        let file = files.iter().find(|(name, _)| *name == plugin.name);
+        let (_, file) = file.ok_or_else(|| PluginError::NoFile(plugin.name.clone()))?;
+        Ok(Plugin {
+            file: file.clone(),
+            state: Some(SavedState::new(plugin.state.0.clone())),
+        })
+    };
+    // Of all chains, before the first process is started.
+    let plugins = (chains.iter()).map(|chain| chain.plugins.iter().map(plugin).collect());
+    let plugins = plugins.collect::<Result<Vec<Vec<Plugin>>, PluginError>>()?;
+    let kept = chains
+        .iter()
+        .zip(plugins)
+        .enumerate()
+        .map(|(nth, (chain, plugins))| {
+            let direct = Direct {
+                rate: site.rate,
+                frames: site.block,
+                key: chain.key,
+                room: room(site, nth)
+                    .map_err(|error| PluginError::Room(chain.to_string(), error))?,
+                off: {
+                    let plugins = chain.plugins.iter().enumerate();
+                    let off = plugins.filter(|(_, plugin)| !plugin.on);
+                    off.map(|(place, _)| place).collect()
+                },
+                names: (chain.plugins.iter().map(|plugin| plugin.name.clone())).collect(),
+                variables: Vec::new(),
+            };
+            let (door, keeper) = Door::open_at_once(program, &plugins, &direct)
+                .map_err(|error| PluginError::Host(chain.to_string(), error))?;
+            let keeper = Arc::new(keeper);
+            let on = chain.plugins.iter().map(|plugin| plugin.on).collect();
+            let switches = Switches::new(chain.to_string(), &keeper, on);
+            Ok(Kept {
+                name: chain.to_string(),
+                strip: chain.strip.clone(),
+                devices: (chain.plugins.iter().map(|plugin| plugin.device.clone())).collect(),
+                door,
+                keeper,
+                switches: switches.map_err(PluginError::Thread)?,
+                events: Vec::new(),
+                known: Known::default(),
             })
         });
-        let plugins = plugins.collect::<Result<Vec<_>, PluginError>>()?;
-        let direct = Direct {
-            rate: site.rate,
-            frames: site.block,
-            key: chain.key,
-            room: room(site, nth).map_err(|error| PluginError::Room(chain.to_string(), error))?,
-            off: {
-                let plugins = chain.plugins.iter().enumerate();
-                let off = plugins.filter(|(_, plugin)| !plugin.on);
-                off.map(|(place, _)| place).collect()
-            },
-            variables: Vec::new(),
-        };
-        let (door, keeper) = Door::open(program, &plugins, &direct)
-            .map_err(|error| PluginError::Host(chain.to_string(), error))?;
-        for (name, plugin) in keeper.names().iter().zip(&chain.plugins) {
-            // Behind its name is its version.
-            let is_it = (name.rsplit_once(' ')).map_or(name.as_str(), |(name, _)| name);
-            if is_it != plugin.name {
-                return Err(PluginError::Other {
-                    chain: chain.to_string(),
-                    has: name.clone(),
-                    wanted: plugin.name.clone(),
-                });
-            }
-        }
-        let keeper = Arc::new(keeper);
-        let on = chain.plugins.iter().map(|plugin| plugin.on).collect();
-        let switches = Switches::new(chain.to_string(), &keeper, on);
-        Ok(Kept {
-            name: chain.to_string(),
-            strip: chain.strip.clone(),
-            devices: (chain.plugins.iter().map(|plugin| plugin.device.clone())).collect(),
-            door,
-            keeper,
-            switches: switches.map_err(PluginError::Thread)?,
-        })
-    });
-    Ok(Plugins(kept.collect::<Result<_, _>>()?))
+    Ok(Plugins {
+        all: kept.collect::<Result<_, _>>()?,
+        here: Arc::default(),
+    })
 }
 
 /// Where a chain is computed.
@@ -158,33 +261,76 @@ pub fn enter(chains: &[Chain], doors: &[Door]) -> Result<Vec<DirectChain>, Plugi
 impl Plugins {
     #[must_use]
     pub fn doors(&self) -> Vec<Door> {
-        self.0.iter().map(|kept| kept.door.clone()).collect()
+        self.all.iter().map(|kept| kept.door.clone()).collect()
     }
 
-    /// Of each chain its strip, and the plug-ins as they call themselves.
+    /// Whether every chain has run, or is known not to.
+    pub fn are_known(&mut self) -> bool {
+        self.all.iter_mut().for_each(Kept::hear);
+        (self.all.iter()).all(|kept| kept.known.ran || kept.known.why.is_some())
+    }
+
+    /// Waits until all chains run.
+    ///
+    /// # Errors
+    ///
+    /// Fails as soon as the plug-ins of one cannot be loaded.
+    pub fn wait(&mut self) -> Result<(), PluginError> {
+        loop {
+            let is_over = self.are_known();
+            let why =
+                (self.all.iter()).find_map(|kept| Some((&kept.name, kept.known.why.as_ref()?)));
+            if let Some((chain, why)) = why {
+                return Err(PluginError::NotLoaded(chain.clone(), why.clone()));
+            }
+            if is_over {
+                return Ok(());
+            }
+            std::thread::sleep(LOOK);
+        }
+    }
+
+    /// Of each chain its strip, and the plug-ins that run as they call themselves.
     pub fn names(&self) -> impl Iterator<Item = (&str, &[String])> {
-        (self.0.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
+        (self.all.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
     }
 
     /// Whether a plug-in is heard from now on. It goes on working while it is not.
     /// `false` when there is none with this id.
     pub fn switch(&self, strip: &str, device: &str, on: bool) -> bool {
-        let mut of = self.0.iter().filter(|kept| kept.strip == strip);
-        let found = of.find_map(|kept| {
-            let place = kept.devices.iter().position(|id| id == device)?;
-            Some((kept, place))
-        });
+        let found = self.find(strip, device);
         found.is_some_and(|(kept, place)| kept.switches.switch(place, on))
     }
 
+    /// `None` when there is none with this id.
+    #[must_use]
+    pub fn editor(&self, strip: &str, device: &str) -> Option<Editor> {
+        let (kept, place) = self.find(strip, device)?;
+        Some(Editor {
+            keeper: Arc::clone(&kept.keeper),
+            place,
+            here: Arc::downgrade(&self.here),
+        })
+    }
+
+    /// The chain with this plug-in, and which one of it that is.
+    fn find(&self, strip: &str, device: &str) -> Option<(&Kept, usize)> {
+        let mut of = self.all.iter().filter(|kept| kept.strip == strip);
+        of.find_map(|kept| {
+            let place = kept.devices.iter().position(|id| id == device)?;
+            Some((kept, place))
+        })
+    }
+
     /// What became of each chain since the last call.
-    pub fn look(&self) -> impl Iterator<Item = Look<'_>> {
-        self.0.iter().map(|kept| {
-            let events: Vec<Event> = kept.keeper.events().collect();
+    pub fn look(&mut self) -> impl Iterator<Item = Look<'_>> {
+        self.all.iter_mut().map(|kept| {
+            kept.hear();
+            let events = std::mem::take(&mut kept.events);
             Look {
                 strip: &kept.strip,
                 devices: &kept.devices,
-                passed_by: passed_by(&kept.keeper.status(), &events),
+                state: kept.known.state(&kept.keeper.status(), &events),
                 events,
             }
         })
@@ -193,7 +339,7 @@ impl Plugins {
     /// The chains through which not every one of `blocks` went.
     #[must_use]
     pub fn problems(&self, blocks: u64) -> Vec<String> {
-        let problems = self.0.iter().filter_map(|Kept { name, keeper, .. }| {
+        let problems = self.all.iter().filter_map(|Kept { name, keeper, .. }| {
             let look = || {
                 let past = past(&keeper.status(), blocks);
                 if past.is_none() {
@@ -215,9 +361,9 @@ impl Drop for Plugins {
     /// The chains end. Where one is switched whose start hangs, its thread has it until
     /// that start is given up, and nobody waits so long.
     fn drop(&mut self) {
-        self.0.iter_mut().for_each(|kept| kept.switches.end());
+        self.all.iter_mut().for_each(|kept| kept.switches.end());
         let hangs = (0..ENDS).all(|_| {
-            let is_busy = self.0.iter().any(|kept| kept.switches.is_busy());
+            let is_busy = self.all.iter().any(|kept| kept.switches.is_busy());
             if is_busy {
                 std::thread::sleep(LOOK);
             }
@@ -237,10 +383,12 @@ fn passed_by(status: &Status, events: &[Event]) -> Option<&'static str> {
         };
         Some(*how == Failure::TooSlow)
     };
-    let again = "their process is started again";
     let rest = "they did not keep up and rest";
+    // Its keeper says that before it says which process it is.
+    let has_just_started = matches!(events.last(), Some(Event::Started { .. }));
     match (status, events.iter().rev().find_map(is_slow)) {
-        (Status { process: None, .. }, _) | (_, Some(false)) => Some(again),
+        (_, Some(false)) => Some(AGAIN),
+        (Status { process: None, .. }, _) if !has_just_started => Some(AGAIN),
         (Status { resting: true, .. }, _) | (_, Some(true)) => Some(rest),
         _ => None,
     }
@@ -271,13 +419,24 @@ mod tests {
             again_in: Duration::ZERO,
         };
         let back = || Event::Back { process: 2 };
-        let again = Some("their process is started again");
+        let started = || Event::Started {
+            process: 1,
+            latency: 0,
+        };
+        let again = Some(AGAIN);
         let rest = Some("they did not keep up and rest");
         for (process, resting, events, wanted) in [
             (Some(1), false, vec![], None),
             (Some(1), false, vec![Event::Missed { quanta: 1 }], None),
             (None, true, vec![], again),
             (Some(1), true, vec![], rest),
+            (None, false, vec![started()], None),
+            (
+                None,
+                false,
+                vec![started(), failed(Failure::Crashed)],
+                again,
+            ),
             // It is over already.
             (Some(2), false, vec![failed(Failure::Hung), back()], again),
             (Some(1), false, vec![failed(Failure::TooSlow)], rest),
@@ -285,6 +444,38 @@ mod tests {
             let told = passed_by(&status(process, resting), &events);
             assert_eq!(told, wanted, "{process:?} {resting} {events:?}");
         }
+    }
+
+    #[test]
+    fn a_chain_is_what_its_events_say() {
+        let mut known = Known::default();
+        let runs = Status {
+            process: Some(1),
+            ..Status::default()
+        };
+        let mut is = |event: Event, wanted: State| {
+            known.hear(&event);
+            let state = known.state(&runs, &[]);
+            assert_eq!(state, wanted, "{event:?}");
+        };
+        let failed = |how, reason: &str| Event::Failed {
+            how,
+            plugin: None,
+            reason: reason.into(),
+            again_in: Duration::ZERO,
+        };
+        let away = State::PassedBy("they cannot be loaded: it is away".into());
+        is(Event::Missed { quanta: 1 }, State::Starts);
+        is(failed(Failure::NotStarted, "it is away"), away.clone());
+        let started = Event::Started {
+            process: 1,
+            latency: 0,
+        };
+        is(started, State::Runs);
+        // What a crash does is seen elsewhere.
+        is(failed(Failure::Crashed, "it ended"), State::Runs);
+        is(failed(Failure::NotStarted, "it is away"), away);
+        is(Event::Back { process: 2 }, State::Runs);
     }
 
     #[test]

@@ -9,21 +9,22 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use astack_dynamics::GateSettings;
-use mm_mixer::{Child, KeyError, Mixer, Setup};
+use mm_mixer::{Child, Installed, KeyError, Mixer, Setup};
 use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
-use mm_sound::Card;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use wstack_mixer::follow::{Live, NotDone, Surface};
+use wstack_mixer::follow::{Live, NotDone, Playing, Surface};
 use wstack_mixer::{
-    DeviceState, End, Frame, Level, Rule, State, Use, Value, What, Wish, Wishes, Write,
+    DeviceState, End, Frame, Level, Play, PlayEnd, Reason, Rule, State, Takes, Use, Value, What,
+    Wish, Wishes, Write,
 };
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_mm-mixer");
@@ -31,8 +32,15 @@ const KEY: &str = "a-key-that-may-do-everything";
 const LONG: Duration = Duration::from_secs(30);
 /// Every input hears 0.5, and the plug-in makes a quarter of it.
 const VOICE: f64 = -18.06;
+/// And this is heard when it is not there.
+const WITHOUT: f64 = -26.02;
 const BAND: f64 = -6.02;
 const SILENCE: f64 = f64::NEG_INFINITY;
+const COMPUTER_FILE: &str = "site/computer.toml";
+const HALL_FILE: &str = "site/hall.toml";
+const KEYS: &str = "site/keys.json";
+const SETTINGS: &str = "data/settings.json";
+const ON: &str = "data/on.json";
 const HALL: &str = r#"
 name = "Test"
 rate = 48000
@@ -64,16 +72,19 @@ card = [1, 2]
 from = "hall@after-mute"
 "#;
 
+/// An installed mixer, switched on.
 struct Stage {
     folder: tempfile::TempDir,
-    plugin: PathBuf,
 }
 
 impl Stage {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let plugin = astack_testplug::install(folder.path()).unwrap();
-        let stage = Self { folder, plugin };
+        let stage = Self { folder };
+        for folder in ["site", "data"] {
+            std::fs::create_dir(stage.path(folder)).unwrap();
+        }
         let state = astack_testplug::Settings {
             gain: 0.25,
             ..astack_testplug::Settings::default()
@@ -110,9 +121,28 @@ impl Stage {
         let settings = Settings {
             strips: strips.map(|(id, strip)| (id.to_owned(), strip)).into(),
         };
-        stage.write("hall.toml", HALL);
-        stage.write("settings.json", &serde_json::to_string(&settings).unwrap());
-        stage.write("keys.json", &format!("{{\"write\": \"{KEY}\"}}"));
+        let plugin = plugin.display();
+        let computer = format!(
+            "port = 0\ncard = {{ clock = {{ hears = 0.5 }} }}\n\
+             [plugins]\nastack-testplug = '{plugin}'\n"
+        );
+        stage.write(COMPUTER_FILE, &computer);
+        stage.write(HALL_FILE, HALL);
+        stage.write(SETTINGS, &serde_json::to_string(&settings).unwrap());
+        stage.write(KEYS, &format!("{{\"write\": \"{KEY}\"}}"));
+        stage.write(ON, "true");
+        stage
+    }
+
+    /// The same with a strip that a surface can play into.
+    fn with_song() -> Self {
+        let stage = Self::new();
+        let song = "[[strip]]\nid = \"song\"\nname = \"Song\"\nkind = \"input\"\nplayer = true\n";
+        stage.write(HALL_FILE, &format!("{HALL}\n{song}"));
+        let mut settings = stage.settings();
+        let strip = settings.strips["band"].clone();
+        settings.strips.insert("song".into(), strip);
+        stage.write(SETTINGS, &serde_json::to_string(&settings).unwrap());
         stage
     }
 
@@ -125,21 +155,12 @@ impl Stage {
     }
 
     fn setup(&self) -> Setup {
-        Setup {
-            program: PROGRAM.into(),
-            set_up: self.path("hall.toml"),
-            settings: self.path("settings.json"),
-            plugins: vec![("astack-testplug".to_owned(), self.plugin.clone())],
-            card: Card::Clock {
-                hears: 0.5,
-                opens_ms: 0,
-            },
-            log: Some(self.path("logs")),
-        }
+        let installed = Installed::read(self.folder.path(), PROGRAM.into());
+        installed.unwrap().setup
     }
 
     fn settings(&self) -> Settings {
-        let text = std::fs::read(self.path("settings.json")).unwrap();
+        let text = std::fs::read(self.path(SETTINGS)).unwrap();
         serde_json::from_slice(&text).unwrap()
     }
 
@@ -172,7 +193,7 @@ impl Hall {
         let mixer = Arc::new(Mixer::start(setup).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let keys = mm_mixer::keys(&stage.path("keys.json")).unwrap();
+        let keys = mm_mixer::keys(&stage.path(KEYS)).unwrap();
         let serves = Arc::clone(&mixer);
         let served = tokio::spawn(async move { serves.serve(listener, keys).await.unwrap() });
         let hand = Hand::new(&address).await;
@@ -228,6 +249,11 @@ impl Hand {
         found.unwrap().state.clone().unwrap()
     }
 
+    /// Peaks may come a little before the word that it plays.
+    async fn until_ready(&self) -> Arc<State> {
+        self.until("it is ready", |state| state.mixer.ready).await
+    }
+
     fn state(&self) -> Arc<State> {
         self.surface.seen().borrow().state.clone().unwrap()
     }
@@ -277,6 +303,174 @@ impl Hand {
     }
 }
 
+impl Hand {
+    /// The rate is that of the hall.
+    async fn play(&self, from: u64) -> Result<Playing, NotDone> {
+        let play = Play {
+            set_up: self.state().mixer.set_up.version,
+            strip: "song".into(),
+            by: "test".into(),
+            rate: 48_000,
+            channels: 2,
+        };
+        self.surface.play(play, from).await
+    }
+
+    /// Waits until the song is as loud as this, left and right.
+    async fn until_song(&mut self, wanted: [f64; 2]) {
+        let heard = async {
+            while let Some(live) = self.live.recv().await {
+                let Live::Frame(Frame::Peaks { peaks, .. }) = live else {
+                    continue;
+                };
+                let is = [peaks[6], peaks[7]].map(f64::from);
+                let close = |(is, wanted): (f64, f64)| match wanted {
+                    SILENCE => is < -90.0,
+                    _ => (is - wanted).abs() < 0.02,
+                };
+                if is.into_iter().zip(wanted).all(close) {
+                    return;
+                }
+            }
+            panic!("the surface ended")
+        };
+        let heard = timeout(LONG, heard).await;
+        assert!(heard.is_ok(), "{wanted:?}");
+    }
+}
+
+/// So many seconds of a song that is 0.5 left and 0.25 right.
+fn song(seconds: f64) -> Vec<f32> {
+    [0.5, 0.25].repeat((seconds * 48_000.0) as usize)
+}
+
+const SONG: [f64; 2] = [-6.02, -12.04];
+
+#[tokio::test]
+async fn a_surface_plays_into_a_strip_and_knows_how_far_it_is() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    let state = hall.hand.until_ready().await;
+    let can: Vec<_> = state.strips.iter().map(|s| s.can.play.clone()).collect();
+    let takes = Takes {
+        rates: vec![48_000],
+        channels: 2,
+    };
+    assert_eq!(can, [None, None, None, Some(takes)]);
+    hall.hand.until_song([SILENCE; 2]).await;
+    // Twice, as the second one has nothing of the first.
+    for from in [96_000, 0] {
+        let mut playing = hall.hand.play(from).await.unwrap();
+        let began = Instant::now();
+        let mut head = playing.head();
+        assert_eq!(head.borrow().heard, from);
+        let sends = async {
+            playing.send(&song(1.5)).await.unwrap();
+            playing.finish().await
+        };
+        let (end, ()) = tokio::join!(timeout(LONG, sends), hall.hand.until_song(SONG));
+        let end = end.unwrap();
+        assert_eq!(end, PlayEnd::Finished);
+        // All of it was heard. On a busy computer its clock is behind, and it takes longer.
+        let took = began.elapsed().as_secs_f64();
+        assert!(took > 1.4, "{took}");
+        let ended = head.wait_for(|head| head.end.is_some()).await.unwrap();
+        // The last place that is told is a little before the end.
+        let heard = ended.heard - from;
+        assert!((48_000..=72_000).contains(&heard), "{heard}");
+        drop(ended);
+        hall.hand.until_song([SILENCE; 2]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_surface_that_stops_is_quiet_and_one_that_sends_nothing_loses_the_strip() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    let mut playing = hall.hand.play(0).await.unwrap();
+    playing.send(&song(0.4)).await.unwrap();
+    hall.hand.until_song(SONG).await;
+    assert_eq!(playing.stop().await, PlayEnd::Stopped);
+    hall.hand.until_song([SILENCE; 2]).await;
+
+    let mut playing = hall.hand.play(0).await.unwrap();
+    playing.send(&song(0.4)).await.unwrap();
+    let began = Instant::now();
+    let mut head = playing.head();
+    let ended = head.wait_for(|head| head.end.is_some());
+    let ended = timeout(LONG, ended).await.unwrap().unwrap().clone();
+    assert_eq!((ended.end, ended.heard), (Some(PlayEnd::Late), 19_200));
+    // All of it was heard, and then it had its time.
+    let took = began.elapsed().as_secs_f64();
+    assert!(took > 2.3, "{took}");
+    hall.hand.play(0).await.unwrap();
+}
+
+/// As a program does that forgets what its numbers mean.
+#[tokio::test]
+async fn what_is_louder_than_sound_can_be_is_not_played() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    let mut playing = hall.hand.play(0).await.unwrap();
+    playing.send(&song(0.2)).await.unwrap();
+    hall.hand.until_song(SONG).await;
+    let loud: Vec<f32> = song(0.2).iter().map(|sample| sample * 32_768.0).collect();
+    playing.send(&loud).await.unwrap();
+    let mut head = playing.head();
+    let ended = head.wait_for(|head| head.end.is_some());
+    let end = timeout(LONG, ended).await.unwrap().unwrap().end.clone();
+    let why = "it is louder than sound can be";
+    assert_eq!(end, Some(PlayEnd::Failed(why.into())));
+    // Until it is quiet, nothing of it was heard.
+    loop {
+        let live = timeout(LONG, hall.hand.live.recv()).await.unwrap();
+        if let Some(Live::Frame(Frame::Peaks { peaks, .. })) = live {
+            assert!(peaks[6] < -6.0, "{peaks:?}");
+            if peaks[6] < -90.0 {
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_surface_is_told_that_the_sound_it_plays_into_is_gone() {
+    let stage = Stage::with_song();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    for is_off in [false, true] {
+        let mut playing = hall.hand.play(0).await.unwrap();
+        playing.send(&song(0.4)).await.unwrap();
+        hall.hand.until_song(SONG).await;
+        if is_off {
+            assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+        } else {
+            signal(hall.mixer.child().process.unwrap(), "-KILL");
+        }
+        let mut head = playing.head();
+        let ended = head.wait_for(|head| head.end.is_some());
+        let end = timeout(LONG, ended).await.unwrap().unwrap().end.clone();
+        let why = if is_off {
+            "the mixer is switched off"
+        } else {
+            "the sound ended and is started again"
+        };
+        assert_eq!(end, Some(PlayEnd::Failed(why.into())));
+        if is_off {
+            let Err(NotDone::Refused(no)) = hall.hand.play(0).await else {
+                panic!("it plays")
+            };
+            assert_eq!((no.code, no.message.as_str()), (Reason::Unavailable, why));
+        } else {
+            hall.until_child("another one", |child| child.starts == 2)
+                .await;
+            hall.hand.until_ready().await;
+        }
+    }
+}
+
 /// As a crash would, or a program that hangs.
 fn signal(process: u32, signal: &str) {
     let process = process.to_string();
@@ -287,7 +481,9 @@ fn signal(process: u32, signal: &str) {
     #[cfg(windows)]
     let mut command = Command::new("taskkill");
     #[cfg(windows)]
-    command.args(["/F", "/PID", &process]).stdout(Stdio::null());
+    command
+        .args(["/F", "/PID", &process])
+        .stdout(std::process::Stdio::null());
     assert!(command.status().unwrap().success(), "{signal}");
 }
 
@@ -300,10 +496,7 @@ fn device(device: &str, on: bool) -> What {
 async fn a_surface_sees_what_there_is_and_how_it_stands() {
     let stage = Stage::new();
     let hall = Hall::new(&stage).await;
-    let state = hall
-        .hand
-        .until("it is ready", |state| state.mixer.ready)
-        .await;
+    let state = hall.hand.until_ready().await;
     assert_eq!(state.mixer.because, None);
     let about = (
         state.mixer.version.as_str(),
@@ -628,7 +821,7 @@ async fn a_ramp_goes_on_where_it_is_when_the_sound_comes_back() {
     let stage = Stage::new();
     let mut setup = stage.setup();
     // As long as a card may take, which is much longer than the words to the sound.
-    setup.card = Card::Clock {
+    setup.card = mm_sound::Card::Clock {
         hears: 0.5,
         opens_ms: 500,
     };
@@ -671,9 +864,7 @@ async fn a_crash_of_the_sound_costs_a_moment_and_no_setting() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
-    hall.hand
-        .until("it is ready", |state| state.mixer.ready)
-        .await;
+    hall.hand.until_ready().await;
     let first = hall.mixer.child();
     assert_eq!(first.starts, 1);
     hall.hand
@@ -718,10 +909,7 @@ async fn a_sound_that_hangs_is_started_again() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
-    // Peaks may come a little before the word that it plays.
-    hall.hand
-        .until("it is ready", |state| state.mixer.ready)
-        .await;
+    hall.hand.until_ready().await;
     signal(hall.mixer.child().process.unwrap(), "-STOP");
     let gone = |state: &State| !state.mixer.ready;
     let state = hall.hand.until("it is not ready", gone).await;
@@ -737,8 +925,8 @@ fn a_sound_that_ends_at_once_is_not_started_all_the_time() {
     let stage = Stage::new();
     let mut setup = stage.setup();
     // The plug-ins want the program itself, so this has none.
-    stage.write("hall.toml", "name = \"T\"\nrate = 96000\nblock = 128\n");
-    stage.write("settings.json", "{\"strips\":{}}");
+    stage.write(HALL_FILE, "name = \"T\"\nrate = 96000\nblock = 128\n");
+    stage.write(SETTINGS, "{\"strips\":{}}");
     setup.program = if cfg!(windows) { "whoami" } else { "true" }.into();
     let mixer = Mixer::start(setup).unwrap();
     std::thread::sleep(Duration::from_millis(2500));
@@ -750,28 +938,383 @@ fn a_sound_that_ends_at_once_is_not_started_all_the_time() {
 fn what_is_missing_is_told() {
     let why = |stage: &Stage| Mixer::start(stage.setup()).err().unwrap().to_string();
     let stage = Stage::new();
-    stage.write("settings.json", "{");
+    stage.write(SETTINGS, "{");
     let told = why(&stage);
     assert!(told.starts_with("the settings do not read ("), "{told}");
     let stage = Stage::new();
-    std::fs::remove_file(stage.path("settings.json")).unwrap();
+    std::fs::remove_file(stage.path(SETTINGS)).unwrap();
     let told = why(&stage);
     assert!(
         told.contains("settings.json: there are no settings"),
         "{told}"
     );
-    std::fs::remove_file(stage.path("hall.toml")).unwrap();
+    std::fs::write(stage.path(SETTINGS), "{\"strips\":{}}").unwrap();
+    stage.write(HALL_FILE, "name = \"T\"\nrate = 96000\nblock = 128\n");
+    // A virus scanner may hold it for a moment. That is not one that nobody has switched
+    // on: the mixer ends, and is started again.
+    std::fs::remove_file(stage.path(ON)).unwrap();
+    std::fs::create_dir(stage.path(ON)).unwrap();
+    let told = why(&stage);
+    assert!(told.contains("on.json: "), "{told}");
+    std::fs::remove_file(stage.path(HALL_FILE)).unwrap();
     let told = why(&stage);
     assert!(told.contains("hall.toml: "), "{told}");
+}
+
+#[tokio::test]
+async fn a_plug_in_that_cannot_be_loaded_is_told() {
+    let stage = Stage::new();
+    stage.write(
+        COMPUTER_FILE,
+        "port = 0\ncard = { clock = { hears = 0.5 } }\n",
+    );
+    let hall = Hall::new(&stage).await;
+    let why = |state: &State| {
+        let because = state.mixer.because.clone().unwrap_or_default();
+        because.starts_with("the plug-ins cannot be loaded: ") && because.contains("testplug")
+    };
+    hall.hand.until("it is told", why).await;
+    assert_eq!(hall.mixer.child(), Child::default());
+    let status = hall.mixer.status();
+    assert!(status.on && !status.plays, "{status:?}");
+}
+
+/// The others are heard, and it as soon as it is there.
+#[tokio::test]
+async fn one_plug_in_that_cannot_be_loaded_silences_only_itself() {
+    let stage = Stage::new();
+    let computer = std::fs::read_to_string(stage.path(COMPUTER_FILE)).unwrap();
+    let file = computer.rsplit('\'').nth(1).unwrap();
+    let away = format!("{file}-away");
+    std::fs::rename(file, &away).unwrap();
+    let mut hall = Hall::new(&stage).await;
+    // The voice at the level that the set-up file has for that.
+    hall.hand.until_heard(WITHOUT, BAND).await;
+    let eq = |state: &State| state.at["voice"].devices["eq"].state.clone();
+    let why = |state: &State| match eq(state) {
+        DeviceState::PassedBy(why) => why.starts_with("they cannot be loaded: "),
+        _ => false,
+    };
+    hall.hand.until("it is told", why).await;
+    assert_eq!(
+        status(&hall.address).await["passed_by"],
+        serde_json::json!(["voice"])
+    );
+    std::fs::rename(&away, file).unwrap();
+    hall.hand
+        .until("it runs", |state| eq(state) == DeviceState::Runs)
+        .await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    assert_eq!(
+        status(&hall.address).await["passed_by"],
+        serde_json::json!([])
+    );
+}
+
+#[tokio::test]
+async fn it_has_nothing_until_it_is_switched_on() {
+    let stage = Stage::new();
+    std::fs::remove_file(stage.path(ON)).unwrap();
+    let mut hall = Hall::new(&stage).await;
+    let because = || Some("the mixer is switched off".to_owned());
+    let state = hall.hand.state();
+    assert!(!state.mixer.ready && state.mixer.because == because());
+    let eq = |state: &State| state.at["voice"].devices["eq"].state.clone();
+    let off = DeviceState::PassedBy("the mixer is switched off".into());
+    assert_eq!(eq(&state), off);
+    // It can be set all the same.
+    hall.hand
+        .all(vec![
+            ("band", What::Mute(true)),
+            ("voice", device("eq", false)),
+        ])
+        .await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(hall.mixer.child(), Child::default());
+
+    let answer = ask(&hall.address, "POST /api/on", "").await;
+    assert_eq!(answer.0, 200, "{}", answer.1);
+    hall.hand.until_heard(BAND, SILENCE).await;
+    hall.hand
+        .until("the plug-in runs", |state| eq(state) == DeviceState::Runs)
+        .await;
+    hall.hand.until_ready().await;
+    let status = status(&hall.address).await;
+    let wanted = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
+        "passed_by": [], "unsaved": null,
+    });
+    assert_eq!(status, wanted);
+    // Once more changes nothing.
+    let plays = hall.mixer.child();
+    assert_eq!(ask(&hall.address, "POST /api/on", "").await.0, 200);
+    assert!(plays.starts == 1 && plays.process.is_some());
+    assert_eq!(hall.mixer.child(), plays);
+    hall.end().await;
+
+    // It stays so, and off too.
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(BAND, SILENCE).await;
+    assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+    assert_eq!(hall.mixer.child().process, None);
+    // Once more changes nothing here either.
+    assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+    let status = hall.mixer.status();
+    assert!(!status.on && !status.plays && status.because == because());
+    let state = hall.hand.until("it is told", |state| !state.mixer.ready);
+    assert_eq!(eq(&*state.await), off);
+    hall.end().await;
+    let hall = Hall::new(&stage).await;
+    assert!(!hall.mixer.status().on);
+}
+
+/// A full disk, or a file that somebody holds.
+#[tokio::test]
+async fn what_cannot_be_written_is_told_and_tried_again() {
+    let stage = Stage::new();
+    std::fs::remove_file(stage.path(ON)).unwrap();
+    let hall = Hall::new(&stage).await;
+    let unsaved = || async { status(&hall.address).await["unsaved"].clone() };
+    assert!(unsaved().await.is_null());
+    let (data, away) = (stage.path("data"), stage.path("away"));
+    std::fs::rename(&data, &away).unwrap();
+    // It is on all the same, and would not be after a crash.
+    let (number, now) = ask(&hall.address, "POST /api/on", "").await;
+    assert_eq!(number, 200, "{now}");
+    let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+    assert!(now["unsaved"].as_str().unwrap().contains("on.json"));
+    hall.hand.all(vec![("band", What::Mute(true))]).await;
+    let until = async |is: &dyn Fn(&serde_json::Value) -> bool| {
+        let end = Instant::now() + LONG;
+        loop {
+            let now = unsaved().await;
+            if is(&now) {
+                return;
+            }
+            assert!(Instant::now() < end, "{now}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    until(&|now| {
+        let now = now.as_str().unwrap();
+        now.contains("the settings: ") && now.contains("on.json")
+    })
+    .await;
+    std::fs::rename(&away, &data).unwrap();
+    until(&serde_json::Value::is_null).await;
+    assert_eq!(std::fs::read_to_string(stage.path(ON)).unwrap(), "true");
+    assert!(stage.settings().strips["band"].muted);
+}
+
+/// Somebody has written it by hand, or a computer lost its power.
+#[tokio::test]
+async fn a_switch_that_does_not_read_is_off_and_told() {
+    let stage = Stage::new();
+    stage.write(ON, "maybe");
+    let hall = Hall::new(&stage).await;
+    let now = hall.mixer.status();
+    let why = now.unsaved.unwrap();
+    assert!(!now.on && why.contains("on.json"), "{why}");
+    // Something else is written meanwhile, and it is told all the same.
+    hall.hand.all(vec![("band", What::Mute(true))]).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(stage.settings().strips["band"].muted);
+    assert_eq!(hall.mixer.status().unsaved.unwrap(), why);
+    assert_eq!(ask(&hall.address, "POST /api/on", "").await.0, 200);
+    let now = hall.mixer.status();
+    assert!(now.on && now.unsaved.is_none(), "{now:?}");
+}
+
+/// By whom it was done is in the log.
+#[tokio::test]
+async fn whoever_switches_it_is_told_in_the_log() {
+    let stage = Stage::new();
+    let _child = Program(program(&stage).spawn().unwrap());
+    let address = address(&stage);
+    let key = format!("Authorization: Bearer {KEY}\r\n");
+    assert_eq!(ask(&address, "POST /api/off", "").await.0, 200);
+    assert!(says(&stage, "asked what=/api/off ").starts_with("from=127.0.0.1:"));
+    assert_eq!(ask(&address, "POST /api/stop", &key).await.0, 200);
+    let who = says(&stage, "asked what=/api/stop ");
+    assert!(who.contains("key=Some(Write)"), "{who}");
+}
+
+#[tokio::test]
+async fn it_is_switched_while_the_plug_ins_are_loaded() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    for what in ["off", "on", "off", "on"] {
+        let answer = ask(&hall.address, &format!("POST /api/{what}"), "").await;
+        assert_eq!(answer.0, 200, "{}", answer.1);
+    }
+    // Also a plug-in.
+    hall.hand.all(vec![("voice", device("eq", false))]).await;
+    hall.hand.until_heard(BAND, BAND).await;
+    hall.hand.until_ready().await;
+}
+
+#[tokio::test]
+async fn no_page_in_a_browser_switches_it_without_the_key() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    hall.hand.until_ready().await;
+    // Somewhere else, and the mixer's own.
+    let own = format!("Origin: http://{}\r\n", hall.address);
+    for page in ["Origin: http://somewhere.example\r\n", &own] {
+        for what in ["off", "stop", "on"] {
+            let answer = ask(&hall.address, &format!("POST /api/{what}"), page).await;
+            assert_eq!(answer.0, 403, "{what}: {}", answer.1);
+        }
+    }
+    let status = hall.mixer.status();
+    assert!(status.on && status.plays, "{status:?}");
+    // One that has the key does.
+    let with = format!("{own}Authorization: Bearer {KEY}\r\n");
+    assert_eq!(ask(&hall.address, "POST /api/off", &with).await.0, 200);
+    assert!(!hall.mixer.status().on);
+}
+
+/// Opens the window of a device, or closes it.
+async fn window(address: &str, what: &str, device: &str) -> (u16, String) {
+    let words = format!(r#"{{"strip": "voice", "device": "{device}"}}"#);
+    let what = format!("POST /api/window/{what}");
+    say(address, &what, "Content-Type: application/json\r\n", &words).await
+}
+
+#[tokio::test]
+async fn whoever_wants_a_window_that_is_not_there_is_told() {
+    let stage = Stage::new();
+    let hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    for what in ["open", "close"] {
+        // One that is no plug-in.
+        for device in ["gate", "nothing"] {
+            let wanted = (404, format!("strip voice has no plug-in {device}"));
+            assert_eq!(window(&hall.address, what, device).await, wanted);
+        }
+    }
+    assert_eq!(window(&hall.address, "close", "eq").await.0, 200);
+    // The plug-in for tests has none as it is here.
+    let answer = window(&hall.address, "open", "eq").await;
+    assert!(answer.0 == 503 && !answer.1.is_empty(), "{answer:?}");
+    assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+    let wanted = (503, "the plug-ins are not loaded".to_owned());
+    assert_eq!(window(&hall.address, "open", "eq").await, wanted);
+}
+
+/// The programs with the plug-ins of a mixer.
+#[cfg(target_os = "linux")]
+fn to_hosts(mixer: u32, signal: &str) {
+    let hosts = Command::new("pgrep")
+        .args(["-P", &mixer.to_string(), "-f", " host "])
+        .output();
+    for host in String::from_utf8(hosts.unwrap().stdout).unwrap().lines() {
+        // It may have gone just now.
+        drop(Command::new("kill").args([signal, host]).output());
+    }
+}
+
+/// A mixer with a plug-in that hangs while its window is opened, and who waits for that.
+#[cfg(target_os = "linux")]
+async fn hanging(stage: &Stage) -> (Program, String, JoinHandle<(u16, String)>) {
+    let child = Program(program(stage).spawn().unwrap());
+    let address = address(stage);
+    Hand::new(&address).await.until_ready().await;
+    to_hosts(child.0.id(), "-STOP");
+    let opens = address.clone();
+    let opened = tokio::spawn(async move { window(&opens, "open", "eq").await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!opened.is_finished());
+    (child, address, opened)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn it_can_be_ended_while_a_window_is_opened() {
+    let stage = Stage::new();
+    let (mut child, address, _opened) = hanging(&stage).await;
+    let told = Instant::now();
+    assert_eq!(ask(&address, "POST /api/stop", "").await.0, 200);
+    assert!(child.0.wait().unwrap().success());
+    assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_window_of_plug_ins_that_are_gone_is_none() {
+    let stage = Stage::new();
+    let (child, address, opened) = hanging(&stage).await;
+    let told = Instant::now();
+    assert_eq!(ask(&address, "POST /api/off", "").await.0, 200);
+    assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
+    to_hosts(child.0.id(), "-CONT");
+    let wanted = (503, "the plug-ins do not run just now".to_owned());
+    assert_eq!(opened.await.unwrap(), wanted);
+}
+
+/// With the desktop of the computer that tests it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_surface_is_told_which_window_was_opened() {
+    let stage = Stage::new();
+    let mut program = program(&stage);
+    program.env(astack_testplug::WINDOW, "");
+    let _child = Program(program.spawn().unwrap());
+    let address = address(&stage);
+    Hand::new(&address).await.until_ready().await;
+    let (number, opened) = window(&address, "open", "eq").await;
+    assert_eq!(number, 200, "{opened}");
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    let handle = opened["handle"].as_u64().unwrap();
+    // It is there, and of the process that it is said to be of.
+    let of = |handle: u64| {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let mut process = 0;
+        // SAFETY: a handle that is none gives no process.
+        #[allow(unsafe_code, reason = "Windows has no other way to ask")]
+        unsafe {
+            GetWindowThreadProcessId(handle as usize as _, &raw mut process);
+        }
+        process
+    };
+    assert_eq!(opened["process"], of(handle));
+    assert_ne!(of(handle), 0);
+    assert_eq!(window(&address, "close", "eq").await, (200, "null".into()));
+    assert_eq!(of(handle), 0);
+}
+
+#[tokio::test]
+async fn the_installer_ends_the_program_as_it_should() {
+    let stage = Stage::new();
+    let mut child = Program(program(&stage).spawn().unwrap());
+    let address = address(&stage);
+    let mut hand = Hand::new(&address).await;
+    hand.until_heard(VOICE, BAND).await;
+    hand.all(vec![("band", What::Mute(true))]).await;
+    assert_eq!(ask(&address, "POST /api/stop", "").await.0, 200);
+    let end = Instant::now() + LONG;
+    let ended = loop {
+        if let Some(ended) = child.0.try_wait().unwrap() {
+            break ended;
+        }
+        assert!(Instant::now() < end, "it goes on");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(ended.success(), "{ended}");
+    assert!(stage.settings().strips["band"].muted);
+    assert_eq!(std::fs::read_to_string(stage.path(ON)).unwrap(), "true");
+    let log = stage.log("sound");
+    assert!(log.contains("the server is gone, and the sound ends"));
 }
 
 #[test]
 fn a_file_without_keys_is_told_and_never_shown() {
     let stage = Stage::new();
-    let file = stage.path("keys.json");
+    let file = stage.path(KEYS);
     let why = || mm_mixer::keys(&file).err().unwrap();
     for text in ["my secret", r#"{"write": "my secret", "raed": ""}"#] {
-        stage.write("keys.json", text);
+        stage.write(KEYS, text);
         let error = why();
         assert!(matches!(error, KeyError::NoKeys(_)));
         assert!(
@@ -779,22 +1322,52 @@ fn a_file_without_keys_is_told_and_never_shown() {
             "{error}"
         );
     }
-    stage.write("keys.json", r#"{"write": "short"}"#);
+    stage.write(KEYS, r#"{"write": "short"}"#);
     assert!(matches!(why(), KeyError::Weak(..)));
     std::fs::remove_file(&file).unwrap();
     assert!(matches!(why(), KeyError::File(..)));
 }
 
-/// How the program is started, but for where the plug-in is.
+/// The program as its task starts it.
 fn program(stage: &Stage) -> Command {
-    let setup = stage.setup();
     let mut program = Command::new(PROGRAM);
-    program.arg("--set-up").arg(&setup.set_up);
-    program.arg("--settings").arg(&setup.settings);
-    program.arg("--keys").arg(stage.path("keys.json"));
-    program.arg("--log").arg(stage.path("logs"));
-    program.args(["--hears", "0.5", "--listen", "127.0.0.1:0"]);
+    program.arg("--root").arg(stage.folder.path());
     program
+}
+
+/// Where the program is found on this computer.
+fn address(stage: &Stage) -> String {
+    let address = says(stage, "surfaces are answered address=");
+    let (_, port) = address.rsplit_once(':').unwrap();
+    format!("127.0.0.1:{port}")
+}
+
+/// What a program gets that has no key: the number of the answer and what it says.
+async fn ask(address: &str, what: &str, more: &str) -> (u16, String) {
+    say(address, what, more, "").await
+}
+
+/// The same with something in it.
+async fn say(address: &str, what: &str, more: &str, words: &str) -> (u16, String) {
+    let mut door = TcpStream::connect(address).await.unwrap();
+    let asked = format!(
+        "{what} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\
+         Content-Length: {}\r\n{more}\r\n{words}",
+        words.len()
+    );
+    door.write_all(asked.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    let read = door.read_to_string(&mut answer);
+    timeout(LONG, read).await.unwrap().unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    (head[9..12].parse().unwrap(), body.to_owned())
+}
+
+/// What the program says of itself.
+async fn status(address: &str) -> serde_json::Value {
+    let (number, status) = ask(address, "GET /api/status", "").await;
+    assert_eq!(number, 200, "{status}");
+    serde_json::from_str(&status).unwrap()
 }
 
 /// Nothing of it is left behind when a test fails.
@@ -825,7 +1398,7 @@ async fn the_second_key_sees_everything_and_sets_nothing() {
     let stage = Stage::new();
     let may_read = "a-key-for-whoever-only-looks";
     let keys = format!("{{\"write\": \"{KEY}\", \"read\": \"{may_read}\"}}");
-    stage.write("keys.json", &keys);
+    stage.write(KEYS, &keys);
     let hall = Hall::new(&stage).await;
     let list = hall.hand.state().mixer.set_up.version;
     let address = format!("http://{}", hall.address);
@@ -845,19 +1418,9 @@ async fn the_second_key_sees_everything_and_sets_nothing() {
 #[tokio::test]
 async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     let stage = Stage::new();
-    let mut program = program(&stage);
-    let without = program.stderr(Stdio::piped()).output().unwrap();
-    let said = String::from_utf8_lossy(&without.stderr).into_owned();
-    assert!(
-        !without.status.success() && said.contains("where is the plug-in"),
-        "{said}"
-    );
-
-    program.arg("--plugin");
-    program.arg(format!("astack-testplug={}", stage.plugin.display()));
-    let mut child = Program(program.spawn().unwrap());
+    let mut child = Program(program(&stage).spawn().unwrap());
     let says = |words: &str| says(&stage, words);
-    let address = says("surfaces are answered address=");
+    let address = address(&stage);
     let mut hand = Hand::new(&address).await;
     hand.until_heard(VOICE, BAND).await;
     hand.all(vec![("band", What::Mute(true))]).await;
@@ -890,19 +1453,10 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
     {
         let state = |state: &State| state.at["voice"].devices["eq"].state.clone();
         let again = DeviceState::PassedBy("their process is started again".into());
-        let mixer = child.0.id().to_string();
-        let to_hosts = |signal: &str| {
-            let hosts = Command::new("pgrep")
-                .args(["-P", &mixer, "-f", " host "])
-                .output();
-            for host in String::from_utf8(hosts.unwrap().stdout).unwrap().lines() {
-                // It may have gone just now.
-                drop(Command::new("kill").args([signal, host]).output());
-            }
-        };
+        let mixer = child.0.id();
         assert_eq!(state(&hand.state()), DeviceState::Runs);
         // One that hangs is there again soon, and it is told all the same.
-        to_hosts("-STOP");
+        to_hosts(mixer, "-STOP");
         hand.until("it is told", |now| state(now) == again).await;
         hand.until("it runs again", |now| state(now) == DeviceState::Runs)
             .await;
@@ -910,10 +1464,12 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
         let end = Instant::now() + LONG;
         while state(&hand.state()) == DeviceState::Runs {
             assert!(Instant::now() < end, "it is not told");
-            to_hosts("-KILL");
+            to_hosts(mixer, "-KILL");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(state(&hand.state()), again);
+        // While it runs or while it is loaded again, whenever it was killed the last time.
+        let now = state(&hand.state());
+        assert!(matches!(now, DeviceState::PassedBy(_)), "{now:?}");
         hand.until_heard(VOICE - 7.96, SILENCE).await;
         says(r#"the plug-ins strip="voice" event=crashed"#);
     }
@@ -926,11 +1482,8 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
 #[tokio::test]
 async fn a_server_that_stands_still_ends_no_sound_and_writes_what_was_set_before_it_ends() {
     let stage = Stage::new();
-    let mut program = program(&stage);
-    program.arg("--plugin");
-    program.arg(format!("astack-testplug={}", stage.plugin.display()));
-    let mut child = Program(program.spawn().unwrap());
-    let mut hand = Hand::new(&says(&stage, "surfaces are answered address=")).await;
+    let mut child = Program(program(&stage).spawn().unwrap());
+    let mut hand = Hand::new(&address(&stage)).await;
     hand.until_heard(VOICE, BAND).await;
     signal(child.0.id(), "-STOP");
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -955,10 +1508,7 @@ async fn a_server_that_stands_still_ends_no_sound_and_writes_what_was_set_before
 #[tokio::test]
 async fn whoever_closes_its_console_loses_no_setting() {
     let stage = Stage::new();
-    let mut program = program(&stage);
-    program.arg("--plugin");
-    program.arg(format!("astack-testplug={}", stage.plugin.display()));
-    let mut child = Program(program.spawn().unwrap());
+    let mut child = Program(program(&stage).spawn().unwrap());
     let hand = Hand::new(&says(&stage, "surfaces are answered address=")).await;
     hand.all(vec![("voice", What::Mute(true))]).await;
     signal(child.0.id(), "-HUP");
@@ -975,8 +1525,6 @@ fn it_can_be_ended_while_a_plug_in_hangs_that_is_loaded() {
     let silent = stage.path("silent");
     std::fs::write(&silent, "").unwrap();
     let mut program = program(&stage);
-    program.arg("--plugin");
-    program.arg(format!("astack-testplug={}", stage.plugin.display()));
     program.env(astack_testplug::SILENT, &silent);
     let mut child = Program(program.spawn().unwrap());
     std::thread::sleep(Duration::from_secs(1));
@@ -991,10 +1539,7 @@ fn it_can_be_ended_while_a_plug_in_hangs_that_is_loaded() {
 #[test]
 fn it_says_that_it_was_told_to_end_before_it_does() {
     let stage = Stage::new();
-    let mut program = program(&stage);
-    program.arg("--plugin");
-    program.arg(format!("astack-testplug={}", stage.plugin.display()));
-    let mut child = Program(program.spawn().unwrap());
+    let mut child = Program(program(&stage).spawn().unwrap());
     let sound = says(&stage, "the sound was started process=");
     let sound = sound.split(' ').next().unwrap().parse().unwrap();
     says(&stage, "surfaces are answered address=");
@@ -1015,8 +1560,6 @@ async fn whoever_starts_it_with_nohup_may_close_the_console() {
     let mut without = Command::new("sh");
     without.args(["-c", r#"trap "" HUP; exec "$0" "$@""#]);
     without.arg(program.get_program()).args(program.get_args());
-    without.arg("--plugin");
-    without.arg(format!("astack-testplug={}", stage.plugin.display()));
     let mut child = Program(without.spawn().unwrap());
     says(&stage, "surfaces are answered address=");
     signal(child.0.id(), "-HUP");

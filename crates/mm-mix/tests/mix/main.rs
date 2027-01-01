@@ -175,7 +175,7 @@ fn what_cannot_be_made_is_refused() {
         name = "Voice"
         kind = "input"
         card = [1]
-        devices = [{ id = "eq", plugin = "Pro" }]
+        devices = [{ id = "eq", plugin = "Pro", without_db = 0 }]
         "#,
     );
     let settings = plain(&site);

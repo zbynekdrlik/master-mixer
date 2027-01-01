@@ -216,6 +216,13 @@ fn only_a_plug_in_may_be_gone_and_nothing_gets_louder_then() {
     );
 }
 
+/// Else a microphone would be at full gain without its filter, and nobody had thought of it.
+#[test]
+fn an_input_says_how_loud_it_is_without_its_plug_ins() {
+    let words = "strip voice, device eq: no without_db, how loud an input is without its plug-in";
+    assert_eq!(problems(", without_db = 0 }", " }"), [words]);
+}
+
 #[test]
 fn a_key_needs_a_second_input() {
     for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 1)] {

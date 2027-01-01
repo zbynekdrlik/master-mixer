@@ -1,2 +1,43 @@
 # master-mixer
-master-mixer: our own mixer for the sound of the hall, in place of Ableton Live
+
+Our own mixer for the sound of the hall, in place of Ableton Live.
+
+What it is and why: [docs/design.md](docs/design.md). How its parts belong together: `crates/mm-mixer/src/lib.rs`.
+
+## Installed on Windows
+
+A release is a zip with the program and the scripts of [`wstack-install`](https://github.com/zbynekdrlik/wstack). Before the first installation there has to be in `C:\ProgramData\master-mixer`:
+
+- `site\computer.toml`, what is so on this computer:
+
+  ```toml
+  port = 8500
+  card = { asio = "the name of its driver" }
+  [plugins]
+  "a name in the set-up file" = 'C:\where\it\is.vst3'
+  ```
+
+- `site\hall.toml`, the set-up file: which strips there are, what they hear and where they go;
+- `data\settings.json`, the settings: `mm-import` takes them out of a copy of the set;
+- `site\keys.json`, who is let in: `{"write": "…", "read": "…"}`.
+
+It runs as the desktop's user, as plug-ins have windows, so it is silent after a restart until that user is logged on: Windows has to do that by itself (`AutoAdminLogon`).
+
+Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer release at night and goes back to the version before when the new one does not answer, or is not heard where the one before was.
+
+**A new one is switched off**, as another program plays in the hall until then. On the computer itself, or from elsewhere with the key that may write (`Authorization: Bearer …`):
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays
+Invoke-RestMethod http://127.0.0.1:8500/api/off -Method Post     # answered when the card is free again
+Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, and why what was set last is not on the disk
+```
+
+It stays on or off over every end and every update.
+
+The same callers open the window of a plug-in, to show and work it elsewhere, and close it:
+`POST /api/window/open` and `/api/window/close` with `{"strip": "…", "device": "…"}` as JSON. Opening
+answers with `{"handle": …, "process": …}`, the window and the process that it belongs to.
+
+A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
+set-up file and with two channels (`play` of `wstack-mixer`).

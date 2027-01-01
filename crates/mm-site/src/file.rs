@@ -133,6 +133,13 @@ impl StripLines {
                     line.id
                 ));
             }
+            if let (None, StripKind::Input, Sort::Plugin(_)) = (line.without_db, kind, &sort) {
+                problems.push(format!(
+                    "strip {id}, device {}: no without_db, how loud an input is without its \
+                     plug-in",
+                    line.id
+                ));
+            }
             devices.push(Device {
                 id: line.id,
                 sort,

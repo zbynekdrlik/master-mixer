@@ -16,13 +16,22 @@ pub const ROLE: &str = "sound";
 
 /// How long it may take to end by itself. A driver that is not closed properly may
 /// not open again.
-pub(crate) const ENDS: Duration = Duration::from_secs(3);
+pub(crate) const ENDS: Duration = if cfg!(test) {
+    // Those of the tests have no driver, and some of them never end by themselves.
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(3)
+};
 const LOOKS: u32 = 300;
+/// A driver holds it, and with it the card.
+pub(crate) const STAYS: &str = "the sound was killed and is still there";
 
 pub(crate) struct Sound {
     child: Child,
     /// Its input ends with this.
     words: Option<Sender<ToSound>>,
+    /// What ends it at once, unless a driver holds it.
+    pub kills: fn(&mut Child) -> std::io::Result<()>,
 }
 
 impl Sound {
@@ -57,6 +66,7 @@ impl Sound {
         Ok(Self {
             child,
             words: Some(words),
+            kills: Child::kill,
         })
     }
 
@@ -71,30 +81,36 @@ impl Sound {
         }
     }
 
-    /// Ends it beside, as that may take its time, and tells then how it ended.
-    pub fn gone(mut self, number: u64, events: Sender<Event>) -> JoinHandle<()> {
+    /// Ends it beside, as that may take its time, and tells then how it ended. What comes
+    /// out of the thread is still there.
+    pub fn gone(mut self, number: u64, events: Sender<Event>) -> JoinHandle<Option<Self>> {
         std::thread::spawn(move || {
             let how = self.end();
-            drop(events.send(Event::Gone(number, how)));
+            let stays = how.is_none().then_some(self);
+            drop(events.send(Event::Gone(number, how.unwrap_or_else(|| STAYS.into()))));
+            stays
         })
     }
 
-    /// Ends it, and says how it ended.
-    pub fn end(&mut self) -> String {
+    /// Ends it, and says how it ended. None: a driver holds it, and it is still there,
+    /// though it was killed.
+    pub fn end(&mut self) -> Option<String> {
         self.words = None;
-        if let Some(how) = self.ended() {
-            return how;
-        }
-        self.kill();
-        // One that is held in a driver does not end that way either.
-        let how = self.ended();
-        how.unwrap_or_else(|| "it was killed and is still there".into())
+        self.ended().or_else(|| {
+            self.kill();
+            self.ended()
+        })
     }
 
     /// Ends it at once, as one that hangs does not end by itself.
     pub fn kill(&mut self) {
         // What went wrong here goes wrong again when it is dropped, and is told then.
-        let _ = self.child.kill();
+        let _ = (self.kills)(&mut self.child);
+    }
+
+    /// Whether it is still there, when it is looked at once.
+    pub fn is_there(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 
     /// How it ended, if that does not take too long.
@@ -116,8 +132,10 @@ impl Drop for Sound {
         if self.words.is_none() {
             return;
         }
-        let how = self.end();
-        tracing::debug!(how, "the sound ended");
+        match self.end() {
+            Some(how) => tracing::debug!(how, "the sound ended"),
+            None => tracing::error!(STAYS),
+        }
     }
 }
 
@@ -151,6 +169,7 @@ mod tests {
             program: data.join(program),
             set_up: "".into(),
             settings: "".into(),
+            on: "".into(),
             plugins: Vec::new(),
             card: Card::Clock {
                 hears: 0.0,

@@ -28,7 +28,7 @@ kind = "input"
 card = [1]
 devices = [
     { id = "filter", plugin = "astack-testplug", key = "hall@after-mute", without_db = -12 },
-    { id = "eq", plugin = "astack-testplug" },
+    { id = "eq", plugin = "astack-testplug", without_db = 0 },
 ]
 
 [[strip]]
@@ -409,10 +409,9 @@ fn another_plug_in_in_the_file_is_told() {
     std::fs::write(stage.path("hall.toml"), hall).unwrap();
     let more = ["--in", "voice=voice.wav", "out"];
     let error = said(&stage.play_with(&stage.plugin, "astack", &more));
-    assert!(
-        error.starts_with("voice: astack, astack: the file has astack-testplug"),
-        "{error}"
-    );
+    let is_told = error.starts_with("voice: astack, astack: the plug-in in ")
+        && error.ends_with(" is astack-testplug, not astack");
+    assert!(is_told, "{error}");
 }
 
 #[test]

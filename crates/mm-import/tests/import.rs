@@ -25,7 +25,7 @@ kind = "input"
 card = [1]
 replaces = "tracks 0"
 devices = [
-  { id = "noise", plugin = "dfb", key = "room@before-fader" },
+  { id = "noise", plugin = "dfb", key = "room@before-fader", without_db = 0 },
   { id = "gate", own = "gate" },
   { id = "comp", own = "compressor" },
 ]

@@ -97,6 +97,68 @@ jobs:
           tool: cargo-llvm-cov
       - run: cargo llvm-cov --locked --workspace --fail-under-lines 90
 
+  # What is installed on the computer with the card.
+  programs:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo build --locked --release -p mm-mixer
+      - name: The package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory package | Out-Null
+          Copy-Item target/release/mm-mixer.exe, installer/app.ps1 package
+          # The installer and version.txt: wstack-install of the version in Cargo.lock.
+          cargo run --locked --release -p mm-mixer --example bundle -- package
+          if ($LASTEXITCODE -ne 0) { throw 'the installer is not written' }
+          $zip = "master-mixer-windows-$version.zip"
+          Compress-Archive package/* $zip
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content SHA256SUMS
+      # By itself: what is released is built without what only tests use.
+      - name: The plug-in of the tests
+        run: cargo run --locked --release -p mm-mixer --example testplug -- plugin
+      - name: It is installed, plays when it is switched on, and goes back from what does not play
+        shell: powershell
+        run: installer/tests/real-install.ps1 -Package "$PWD\package" -Plugin "$PWD\plugin\astack-testplug.vst3"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: master-mixer-windows
+          path: |
+            master-mixer-windows-*.zip
+            SHA256SUMS
+          if-no-files-found: error
+
+  # What is on main is a release: the computer looks for it by itself.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [fmt, test, site-data, coverage, programs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: master-mixer-windows
+      - name: Publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          zip="$(ls master-mixer-windows-*.zip)"
+          version="${zip#master-mixer-windows-}"; version="${version%.zip}"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "master-mixer $version" --generate-notes "$zip" SHA256SUMS
+
   # Every changed line has to be noticed by a test.
   mutation:
     name: mutation (${{ matrix.shard }})
