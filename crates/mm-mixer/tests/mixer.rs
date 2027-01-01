@@ -1531,15 +1531,15 @@ async fn what_is_turned_in_its_window_stays() {
     let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
     let handle = opened["handle"].as_u64().unwrap();
     let process = process_of(handle);
-    // Its slider goes over 200 pixels, and stood in the middle.
+    // Its slider goes over 200 pixels, and stood at a quarter.
     let mut pointer = Pointer::new(Window { handle, process }).unwrap();
-    let quarter = Spot { x: 50, y: 10 };
-    for input in [Input::Press(quarter), Input::Release(quarter)] {
+    let middle = Spot { x: 100, y: 10 };
+    for input in [Input::Press(middle), Input::Release(middle)] {
         pointer.act(&input).unwrap();
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
     drop(pointer);
-    let turned = VOICE - 6.02;
+    let turned = VOICE + 6.02;
     hand.until_heard(turned, BAND).await;
     assert_eq!(window(&at, "close", "eq").await, (200, "null".into()));
     says(&stage, "its window was open, and what it is set to is kept");
