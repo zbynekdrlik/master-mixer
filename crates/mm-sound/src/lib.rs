@@ -12,6 +12,7 @@ mod clock;
 mod ears;
 mod hall;
 mod run;
+mod watched;
 mod wire;
 
 pub use run::{SoundError, run};

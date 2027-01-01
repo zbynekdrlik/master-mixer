@@ -4,66 +4,83 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
-use dstack_asio::{Device, MakeProcess, Runner, Status};
+use dstack_asio::{Channels, Device, MakeProcess, Runner, Status};
 use mm_site::Site;
 
 use crate::clock::Clock;
 use crate::hall::{Cables, Hall, Home};
+use crate::watched::{Call, Watched};
 use crate::wire::Card;
+
+/// How long the driver may take to release the card at the end.
+const ENDS: Duration = Duration::from_secs(2);
+const LOOKS: u32 = 200;
 
 /// The card, until it is dropped.
 pub(crate) struct Played {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
-    thread: Option<JoinHandle<()>>,
+    call: Call,
+    thread: JoinHandle<()>,
 }
 
 impl Played {
     /// Opens the card, again and again until it stands.
     pub fn start(card: Card, site: &Site, cables: Cables, home: Home) -> io::Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (told, status) = mpsc::channel();
-        let until = Arc::clone(&stop);
         let site = site.clone();
-        let thread = std::thread::Builder::new().name("card".into());
-        // A device lives and ends on the thread that made it.
-        let thread = thread.spawn(move || {
-            let channels = cables.channels.clone();
-            let (rate, block) = (site.rate, site.block);
-            let make: MakeProcess =
-                Box::new(move |opened| Ok(Box::new(Hall::leave(&home, &cables, &site, opened)?)));
-            match card {
-                Card::Asio(driver) => play(asio(), &driver, channels, make, (&told, &until)),
-                Card::Clock { hears } => {
-                    let clock = Clock::new(rate, block, hears);
-                    play(clock, "clock", channels, make, (&told, &until));
-                }
+        let (rate, block) = (site.rate, site.block);
+        let channels = cables.channels.clone();
+        let make: MakeProcess =
+            Box::new(move |opened| Ok(Box::new(Hall::leave(&home, &cables, &site, opened)?)));
+        match card {
+            Card::Asio(driver) => Self::of(asio, driver, channels, make),
+            Card::Clock { hears } => {
+                let clock = move || Clock::new(rate, block, hears);
+                Self::of(clock, "clock".into(), channels, make)
             }
+        }
+    }
+
+    /// A device lives and ends on the thread that made it.
+    fn of<D: Device>(
+        device: impl FnOnce() -> D + Send + 'static,
+        driver: String,
+        channels: Channels,
+        make: MakeProcess,
+    ) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let call = Call::default();
+        let (until, calls) = (Arc::clone(&stop), call.clone());
+        let (told, status) = mpsc::channel();
+        let thread = std::thread::Builder::new().name("card".into());
+        let thread = thread.spawn(move || {
+            let device = Watched {
+                device: device(),
+                call: calls,
+            };
+            let runner = Runner::new(device, &driver, channels, make);
+            // Who asked waits for it.
+            let _ = told.send(runner.status());
+            runner.run(&until);
         })?;
         Ok(Self {
             stop,
             status: status.recv().map_err(io::Error::other)?,
-            thread: Some(thread),
+            call,
+            thread,
         })
     }
 
     pub fn status(&self) -> Status {
         (self.status.lock().unwrap_or_else(PoisonError::into_inner)).clone()
     }
-}
 
-fn play(
-    device: impl Device,
-    driver: &str,
-    channels: dstack_asio::Channels,
-    make: MakeProcess,
-    (told, until): (&mpsc::Sender<Arc<Mutex<Status>>>, &AtomicBool),
-) {
-    let runner = Runner::new(device, driver, channels, make);
-    // Who asked waits for it.
-    let _ = told.send(runner.status());
-    runner.run(until);
+    /// The call from which the driver does not come back for so long already.
+    pub fn hangs(&self, long: Duration) -> Option<&'static str> {
+        self.call.hangs(long)
+    }
 }
 
 #[cfg(windows)]
@@ -77,10 +94,101 @@ fn asio() -> impl Device {
 }
 
 impl Drop for Played {
+    /// Waits until the card is released. A driver that hangs never does that, and ends
+    /// with the process.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let is_released = (0..LOOKS).any(|_| {
+            let is_finished = self.thread.is_finished();
+            if !is_finished {
+                std::thread::sleep(ENDS / LOOKS);
+            }
+            is_finished
+        });
+        if !is_released {
+            tracing::error!("the driver does not release the card");
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use std::time::Instant;
+
+    use dstack_asio::{DeviceEvents, Engine, Inputs, Opened, Reason, Started};
+
+    use super::*;
+
+    /// Its driver comes back from a call when this ends.
+    struct Hangs(mpsc::Receiver<()>);
+
+    impl Device for Hangs {
+        fn open(&mut self, _: &str, _: &Channels) -> Result<Opened, Reason> {
+            let _ = self.0.recv();
+            Err(Reason::Busy("it is late".into()))
+        }
+
+        fn start(&mut self, _: Engine) -> Result<Started, Reason> {
+            Err(Reason::WindowsOnly)
+        }
+
+        fn poll(&mut self) -> DeviceEvents {
+            DeviceEvents::default()
+        }
+
+        fn consumed_frames(&self) -> u64 {
+            0
+        }
+
+        fn latencies(&self) -> Started {
+            Started::default()
+        }
+
+        fn close(&mut self) {}
+    }
+
+    fn played(comes: mpsc::Receiver<()>) -> Played {
+        let channels = Channels {
+            inputs: Inputs::Exact(Vec::new()),
+            outputs: vec![0],
+        };
+        let make: MakeProcess = Box::new(|_| Err("nothing is played".into()));
+        Played::of(move || Hangs(comes), "test".into(), channels, make).unwrap()
+    }
+
+    #[test]
+    fn a_driver_that_hangs_is_seen_and_not_waited_for() {
+        let (comes, back) = mpsc::channel();
+        let played = played(back);
+        let end = Instant::now() + Duration::from_secs(20);
+        let long = Duration::from_millis(50);
+        while played.hangs(long) != Some("open") {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(played.hangs(Duration::from_secs(60)), None);
+        let began = Instant::now();
+        drop(played);
+        assert!(began.elapsed() < 2 * ENDS);
+        drop(comes);
+    }
+
+    #[test]
+    fn a_driver_that_comes_back_is_no_trouble() {
+        let (comes, back) = mpsc::channel();
+        let played = played(back);
+        drop(comes);
+        let end = Instant::now() + Duration::from_secs(20);
+        while played.status().reason.is_none() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // It waits before it opens the card again, and that is no call.
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(played.hangs(Duration::ZERO), None);
+        let began = Instant::now();
+        drop(played);
+        assert!(began.elapsed() < ENDS / 2);
     }
 }

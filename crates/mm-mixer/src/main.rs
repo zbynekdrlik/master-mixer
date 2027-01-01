@@ -88,7 +88,7 @@ fn main() -> ExitCode {
 
 fn sound(log: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let _log = wstack_log::start("sound", env!("CARGO_PKG_VERSION"), log.as_deref(), LOG)?;
-    let ended = mm_sound::run(std::io::stdin(), std::io::stdout());
+    let ended = mm_sound::run(mm_mixer::input()?, std::io::stdout());
     match &ended {
         Ok(()) => tracing::info!("the server is gone, and the sound ends"),
         Err(error) => tracing::error!(%error, "the sound ends"),
@@ -126,5 +126,42 @@ fn play(setup: Setup, listen: SocketAddr, keys: &Path) -> Result<(), Box<dyn Err
     // Before the sound: a second mixer must not get as far as the card.
     let listener = runtime.block_on(TcpListener::bind(listen))?;
     let mixer = Mixer::start(setup)?;
-    Ok(runtime.block_on(mixer.serve(listener, keys))?)
+    runtime.block_on(async {
+        tokio::select! {
+            ended = mixer.serve(listener, keys) => ended?,
+            told = told_to_end() => {
+                told?;
+                tracing::info!("the mixer is told to end");
+            }
+        }
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+async fn told_to_end() -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let (mut ends, mut breaks) = (
+        signal(SignalKind::terminate())?,
+        signal(SignalKind::interrupt())?,
+    );
+    tokio::select! {
+        _ = ends.recv() => {}
+        _ = breaks.recv() => {}
+    }
+    Ok(())
+}
+
+/// By its console, or by whoever closes the window of that.
+#[cfg(windows)]
+async fn told_to_end() -> std::io::Result<()> {
+    use tokio::signal::windows::{ctrl_c, ctrl_close};
+
+    let (mut breaks, mut closes) = (ctrl_c()?, ctrl_close()?);
+    tokio::select! {
+        _ = breaks.recv() => {}
+        _ = closes.recv() => {}
+    }
+    Ok(())
 }

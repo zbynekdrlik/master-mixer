@@ -33,17 +33,21 @@ impl Sound {
             command.arg("--log").arg(log);
         }
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        alone(&mut command);
         let mut child = command.spawn()?;
         let (words, said) = mpsc::channel();
         if let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) {
             // Threads of their own, as one that hangs takes nothing.
             std::thread::spawn(move || write(to, &said));
             std::thread::spawn(move || {
-                for line in BufReader::new(from).lines().map_while(Result::ok) {
-                    match serde_json::from_str(&line) {
+                for line in BufReader::new(from).split(b'\n').map_while(Result::ok) {
+                    match serde_json::from_slice(&line) {
                         Ok(word) => drop(events.send(Event::Said(number, word))),
-                        // A driver may print too.
-                        Err(_) => tracing::warn!(line, "the sound said something else"),
+                        // A driver may print too, and in letters of its own.
+                        Err(_) => {
+                            let line = String::from_utf8_lossy(&line);
+                            tracing::warn!(%line, "the sound said something else");
+                        }
                     }
                 }
                 drop(events.send(Event::Ended(number)));
@@ -67,35 +71,55 @@ impl Sound {
     }
 
     /// Ends it, and says how it ended.
-    pub fn end(mut self) -> String {
-        self.close()
+    pub fn end(&mut self) -> String {
+        self.words = None;
+        if let Some(how) = self.ended() {
+            return how;
+        }
+        self.kill();
+        // One that is held in a driver does not end that way either.
+        let how = self.ended();
+        how.unwrap_or_else(|| "it was killed and is still there".into())
     }
 
     /// Ends it at once, as one that hangs does not end by itself.
-    pub fn kill(mut self) {
+    pub fn kill(&mut self) {
         // What went wrong here goes wrong again when it is dropped, and is told then.
         let _ = self.child.kill();
     }
 
-    fn close(&mut self) -> String {
-        self.words = None;
-        for _ in 0..LOOKS {
-            match self.child.try_wait() {
-                Ok(Some(status)) => return status.to_string(),
-                Ok(None) => std::thread::sleep(ENDS / LOOKS),
-                Err(error) => return error.to_string(),
+    /// How it ended, if that does not take too long.
+    fn ended(&mut self) -> Option<String> {
+        (0..LOOKS).find_map(|_| match self.child.try_wait() {
+            Ok(Some(status)) => Some(status.to_string()),
+            Ok(None) => {
+                std::thread::sleep(ENDS / LOOKS);
+                None
             }
-        }
-        let killed = self.child.kill().and_then(|()| self.child.wait());
-        killed.map_or_else(|error| error.to_string(), |_| "it was killed".to_owned())
+            Err(error) => Some(error.to_string()),
+        })
     }
 }
 
 impl Drop for Sound {
     fn drop(&mut self) {
-        let how = self.close();
+        let how = self.end();
         tracing::debug!(how, "the sound ended");
     }
+}
+
+/// Whoever ends the server from its console does not end the sound: that ends with its
+/// input, and releases the driver of the card.
+#[cfg(unix)]
+fn alone(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+/// The same, and no window opens for it.
+#[cfg(windows)]
+fn alone(command: &mut Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
 }
 
 fn write(mut to: ChildStdin, words: &Receiver<ToSound>) {
@@ -116,31 +140,22 @@ fn write(mut to: ChildStdin, words: &Receiver<ToSound>) {
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use mm_sound::{Card, FromSound};
 
     use super::*;
 
     #[test]
     fn what_a_driver_prints_ends_nothing() {
-        let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("sound");
-        // No UTF-8, as of a driver that prints in the letters of its country.
-        let says = r#"printf '\363\377\n{"levels":[]}\n'"#;
-        std::fs::write(&program, format!("#!/bin/sh\n{says}\ncat > /dev/null\n")).unwrap();
-        let may_run = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&program, may_run).unwrap();
         let setup = Setup {
-            program,
-            set_up: folder.path().into(),
-            settings: folder.path().into(),
+            program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/prints.sh").into(),
+            set_up: "".into(),
+            settings: "".into(),
             plugins: Vec::new(),
             card: Card::Clock { hears: 0.0 },
             log: None,
         };
         let (events, said) = mpsc::channel();
-        let sound = Sound::start(&setup, 7, events).unwrap();
+        let mut sound = Sound::start(&setup, 7, events).unwrap();
         let next = || said.recv_timeout(Duration::from_secs(20)).unwrap();
         let word = next();
         assert!(matches!(word, Event::Said(7, FromSound::Levels(_))));

@@ -1549,6 +1549,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
  "wstack-keep",
  "wstack-log",
  "wstack-mixer",

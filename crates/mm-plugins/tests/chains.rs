@@ -1,4 +1,4 @@
-//! A chain of two plug-ins in a process of its own, opened and entered.
+//! Chains of plug-ins, each in a process of its own, opened and entered.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use astack_host::{DirectChain, Event};
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
 use mm_plugins::{PluginError, Plugins, enter, open};
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
     }
     // One after the other: each one starts a process.
     sound_goes_through_and_is_counted();
+    every_strip_has_its_own_chain();
     what_is_not_there_is_told();
     println!("ok");
     ExitCode::SUCCESS
@@ -115,6 +117,48 @@ fn sound_goes_through_and_is_counted() {
         problems[0].ends_with(" of 23 blocks went past them"),
         "{problems:?}"
     );
+}
+
+fn every_strip_has_its_own_chain() {
+    let folder = tempfile::tempdir().unwrap();
+    let voice = chain("astack-testplug");
+    let band = Chain {
+        strip: "band".to_owned(),
+        plugins: voice.plugins[..1].to_vec(),
+        ..voice.clone()
+    };
+    let chains = [voice, band];
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let files = [("astack-testplug".to_owned(), file)];
+    let plugins = open(&std::env::current_exe().unwrap(), &chains, &files, &site()).unwrap();
+    let mut inside = enter(&chains, &plugins.doors()).unwrap();
+    let mut play = |nth: usize, value: f64| {
+        let (sound, chain): (_, &mut DirectChain) = ([value; BLOCK], &mut inside[nth]);
+        chain.hand([&sound, &sound], [&[], &[]]);
+        let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+        chain.take([&mut left, &mut right], Instant::now() + LONG);
+        left[BLOCK - 1]
+    };
+    let heard = [(0, 0.1), (1, 0.4)].map(|(nth, wanted)| {
+        let heard = (0..20).map(|_| play(nth, 0.8)).last().unwrap();
+        (heard - wanted).abs() < 1e-6
+    });
+    assert_eq!(heard, [true; 2]);
+    // What happens to one of them is told of its strip.
+    play(1, CRASH);
+    let end = Instant::now() + LONG;
+    let crashed = loop {
+        let mut events = plugins
+            .events()
+            .map(|(strip, event)| (strip.to_owned(), event));
+        let is_crash = |event: &Event| matches!(event, Event::Failed { .. });
+        if let Some((strip, _)) = events.find(|(_, event)| is_crash(event)) {
+            break strip;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(crashed, "band");
 }
 
 fn what_is_not_there_is_told() {

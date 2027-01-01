@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use astack_host::{
-    Direct, DirectChain, Door, HostError, Keeper, Plugin, Room, RoomError, SavedState, Status,
+    Direct, DirectChain, Door, Event, HostError, Keeper, Plugin, Room, RoomError, SavedState,
+    Status,
 };
 use mm_mix::Chain;
 use mm_site::Site;
@@ -143,6 +144,14 @@ impl Plugins {
         self.0.iter().map(|kept| {
             let why = passed_by(&kept.keeper.status());
             (kept.strip.as_str(), kept.devices.as_slice(), why)
+        })
+    }
+
+    /// What happened since the last call, each with the strip it happened in.
+    pub fn events(&self) -> impl Iterator<Item = (&str, Event)> {
+        (self.0.iter()).flat_map(|kept| {
+            let events = kept.keeper.events();
+            events.map(|event| (kept.strip.as_str(), event))
         })
     }
 

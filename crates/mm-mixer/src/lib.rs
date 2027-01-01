@@ -7,6 +7,8 @@
 
 mod desk;
 mod due;
+mod input;
+mod kept;
 mod ramp;
 mod serve;
 mod server;
@@ -27,6 +29,7 @@ use tokio::sync::watch;
 use wstack_keep::{Found, Keep, Pace};
 use wstack_mixer::serve::Desk;
 
+pub use input::input;
 pub use serve::{KeyError, ServeError, keys};
 use server::{Event, Server};
 

@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dstack_asio::{RunState, Status};
+use dstack_asio::{Reason, RunState, Status};
 use mm_mix::{Controls, Mixer, Plan, PlanError};
 use mm_plugins::PluginError;
 use mm_site::{Site, SiteError};
@@ -22,6 +22,8 @@ const TAKES: Duration = Duration::from_millis(10);
 const LEVELS: u64 = 3;
 /// How often it is told at most that a number went up.
 const COUNTS: Duration = Duration::from_secs(1);
+/// So long a driver may take for one call. Opening a card takes seconds.
+const HANGS: Duration = Duration::from_secs(20);
 
 /// Why it ended by itself.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +41,9 @@ pub enum SoundError {
     /// Whoever starts it again gets a sound that is whole.
     #[error("the sound broke down in the card's thread")]
     Fault,
+    /// Only another process can open the card again.
+    #[error("the card's driver does not come back: {0}")]
+    Driver(String),
 }
 
 /// Plays what the first line says until `from` or `to` ends.
@@ -122,6 +127,9 @@ fn follow(
             continue;
         }
         tell(to, &FromSound::Levels(heard(&controls, site)))?;
+        if let Some(call) = played.hangs(HANGS) {
+            return Err(SoundError::Driver(format!("it hangs in {call}")));
+        }
         let now = stands(&played.status(), controls.broken())?;
         if (told.as_ref()).is_none_or(|(before, told)| is_news(told, &now, at - *before)) {
             tell(to, &FromSound::Now(now.clone()))?;
@@ -178,9 +186,12 @@ fn stands(status: &Status, broken: Vec<(String, u64)>) -> Result<Now, SoundError
     if status.faults > 0 {
         return Err(SoundError::Fault);
     }
+    if let Some(reason @ Reason::Parked) = &status.reason {
+        return Err(SoundError::Driver(reason.text()));
+    }
     Ok(Now {
         plays: status.state == RunState::Running,
-        because: status.reason.as_ref().map(dstack_asio::Reason::text),
+        because: status.reason.as_ref().map(Reason::text),
         late: status.late_callbacks,
         overloads: status.overloads,
         resets: status.resets,
@@ -196,7 +207,7 @@ mod tests {
     fn what_the_card_says_is_told() {
         let mut status = Status {
             state: RunState::Waiting,
-            reason: Some(dstack_asio::Reason::Stalled),
+            reason: Some(Reason::Stalled),
             late_callbacks: 1,
             overloads: 2,
             resets: 3,
@@ -204,7 +215,7 @@ mod tests {
         };
         let broken = vec![("voice".to_owned(), 4)];
         let now = stands(&status, broken.clone()).ok();
-        let because = Some(dstack_asio::Reason::Stalled.text());
+        let because = Some(Reason::Stalled.text());
         let wanted = Now {
             plays: false,
             because,
@@ -215,7 +226,7 @@ mod tests {
         };
         assert_eq!(now, Some(wanted));
         let parked = Status {
-            reason: Some(dstack_asio::Reason::Parked),
+            reason: Some(Reason::Parked),
             ..Status::default()
         };
         assert!(stands(&parked, Vec::new()).is_err());

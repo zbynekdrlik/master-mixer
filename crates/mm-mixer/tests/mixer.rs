@@ -727,7 +727,7 @@ async fn the_program_runs_until_it_is_ended_and_its_sound_ends_with_it() {
         let why = "their process is started again".to_owned();
         assert_eq!(state(&hand.state()), DeviceState::PassedBy(why));
         hand.until_heard(VOICE - 7.96, SILENCE).await;
-        assert!(says(r#"the plug-ins strip="voice" "#).contains("crashed"));
+        says(r#"the plug-ins strip="voice" event=crashed"#);
     }
     child.0.kill().unwrap();
     child.0.wait().unwrap();

@@ -11,11 +11,11 @@ use mm_settings::{Change, Settings, What};
 use mm_site::{Site, Tap};
 use mm_sound::{FromSound, Start, ToSound};
 use tokio::sync::mpsc::UnboundedReceiver;
-use wstack_keep::Keep;
 use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
 use wstack_mixer::{DeviceState, End, Loudness, Reason, Rule, Value, Write};
 
 use crate::due::{after, is_due};
+use crate::kept::Kept;
 use crate::ramp::Ramps;
 use crate::sound::Sound;
 use crate::{MixerError, Setup, desk, lock};
@@ -47,7 +47,7 @@ pub(crate) struct Server {
     set_up: String,
     site: Site,
     settings: Settings,
-    keep: Keep,
+    kept: Kept,
     plugins: Plugins,
     pub desk: Desk,
     /// The version of the list of strips.
@@ -57,6 +57,9 @@ pub(crate) struct Server {
     wanted: Vec<Tap>,
     pub events: Sender<Event>,
     pub child: Arc<Mutex<crate::Child>>,
+    /// How often the sound was started, and when the plug-ins are looked at again.
+    starts: u64,
+    look: Instant,
 }
 
 /// The child, or when there is one again.
@@ -103,7 +106,7 @@ impl Server {
             set_up,
             site,
             settings,
-            keep,
+            kept: Kept::new(keep)?,
             plugins,
             desk,
             list: 0,
@@ -111,6 +114,8 @@ impl Server {
             wanted: Vec::new(),
             events,
             child: Arc::default(),
+            starts: 0,
+            look: Instant::now(),
         };
         Ok((server.listed()?, jobs, queue))
     }
@@ -129,62 +134,62 @@ impl Server {
 
     pub fn run(mut self, queue: &Receiver<Event>) {
         let mut child = Child::Comes(Instant::now());
-        let mut look = Instant::now();
-        let mut starts = 0;
-        loop {
-            let now = Instant::now();
-            child = match child {
-                Child::Comes(at) if is_due(at) => {
-                    starts += 1;
-                    self.begin(starts)
+        while self.turn(&mut child, queue) {}
+        // First the settings: the sound may take its time to end, and whoever waits for
+        // this may not.
+        drop(self.kept);
+        drop(child);
+    }
+
+    /// Does what is due, and the next thing that somebody wants or says. At the end it
+    /// says no.
+    fn turn(&mut self, child: &mut Child, queue: &Receiver<Event>) -> bool {
+        if matches!(child, Child::Comes(at) if is_due(*at)) {
+            *child = self.begin();
+        }
+        self.move_faders(child, Instant::now());
+        if is_due(self.look) {
+            self.look = after(LOOK);
+            self.look_at_plugins();
+        }
+        let next = match child {
+            Child::Runs { speaks, .. } => *speaks,
+            Child::Comes(at) => *at,
+        };
+        let next = (self.ramps.due().into_iter()).fold(next.min(self.look), Instant::min);
+        match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            // Of one that was ended already.
+            Ok(Event::Said(from, _) | Event::Ended(from)) if from != self.starts => {}
+            Ok(Event::Job(job)) => self.work(job, child),
+            Ok(Event::Said(_, word)) => {
+                // It may have said that on its way out.
+                if let Child::Runs { speaks, .. } = child {
+                    *speaks = after(SILENT);
+                    self.heard(word);
                 }
+            }
+            Ok(Event::Ended(_)) => {
+                if let Child::Runs { sound, since, .. } = child {
+                    tracing::error!(how = sound.end(), "the sound ended and is started again");
+                    *child = self.ended(*since);
+                }
+            }
+            // Only now is nothing left that it said: this thread may have stood still.
+            Err(RecvTimeoutError::Timeout) => match child {
                 Child::Runs {
                     sound,
                     since,
                     speaks,
-                } if is_due(speaks) => {
+                } if is_due(*speaks) => {
                     tracing::error!("the sound says nothing any more and is started again");
                     sound.kill();
-                    self.ended(since)
+                    *child = self.ended(*since);
                 }
-                other => other,
-            };
-            self.move_faders(&child, now);
-            if is_due(look) {
-                look = after(LOOK);
-                self.look_at_plugins();
-            }
-            if self.keep.is_due(now) {
-                self.write();
-            }
-            let next = match &child {
-                Child::Runs { speaks, .. } => *speaks,
-                Child::Comes(at) => *at,
-            };
-            let others = [self.keep.due(), self.ramps.due()];
-            let next = (others.into_iter().flatten()).fold(next.min(look), Instant::min);
-            match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                // Of one that was ended already.
-                Ok(Event::Said(from, _) | Event::Ended(from)) if from != starts => {}
-                Ok(Event::Job(job)) => self.work(job, &child),
-                Ok(Event::Said(_, word)) => {
-                    if let Child::Runs { speaks, .. } = &mut child {
-                        *speaks = after(SILENT);
-                    }
-                    self.heard(word);
-                }
-                Ok(Event::Ended(_)) => {
-                    if let Child::Runs { sound, since, .. } = child {
-                        tracing::error!(how = sound.end(), "the sound ended and is started again");
-                        child = self.ended(since);
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => break,
-            }
+                _ => {}
+            },
+            Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return false,
         }
-        drop(child);
-        self.write();
+        true
     }
 
     fn work(&mut self, job: Job, child: &Child) {
@@ -233,7 +238,7 @@ impl Server {
         }
         if !changes.is_empty() {
             child.say(ToSound::Change(changes));
-            self.keep.changed(Instant::now());
+            self.kept.changed(&self.settings);
         }
         step.answered(each);
     }
@@ -281,11 +286,13 @@ impl Server {
         }
         if !changes.is_empty() {
             child.say(ToSound::Change(changes));
-            self.keep.changed(now);
+            self.kept.changed(&self.settings);
         }
     }
 
-    fn begin(&self, starts: u64) -> Child {
+    fn begin(&mut self) -> Child {
+        self.starts += 1;
+        let starts = self.starts;
         let start = Start {
             set_up: self.set_up.clone(),
             settings: self.settings.clone(),
@@ -361,6 +368,9 @@ impl Server {
     }
 
     fn look_at_plugins(&self) {
+        for (strip, event) in self.plugins.events() {
+            tracing::warn!(strip, %event, "the plug-ins");
+        }
         for (strip, devices, why) in self.plugins.passed_by() {
             let state = why.map_or(DeviceState::Runs, |why| DeviceState::PassedBy(why.into()));
             self.desk.now(strip, |now| {
@@ -370,12 +380,6 @@ impl Server {
                     }
                 }
             });
-        }
-    }
-
-    fn write(&mut self) {
-        if let Err(error) = self.keep.write(&self.settings, Instant::now()) {
-            tracing::error!(%error, "the settings were not written");
         }
     }
 }
@@ -408,7 +412,7 @@ mod tests {
             settings: folder.join("settings.json"),
             plugins: Vec::new(),
             card: mm_sound::Card::Clock { hears: 0.5 },
-            log: None,
+            log: Some(folder.to_owned()),
         }
     }
 
@@ -457,21 +461,66 @@ mod tests {
         assert!(server.settings.strips["voice"].muted);
     }
 
+    /// It says nothing. What is said to it comes into `heard` in the folder.
+    #[cfg(unix)]
+    const QUIET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/quiet.sh");
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sound_is_not_ended_for_a_server_that_stood_still() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(QUIET));
+        let (mut server, _jobs, queue) = Server::new(setup).unwrap();
+        let mut child = Child::Comes(Instant::now());
+        // It is long ago that it had to say something, and it did.
+        let stood_still = |child: &mut Child| match child {
+            Child::Runs { speaks, .. } => *speaks = Instant::now(),
+            Child::Comes(_) => panic!("it does not run"),
+        };
+        let said = Event::Said(1, FromSound::Levels(Vec::new()));
+        server.events.send(said).unwrap();
+        assert!(server.turn(&mut child, &queue));
+        stood_still(&mut child);
+        let said = Event::Said(1, FromSound::Levels(Vec::new()));
+        server.events.send(said).unwrap();
+        assert!(server.turn(&mut child, &queue));
+        let Child::Runs { speaks, .. } = &child else {
+            panic!("it was ended")
+        };
+        assert!(!is_due(*speaks) && *speaks <= after(SILENT));
+        stood_still(&mut child);
+        assert!(server.turn(&mut child, &queue));
+        assert!(matches!(child, Child::Comes(_)));
+        assert_eq!(lock(&server.child).process, None);
+    }
+
+    #[test]
+    fn only_one_that_ends_soon_is_waited_with() {
+        let folder = tempfile::tempdir().unwrap();
+        let (server, ..) = Server::new(setup(folder.path(), Path::new(""))).unwrap();
+        let comes = |ago| match server.ended(Instant::now().checked_sub(ago).unwrap()) {
+            Child::Comes(at) => is_due(at),
+            Child::Runs { .. } => panic!("it runs"),
+        };
+        assert!(comes(LIVED) && !comes(Duration::ZERO));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn what_one_says_that_was_ended_already_counts_no_more() {
-        use std::os::unix::fs::PermissionsExt;
-
         let folder = tempfile::tempdir().unwrap();
-        // It says nothing and ends with its input.
-        let program = folder.path().join("sound");
-        std::fs::write(&program, "#!/bin/sh\ncat > /dev/null\n").unwrap();
-        let may_run = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&program, may_run).unwrap();
-        let (server, _jobs, queue) = Server::new(setup(folder.path(), &program)).unwrap();
+        let setup = setup(folder.path(), Path::new(QUIET));
+        let (server, mut jobs, queue) = Server::new(setup).unwrap();
         let (events, child) = (server.events.clone(), Arc::clone(&server.child));
-        let mut seen = surface(&server.desk).await.seen();
+        let (surface, list) = (surface(&server.desk).await, server.list);
+        let mut seen = surface.seen();
         let thread = std::thread::spawn(move || server.run(&queue));
+        let asked = events.clone();
+        tokio::spawn(async move {
+            while let Some(job) = jobs.recv().await {
+                asked.send(Event::Job(job)).unwrap();
+            }
+        });
         let until = |process: bool, starts| {
             let end = Instant::now() + LONG;
             loop {
@@ -484,6 +533,25 @@ mod tests {
             }
         };
         until(true, 1);
+        // All that is set in one step is said in one word, so it is heard at once.
+        let writes = [Wanted::Mute(true), Wanted::Pan(0.5)].map(|what| Write {
+            strip: "voice".into(),
+            what,
+        });
+        let done = surface.set(list, "test", Rule::All, writes.into()).await;
+        assert!(done.is_ok());
+        let heard = folder.path().join("heard");
+        let end = Instant::now() + LONG;
+        let words = loop {
+            let words = std::fs::read_to_string(&heard).unwrap();
+            if words.lines().count() == 3 {
+                break words;
+            }
+            assert!(Instant::now() < end, "{words}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let word = serde_json::from_str(words.lines().last().unwrap()).unwrap();
+        assert!(matches!(word, ToSound::Change(changes) if changes.len() == 2));
         events.send(Event::Ended(0)).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         until(true, 1);

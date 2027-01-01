@@ -246,19 +246,28 @@ fn the_sound_of_a_place_is_passed_on_while_it_is_wanted() {
 
 #[test]
 fn levels_come_thirty_times_a_second_and_loudness_five() {
-    let took = |is_it: fn(&FromSound) -> bool, times: u32| {
-        let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
-        let it = |word| is_it(&word).then_some(());
-        played.until(it);
-        let began = Instant::now();
-        (0..times).for_each(|_| played.until(it));
-        began.elapsed() / times
+    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+    let places = vec!["voice@in".parse().unwrap()];
+    played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
+    // By the time of the sound itself, as this here may be held up.
+    let (mut levels, mut louds, mut first) = (0, 0, None);
+    let ms = loop {
+        match played.until(Some) {
+            FromSound::Heard(heard) => {
+                let ms = heard.first / 96;
+                let first = *first.get_or_insert(ms);
+                if ms >= first + 1000 {
+                    break ms - first;
+                }
+            }
+            FromSound::Levels(_) if first.is_some() => levels += 1,
+            FromSound::Loud(_) if first.is_some() => louds += 1,
+            _ => {}
+        }
     };
-    // It may be slower on a busy computer, but not quicker.
-    let levels = took(|word| matches!(word, FromSound::Levels(_)), 30);
-    assert!(levels >= Duration::from_millis(25), "{levels:?}");
-    let loudness = took(|word| matches!(word, FromSound::Loud(_)), 5);
-    assert!(loudness >= Duration::from_millis(150), "{loudness:?}");
+    // They may be fewer on a busy computer, but not more.
+    assert!((1..=ms / 30 + 2).contains(&levels), "{levels} in {ms}");
+    assert!((1..=ms / 200 + 2).contains(&louds), "{louds} in {ms}");
 }
 
 /// A pipe that breaks in this way at its second word.
