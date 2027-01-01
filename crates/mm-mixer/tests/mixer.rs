@@ -668,6 +668,10 @@ async fn a_sound_that_hangs_is_started_again() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
+    // Peaks may come a little before the word that it plays.
+    hall.hand
+        .until("it is ready", |state| state.mixer.ready)
+        .await;
     signal(hall.mixer.child().process.unwrap(), "-STOP");
     let gone = |state: &State| !state.mixer.ready;
     let state = hall.hand.until("it is not ready", gone).await;
