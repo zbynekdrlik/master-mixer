@@ -266,7 +266,7 @@ impl Server {
                 } = child
                 {
                     (*speaks, *is_late) = (after(SILENT), false);
-                    self.heard(word);
+                    self.heard(word, child);
                 }
             }
             Ok(Event::Ended(_)) => self.end(child),
@@ -310,10 +310,10 @@ impl Server {
             *child = Child::Comes(Instant::now());
         } else if was && !on {
             // The sound closes the outputs and releases the card, and then the plug-ins
-            // end.
+            // end. Those whose window is opened just now end when that is over.
             std::mem::replace(child, Child::Waits).finish();
             self.plugins = None;
-            self.plays.fail(OFF);
+            drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
             self.tell(Err(OFF.into()));
             self.tell_plugins(&off());
@@ -559,11 +559,11 @@ impl Server {
         }
         lock(&self.child).process = None;
         let why = "the sound ended and is started again";
-        self.plays.fail(why);
+        drop(self.plays.fail(why));
         self.tell(Err(why.into()));
     }
 
-    fn heard(&mut self, word: FromSound) {
+    fn heard(&mut self, word: FromSound, child: &Child) {
         match word {
             FromSound::Levels(levels) => {
                 self.desk.peaks(self.list, &desk::peaks(&levels));
@@ -589,6 +589,12 @@ impl Server {
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
                 let because = now.because.unwrap_or_else(|| "the card is opened".into());
+                // Else what it has of them would be heard whenever the card is back.
+                if !now.plays {
+                    for stop in self.plays.fail(&because) {
+                        child.say(stop);
+                    }
+                }
                 self.tell(now.plays.then_some(()).ok_or(because));
             }
         }

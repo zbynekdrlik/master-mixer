@@ -9,7 +9,6 @@ use axum::response::{IntoResponse, Response};
 use mm_plugins::Editor;
 use serde::Deserialize;
 use tokio::sync::oneshot;
-use tokio::task::spawn_blocking;
 
 use crate::serve::gone;
 use crate::server::Event;
@@ -47,7 +46,10 @@ pub(crate) async fn work(events: &Sender<Event>, which: Which, opens: bool) -> R
         }
         Err(_) => return gone(),
     };
-    let done = spawn_blocking(move || editor.show(opens));
+    // In a thread of its own: the program waits for those of its runtime when it ends, and
+    // not for this one.
+    let (to, done) = oneshot::channel();
+    std::thread::spawn(move || to.send(editor.show(opens)));
     match done.await {
         Ok(Ok(window)) => {
             tracing::info!(?which, ?window, "a plug-in's window");

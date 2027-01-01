@@ -89,8 +89,9 @@ pub struct Playhead {
     pub strip: String,
     /// The number of its [`ToSound::Play`].
     pub play: u64,
-    /// So many frames of it were heard.
-    pub frames: u64,
+    /// So many frames of it were heard. None: there was no room for what came, and it
+    /// plays no more.
+    pub frames: Option<u64>,
 }
 
 /// In LUFS, over the last three seconds. None is silence.

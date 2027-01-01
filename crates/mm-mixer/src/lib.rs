@@ -6,7 +6,8 @@
 //! again.
 //!
 //! It is off until somebody switches it on, and stays as it was switched. While it is
-//! off it answers surfaces and has neither the card nor a plug-in.
+//! off it answers surfaces and has neither the card nor a plug-in, but for one whose window
+//! was being opened: that one ends as soon as it is open.
 
 mod computer;
 mod desk;

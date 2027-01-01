@@ -194,7 +194,7 @@ fn asked(controls: &mut Controls, listening: &mut Listening, ways: &mut Ways, li
             Ok(())
         }
         Ok(ToSound::Play { strip, play }) => ways.players.play(controls, &strip, play),
-        Ok(ToSound::Feed { strip, samples }) => Players::feed(controls, &strip, &samples),
+        Ok(ToSound::Feed { strip, samples }) => ways.players.feed(controls, &strip, &samples),
         Ok(ToSound::Stop { strip }) => ways.players.stop(controls, &strip),
         Ok(ToSound::Start(_)) => Err("it plays already".to_owned()),
         Err(error) => Err(error.to_string()),

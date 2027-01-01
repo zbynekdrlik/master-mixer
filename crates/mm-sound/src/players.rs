@@ -16,6 +16,8 @@ struct Player {
     play: u64,
     /// The first frame of it in the strip's feed.
     from: u64,
+    /// There was no room for what came.
+    is_lost: bool,
 }
 
 impl Players {
@@ -27,27 +29,38 @@ impl Players {
         let from = feed.written();
         let begun = controls.graph.change().play(id, from).give();
         begun.map_err(|error| error.to_string())?;
-        self.0.insert(strip.to_owned(), Player { play, from });
+        let player = Player {
+            play,
+            from,
+            is_lost: false,
+        };
+        self.0.insert(strip.to_owned(), player);
         Ok(())
     }
 
     /// Left and right in turn.
-    pub fn feed(controls: &mut Controls, strip: &str, samples: &[f32]) -> Result<(), String> {
+    pub fn feed(
+        &mut self,
+        controls: &mut Controls,
+        strip: &str,
+        samples: &[f32],
+    ) -> Result<(), String> {
         let feed = controls.feeds.get_mut(strip).ok_or("it is no player")?;
+        let player = self.0.get_mut(strip).ok_or("nobody plays there")?;
         let (frames, _) = samples.as_chunks();
-        // The server is never as far ahead as there is room.
-        let has_room = frames.iter().all(|frame| feed.write(*frame));
-        has_room
-            .then_some(())
-            .ok_or("there is no room for it".into())
+        // There is, as long as blocks are played: the server is not that far ahead.
+        if player.is_lost || frames.iter().all(|frame| feed.write(*frame)) {
+            return Ok(());
+        }
+        player.is_lost = true;
+        tracing::error!(strip, "there is no room for what is played");
+        quiet(controls, strip)
     }
 
     /// Quiet, without a click.
     pub fn stop(&mut self, controls: &mut Controls, strip: &str) -> Result<(), String> {
         self.0.remove(strip);
-        let id = controls.strip(strip).ok_or("it is not there")?;
-        let stopped = controls.graph.change().stop(id).give();
-        stopped.map_err(|error| error.to_string())
+        quiet(controls, strip)
     }
 
     /// How far each one is.
@@ -58,11 +71,17 @@ impl Players {
                 strip: strip.clone(),
                 play: player.play,
                 // What was before may be passed over still.
-                frames: next.saturating_sub(player.from),
+                frames: (!player.is_lost).then(|| next.saturating_sub(player.from)),
             })
         });
         all.collect()
     }
+}
+
+fn quiet(controls: &mut Controls, strip: &str) -> Result<(), String> {
+    let id = controls.strip(strip).ok_or("it is not there")?;
+    let stopped = controls.graph.change().stop(id).give();
+    stopped.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -89,7 +108,7 @@ mod tests {
 
         fn feed(&mut self, frames: usize, value: f32) {
             let sound = [value, value / 2.0].repeat(frames);
-            Players::feed(&mut self.0.controls, "song", &sound).unwrap();
+            self.1.feed(&mut self.0.controls, "song", &sound).unwrap();
         }
 
         fn heard(&self) -> (u64, u64) {
@@ -98,7 +117,7 @@ mod tests {
                 panic!("{heard:?}")
             };
             assert_eq!(song.strip, "song");
-            (song.play, song.frames)
+            (song.play, song.frames.unwrap())
         }
 
         /// How loud the last block is, after some that do not count.
@@ -152,11 +171,35 @@ mod tests {
         let mut played = by_hand::Played::new(1);
         let mut players = Players::default();
         assert!(players.play(&mut played.controls, "s1", 1).is_err());
-        assert!(Players::feed(&mut played.controls, "s1", &[0.0; 2]).is_err());
+        assert!(players.feed(&mut played.controls, "s1", &[0.0; 2]).is_err());
         assert!(players.stop(&mut played.controls, "nobody").is_err());
         let mut song = Song::new();
-        song.feed(2 * 96_000, 0.0);
-        let full = Players::feed(&mut song.0.controls, "song", &[0.0; 2]);
-        assert_eq!(full.unwrap_err(), "there is no room for it");
+        let nobody = song.1.feed(&mut song.0.controls, "song", &[0.0; 2]);
+        assert_eq!(nobody.unwrap_err(), "nobody plays there");
+    }
+
+    #[test]
+    fn one_that_found_no_room_is_lost_and_the_next_one_is_not() {
+        let mut song = Song::new();
+        song.play(1);
+        // As much as there is room for, and then one frame too many.
+        song.feed(2 * 96_000, 0.5);
+        assert_eq!(song.heard(), (1, 0));
+        song.feed(1, 0.5);
+        let lost = Playhead {
+            strip: "song".into(),
+            play: 1,
+            frames: None,
+        };
+        assert_eq!(song.1.heard(&song.0.controls), [lost]);
+        // It is quiet, and what comes of it still is no error.
+        song.feed(1, 0.5);
+        assert_eq!(song.level(), [0.0; 2]);
+        song.1.stop(&mut song.0.controls, "song").unwrap();
+        song.play(2);
+        song.0.pass(8);
+        song.feed(12_800, 0.1);
+        assert!((song.level()[0] - 0.1).abs() < 1e-6);
+        assert_eq!(song.heard().0, 2);
     }
 }

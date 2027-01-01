@@ -5,7 +5,7 @@
 mod switch;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use astack_host::{
@@ -45,7 +45,11 @@ pub enum PluginError {
 }
 
 /// Looks after the chains; without it they end.
-pub struct Plugins(Vec<Kept>);
+pub struct Plugins {
+    all: Vec<Kept>,
+    /// It is gone when these are.
+    here: Arc<()>,
+}
 
 struct Kept {
     /// What the chain is called.
@@ -69,21 +73,28 @@ pub struct Window {
 pub struct Editor {
     keeper: Arc<Keeper>,
     place: usize,
+    here: Weak<()>,
 }
 
 impl Editor {
     /// Opens its window, or finds the one that is open, and closes those of the other
-    /// plug-ins of its chain. Making one takes seconds. Or closes it.
+    /// plug-ins of its chain. Or closes it. Opening takes seconds, and up to a minute when
+    /// the plug-in hangs; nobody looks after its chain meanwhile (zbynekdrlik/astack#44).
     ///
     /// # Errors
     ///
-    /// Fails while the plug-ins do not run, for one without a window, and where there is
-    /// no desktop.
+    /// Fails while the plug-ins do not run or when they were ended meanwhile, for one
+    /// without a window, and where there is no desktop.
     pub fn show(&self, is_open: bool) -> Result<Option<Window>, HostError> {
         if !is_open {
             return self.keeper.close_window(self.place).map(|()| None);
         }
-        let opened = self.keeper.open_window(self.place)?;
+        let opened = self.keeper.open_window(self.place);
+        // With this, the window goes too.
+        if self.here.strong_count() == 0 {
+            return Err(HostError::Down);
+        }
+        let opened = opened?;
         Ok(Some(Window {
             handle: opened.handle,
             process: opened.process,
@@ -161,7 +172,10 @@ pub fn open(
             switches: switches.map_err(PluginError::Thread)?,
         })
     });
-    Ok(Plugins(kept.collect::<Result<_, _>>()?))
+    Ok(Plugins {
+        all: kept.collect::<Result<_, _>>()?,
+        here: Arc::default(),
+    })
 }
 
 /// Where a chain is computed.
@@ -193,12 +207,12 @@ pub fn enter(chains: &[Chain], doors: &[Door]) -> Result<Vec<DirectChain>, Plugi
 impl Plugins {
     #[must_use]
     pub fn doors(&self) -> Vec<Door> {
-        self.0.iter().map(|kept| kept.door.clone()).collect()
+        self.all.iter().map(|kept| kept.door.clone()).collect()
     }
 
     /// Of each chain its strip, and the plug-ins as they call themselves.
     pub fn names(&self) -> impl Iterator<Item = (&str, &[String])> {
-        (self.0.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
+        (self.all.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
     }
 
     /// Whether a plug-in is heard from now on. It goes on working while it is not.
@@ -212,13 +226,16 @@ impl Plugins {
     #[must_use]
     pub fn editor(&self, strip: &str, device: &str) -> Option<Editor> {
         let (kept, place) = self.find(strip, device)?;
-        let keeper = Arc::clone(&kept.keeper);
-        Some(Editor { keeper, place })
+        Some(Editor {
+            keeper: Arc::clone(&kept.keeper),
+            place,
+            here: Arc::downgrade(&self.here),
+        })
     }
 
     /// The chain with this plug-in, and which one of it that is.
     fn find(&self, strip: &str, device: &str) -> Option<(&Kept, usize)> {
-        let mut of = self.0.iter().filter(|kept| kept.strip == strip);
+        let mut of = self.all.iter().filter(|kept| kept.strip == strip);
         of.find_map(|kept| {
             let place = kept.devices.iter().position(|id| id == device)?;
             Some((kept, place))
@@ -227,7 +244,7 @@ impl Plugins {
 
     /// What became of each chain since the last call.
     pub fn look(&self) -> impl Iterator<Item = Look<'_>> {
-        self.0.iter().map(|kept| {
+        self.all.iter().map(|kept| {
             let events: Vec<Event> = kept.keeper.events().collect();
             Look {
                 strip: &kept.strip,
@@ -241,7 +258,7 @@ impl Plugins {
     /// The chains through which not every one of `blocks` went.
     #[must_use]
     pub fn problems(&self, blocks: u64) -> Vec<String> {
-        let problems = self.0.iter().filter_map(|Kept { name, keeper, .. }| {
+        let problems = self.all.iter().filter_map(|Kept { name, keeper, .. }| {
             let look = || {
                 let past = past(&keeper.status(), blocks);
                 if past.is_none() {
@@ -263,9 +280,9 @@ impl Drop for Plugins {
     /// The chains end. Where one is switched whose start hangs, its thread has it until
     /// that start is given up, and nobody waits so long.
     fn drop(&mut self) {
-        self.0.iter_mut().for_each(|kept| kept.switches.end());
+        self.all.iter_mut().for_each(|kept| kept.switches.end());
         let hangs = (0..ENDS).all(|_| {
-            let is_busy = self.0.iter().any(|kept| kept.switches.is_busy());
+            let is_busy = self.all.iter().any(|kept| kept.switches.is_busy());
             if is_busy {
                 std::thread::sleep(LOOK);
             }

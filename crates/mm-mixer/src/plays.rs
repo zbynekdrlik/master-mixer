@@ -14,17 +14,20 @@ use crate::due::Beat;
 const STEP: Duration = Duration::from_millis(20);
 /// So long after the last of its sound a surface that sends no more loses the strip.
 const LATE: Duration = Duration::from_secs(2);
+/// 12 dB more than a card can play, which a recording may have. What is louder has its
+/// numbers in another scale, and no fader would be low enough for it.
+const LOUDEST: f32 = 4.0;
 
 struct Playing {
     feed: Feed,
-    /// The sound knows it by this number.
-    play: u64,
     way: Way,
 }
 
 /// How far one is.
 #[derive(Default)]
 struct Way {
+    /// The sound knows it by this number.
+    play: u64,
     /// The number that the surface gives its first frame, once that came.
     first: Option<u64>,
     /// How many frames went to the sound, and how many of them were heard.
@@ -32,24 +35,37 @@ struct Way {
     heard: u64,
     /// Since when nothing of it is left.
     dry: Option<Instant>,
+    /// The sound had no room for it.
+    is_lost: bool,
 }
 
 /// What comes of a look at one.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Goes {
     On,
     /// The surface knows it already, or hears it when its feed is dropped.
     Ended,
-    Late,
+    /// We end it, and the surface is told so.
+    Fails(PlayEnd),
+}
+
+fn failed<T>(why: &str) -> (Vec<T>, Goes) {
+    (Vec::new(), Goes::Fails(PlayEnd::Failed(why.to_owned())))
 }
 
 impl Way {
     /// Takes what came meanwhile, left and right in turn.
     fn take(&mut self, next: impl Fn() -> Fed, now: Instant) -> (Vec<f32>, Goes) {
+        if self.is_lost {
+            return failed("the sound had no room for it");
+        }
         let mut samples = Vec::new();
         let end = loop {
             match next() {
                 Fed::Sound(sound) => {
+                    if sound.samples.iter().any(|sample| sample.abs() > LOUDEST) {
+                        return failed("it is louder than sound can be");
+                    }
                     self.first.get_or_insert(sound.first);
                     self.sent += sound.samples.len() as u64 / 2;
                     samples.extend(sound.samples);
@@ -68,17 +84,22 @@ impl Way {
         let goes = match end {
             Some(PlayEnd::Finished) if !is_dry => Goes::On,
             Some(_) => Goes::Ended,
-            None if self.dry.is_some_and(|since| now >= since + LATE) => Goes::Late,
+            None if self.dry.is_some_and(|since| now >= since + LATE) => Goes::Fails(PlayEnd::Late),
             None => Goes::On,
         };
         (samples, goes)
     }
 
-    /// So many frames were heard. Comes back with the number of the next one as the
-    /// surface counts, which is not known before its first one came.
-    fn heard(&mut self, frames: u64) -> Option<u64> {
-        self.heard = frames;
-        self.first.map(|first| first + frames)
+    /// The sound says how far it is. Comes back with the number of the frame that is
+    /// heard next as the surface counts, which is not known before its first one came.
+    fn heard(&mut self, head: &Playhead) -> Option<u64> {
+        // That of one before it, which is over.
+        if head.play != self.play {
+            return None;
+        }
+        self.is_lost = head.frames.is_none();
+        self.heard = head.frames?;
+        self.first.map(|first| first + self.heard)
     }
 }
 
@@ -96,15 +117,16 @@ impl Plays {
         let (strip, play) = (step.wanted().strip.clone(), self.number());
         let playing = Playing {
             feed: step.started(),
-            play,
-            way: Way::default(),
+            way: Way {
+                play,
+                ..Way::default()
+            },
         };
         self.all.insert(strip.clone(), playing);
         self.beat.begin(now);
         ToSound::Play { strip, play }
     }
 
-    /// What the sound says of one that is over is not taken for the next one's.
     fn number(&mut self) -> u64 {
         self.begun += 1;
         self.begun
@@ -130,9 +152,9 @@ impl Plays {
                 }
                 continue;
             }
-            if goes == Goes::Late {
-                tracing::warn!(strip, "a surface sends no sound any more");
-                playing.feed.end(PlayEnd::Late);
+            if let Goes::Fails(end) = goes {
+                tracing::warn!(strip, ?end, "what a surface plays is ended");
+                playing.feed.end(end);
             }
             words.push(ToSound::Stop { strip });
         }
@@ -142,20 +164,23 @@ impl Plays {
     /// The sound says how far they are. One of them may be over already.
     pub fn heard(&mut self, all: &[Playhead]) {
         for head in all {
-            let playing = self.all.get_mut(&head.strip);
-            if let Some(playing) = playing.filter(|playing| playing.play == head.play)
-                && let Some(place) = playing.way.heard(head.frames)
+            if let Some(playing) = self.all.get_mut(&head.strip)
+                && let Some(place) = playing.way.heard(head)
             {
                 playing.feed.heard(place);
             }
         }
     }
 
-    /// The sound is gone, and with it what it had of them.
-    pub fn fail(&mut self, why: &str) {
-        for playing in std::mem::take(&mut self.all).into_values() {
+    /// Nothing is heard any more. Comes back with what the sound has to know, if there
+    /// is one still.
+    pub fn fail(&mut self, why: &str) -> Vec<ToSound> {
+        let all = std::mem::take(&mut self.all).into_iter();
+        let stops = all.map(|(strip, playing)| {
             playing.feed.end(PlayEnd::Failed(why.to_owned()));
-        }
+            ToSound::Stop { strip }
+        });
+        stops.collect()
     }
 }
 
@@ -175,6 +200,15 @@ mod tests {
             first,
             samples: samples.to_vec(),
         })
+    }
+
+    fn head(play: u64, frames: Option<u64>) -> Playhead {
+        let strip = "song".into();
+        Playhead {
+            strip,
+            play,
+            frames,
+        }
     }
 
     /// What `way` makes of these, which are followed by `last` for ever.
@@ -205,9 +239,9 @@ mod tests {
         let all = Fed::End(PlayEnd::Finished);
         let (samples, goes) = take(&mut way, vec![sound(0, &[0.1; 4])], &all, now);
         assert_eq!((samples.len(), goes), (4, Goes::On));
-        way.heard = 1;
+        way.heard(&head(0, Some(1)));
         assert_eq!(take(&mut way, vec![], &all, now + LATE).1, Goes::On);
-        way.heard = 2;
+        way.heard(&head(0, Some(2)));
         assert_eq!(take(&mut way, vec![], &all, now + LATE).1, Goes::Ended);
     }
 
@@ -215,9 +249,29 @@ mod tests {
     fn a_surface_hears_of_its_place_when_it_is_known() {
         let (mut way, now) = (Way::default(), Instant::now());
         // Else it would be further ahead than it may be, and lose the strip.
-        assert_eq!(way.heard(0), None);
+        assert_eq!(way.heard(&head(0, Some(0))), None);
         take(&mut way, vec![sound(100, &[0.1; 4])], &Fed::Nothing, now);
-        assert_eq!(way.heard(1), Some(101));
+        assert_eq!(way.heard(&head(0, Some(1))), Some(101));
+        // Of one that is over and was further on. It neither ends this one nor tells it.
+        assert_eq!(way.heard(&head(7, Some(2))), None);
+        assert_eq!(way.heard(&head(7, None)), None);
+        assert_eq!((way.heard, way.is_lost), (1, false));
+    }
+
+    #[test]
+    fn what_cannot_be_played_ends_it_and_nothing_of_it_is_heard() {
+        let (mut way, now) = (Way::default(), Instant::now());
+        let loudest = vec![sound(0, &[LOUDEST, -LOUDEST])];
+        assert_eq!(take(&mut way, loudest, &Fed::Nothing, now).1, Goes::On);
+        for louder in [4.1, -4.1] {
+            let fed = vec![sound(1, &[0.1; 2]), sound(2, &[0.1, louder])];
+            let ended = take(&mut Way::default(), fed, &Fed::Nothing, now);
+            assert_eq!(ended, failed("it is louder than sound can be"));
+        }
+        assert_eq!(way.heard(&head(0, None)), None);
+        let fed = vec![sound(1, &[0.1; 2])];
+        let ended = take(&mut way, fed, &Fed::Nothing, now);
+        assert_eq!(ended, failed("the sound had no room for it"));
     }
 
     #[test]
@@ -246,9 +300,9 @@ mod tests {
         // It sends again, and has the whole time again once that was heard.
         assert_eq!(look(&mut way, vec![sound(0, &[0.1; 4])], 1999), Goes::On);
         assert_eq!(look(&mut way, vec![], 9000), Goes::On);
-        way.heard = 2;
+        way.heard(&head(0, Some(2)));
         assert_eq!(look(&mut way, vec![], 9000), Goes::On);
         assert_eq!(look(&mut way, vec![], 10_999), Goes::On);
-        assert_eq!(look(&mut way, vec![], 11_000), Goes::Late);
+        assert_eq!(look(&mut way, vec![], 11_000), Goes::Fails(PlayEnd::Late));
     }
 }
