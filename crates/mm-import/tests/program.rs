@@ -257,6 +257,21 @@ fn what_a_macro_moves_is_told_also_when_it_says_it_is_off() {
     }
 }
 
+/// A device of Max in a rack, which sends its sound on by a way of its own.
+fn max(rack_on: &str, on: &str) -> String {
+    let max = format!(
+        "<Devices><MxDeviceAudioEffect><On><Manual Value=\"{on}\" /></On>\
+         <PatchSlot><Value><MxPatchRef><FileRef>\
+         <RelativePath Value=\"Some/Folder/Audio Sender.amxd\" />\
+         </FileRef></MxPatchRef></Value></PatchSlot></MxDeviceAudioEffect></Devices>"
+    );
+    let chain = chain("Here", "false").replace("<Devices />", &max);
+    format!(
+        "<Devices><AudioEffectGroupDevice><On><Manual Value=\"{rack_on}\" /></On>\
+         <Branches>{chain}</Branches></AudioEffectGroupDevice></Devices>"
+    )
+}
+
 #[test]
 fn a_track_that_is_left_out_and_open_is_told() {
     let (one, two) = SET.split_at(SET.find("<AudioTrack Id=\"6\">").unwrap());
@@ -265,12 +280,33 @@ fn a_track_that_is_left_out_and_open_is_told() {
         r#"<Speaker><Manual Value="true" />"#,
     );
     let plays = open.replace("AudioOut/None", "AudioOut/External/S0");
+    let two = two.to_owned();
     for (name, two, told) in [
-        ("silent", open, "left out: tracks 1: comes later"),
+        ("silent", open.clone(), "left out: tracks 1: comes later"),
         (
             "open",
-            plays,
-            "left out, and it is open in this copy: tracks 1: comes later",
+            plays.clone(),
+            "left out: tracks 1: comes later. In this copy it is open",
+        ),
+        (
+            "max",
+            two.replace("<Devices />", &max("true", "true")),
+            "left out: tracks 1: comes later. In this copy Audio Sender.amxd is on in it",
+        ),
+        (
+            "both",
+            plays.replace("<Devices />", &max("true", "true")),
+            "left out: tracks 1: comes later. In this copy it is open, Audio Sender.amxd is on in it",
+        ),
+        (
+            "max-off",
+            two.replace("<Devices />", &max("true", "false")),
+            "left out: tracks 1: comes later",
+        ),
+        (
+            "max-in-a-rack-that-is-off",
+            two.replace("<Devices />", &max("false", "true")),
+            "left out: tracks 1: comes later",
         ),
     ] {
         let output = call_with(name, &format!("{one}{two}"), SITE, LATER);

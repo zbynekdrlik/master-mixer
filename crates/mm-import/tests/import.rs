@@ -558,12 +558,14 @@ fn what_is_open_can_be_heard() {
     assert!(!open(&|set| (sends(set), down(set)).1));
     assert!(!open(&|set| (plays(set), muted(set)).1));
     assert!(!open(&|set| (sends(set), muted(set)).1));
-    // What is sent before the fader goes out also with the fader down.
-    assert!(open(&|set| {
-        sends(set);
-        down(set);
-        set.sends_before_fader = vec![true];
-    }));
+    // What is sent before the fader goes out also with the fader down, and muted.
+    for closed in [down, muted] {
+        assert!(open(&|set| {
+            sends(set);
+            closed(set);
+            set.sends_before_fader = vec![true];
+        }));
+    }
 }
 
 #[test]
