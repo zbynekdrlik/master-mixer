@@ -1,0 +1,25 @@
+[package]
+name = "mm-sound"
+description = "The process with the card: it plays the mixer and does nothing else"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-graph.workspace = true
+astack-host.workspace = true
+dstack-asio = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.7.4" }
+mm-mix = { path = "../mm-mix" }
+mm-plugins = { path = "../mm-plugins" }
+mm-settings = { path = "../mm-settings" }
+mm-site = { path = "../mm-site" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"

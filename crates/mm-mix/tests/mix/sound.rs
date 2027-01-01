@@ -306,6 +306,10 @@ fn the_pilot_is_a_tone_without_a_break() {
     let mut sound = vec![0.0; 3 * 96_000];
     for block in sound.chunks_mut(1000 + 1) {
         pilot.play(block);
+        // On its other channel it is the same.
+        let mut other = vec![0.0; block.len()];
+        pilot.again(&mut other);
+        assert_eq!(block, other);
     }
     let step = std::f64::consts::TAU * 440.0 / 96_000.0;
     for (frame, sample) in sound.iter().enumerate() {

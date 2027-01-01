@@ -1,0 +1,339 @@
+//! The mixer as the card calls it.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use astack_graph::StripId;
+use dstack_asio::{Block, Channels, Inputs, Opened, Process};
+use mm_mix::{Controls, Sound};
+use mm_site::{Site, Source};
+
+/// So long everything is silent after the start and then opens. Our own devices
+/// begin switched on and glide to how they are set, and one that is off may be many
+/// decibels too loud on its way.
+const SHUT_MS: u64 = 10;
+const OPENS_MS: u64 = 5;
+/// When the last plug-ins have to be back, as a part of a block's time, and how much
+/// of it each wave behind another one has.
+const LAST: f64 = 0.85;
+const WAVE: f64 = 0.2;
+
+/// Where the sound is while no card plays it.
+pub(crate) type Home = Arc<Mutex<Option<Sound>>>;
+
+fn lock(home: &Home) -> MutexGuard<'_, Option<Sound>> {
+    home.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Which channels of the card the mixer has, counted from 0, and which strip hears
+/// which of them.
+#[derive(Clone)]
+pub(crate) struct Cables {
+    pub channels: Channels,
+    /// Left and right, by their place in `channels`.
+    strips: Vec<(StripId, [usize; 2])>,
+}
+
+impl Cables {
+    pub fn new(site: &Site, sound: &Sound, controls: &Controls) -> Self {
+        let mut inputs: Vec<u32> = Vec::new();
+        let mut strips = Vec::new();
+        for strip in &site.strips {
+            let (Source::Card(card), Some(id)) = (&strip.source, controls.strip(&strip.id)) else {
+                continue;
+            };
+            // Two strips may hear the same channel, and the card is asked for it once.
+            let mut place = |channel: &u16| {
+                let channel = u32::from(*channel) - 1;
+                let known = inputs.iter().position(|input| *input == channel);
+                known.unwrap_or_else(|| {
+                    inputs.push(channel);
+                    inputs.len() - 1
+                })
+            };
+            if let (Some(left), Some(right)) = (card.first(), card.last()) {
+                strips.push((id, [place(left), place(right)]));
+            }
+        }
+        let pilot = sound.pilot.iter().flat_map(|pilot| pilot.card.iter());
+        let outputs = (sound.channels.iter().map(|channel| &channel.card)).chain(pilot);
+        Self {
+            channels: Channels {
+                inputs: Inputs::Exact(inputs),
+                outputs: outputs.map(|channel| u32::from(*channel) - 1).collect(),
+            },
+            strips,
+        }
+    }
+}
+
+/// The sound on its way out of a card. It goes home when the card is closed.
+pub(crate) struct Hall {
+    sound: Option<Sound>,
+    home: Home,
+    cables: Cables,
+    /// Until when each wave of plug-ins is waited for, from a block's beginning.
+    waits: Vec<Duration>,
+    until: Vec<Instant>,
+    /// The time of the next block, in frames.
+    start: u64,
+    /// How many frames were played since the start, and when it opens.
+    played: u64,
+    shut: u64,
+    opens: u64,
+}
+
+impl Hall {
+    /// Takes the sound from home, for a card that was opened so.
+    pub fn leave(home: &Home, cables: &Cables, site: &Site, card: &Opened) -> Result<Self, String> {
+        let has = (card.rate.round() as u32, card.buffer_frames as usize);
+        if has != (site.rate, site.block) {
+            return Err(format!(
+                "the card has blocks of {} at {} Hz, and the mixer is made for {} at {}",
+                has.1, has.0, site.block, site.rate
+            ));
+        }
+        let sound = lock(home).take().ok_or("another card has the sound")?;
+        let block = site.block as f64 / f64::from(site.rate);
+        let waits = waits(sound.engine.waves(), block);
+        Ok(Self {
+            until: Vec::with_capacity(waits.len()),
+            sound: Some(sound),
+            home: Arc::clone(home),
+            cables: cables.clone(),
+            waits,
+            start: 0,
+            played: 0,
+            shut: u64::from(site.rate) * SHUT_MS / 1000,
+            opens: u64::from(site.rate) * OPENS_MS / 1000,
+        })
+    }
+
+    /// How far it is open at a frame since the start.
+    fn is_open(&self, frame: u64) -> f64 {
+        let opening = frame.saturating_sub(self.shut).min(self.opens);
+        opening as f64 / self.opens as f64
+    }
+}
+
+fn waits(waves: usize, block: f64) -> Vec<Duration> {
+    let behind = (0..waves).rev();
+    let part = behind.map(|behind| (LAST - WAVE * behind as f64).max(0.0));
+    part.map(|part| Duration::from_secs_f64(part * block))
+        .collect()
+}
+
+impl Process for Hall {
+    fn process(&mut self, block: &mut Block<'_>) {
+        let now = Instant::now();
+        self.until.clear();
+        self.until.extend(self.waits.iter().map(|wait| now + *wait));
+        let frames = block.frames();
+        let Some(sound) = &mut self.sound else {
+            return block.zero_outputs();
+        };
+        for (strip, [left, right]) in &self.cables.strips {
+            let [to_left, to_right] = sound.engine.input(*strip, frames);
+            to_left.copy_from_slice(block.input(*left));
+            to_right.copy_from_slice(block.input(*right));
+        }
+        sound.engine.process(self.start, frames, &self.until);
+        self.start += frames as u64;
+        for (nth, channel) in sound.channels.iter().enumerate() {
+            channel.read(&sound.engine, block.output(nth));
+        }
+        let first = sound.channels.len();
+        if let Some(pilot) = &mut sound.pilot {
+            pilot.play(block.output(first));
+            for nth in first + 1..first + pilot.card.len() {
+                pilot.again(block.output(nth));
+            }
+        }
+        let played = self.played;
+        self.played += frames as u64;
+        if played < self.shut + self.opens {
+            for nth in 0..block.outputs() {
+                for (frame, sample) in (played..).zip(block.output(nth)) {
+                    *sample *= self.is_open(frame);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Hall {
+    fn drop(&mut self) {
+        *lock(&self.home) = self.sound.take();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use dstack_asio::Sample;
+    use mm_mix::{Mixer, Plan};
+    use mm_settings::{Settings, StripSettings};
+
+    use super::*;
+
+    const BLOCK: usize = 128;
+
+    fn site() -> Site {
+        Site::parse(
+            r#"
+            name = "Test"
+            rate = 96000
+            block = 128
+            pilot = [7, 8]
+
+            [[strip]]
+            id = "voice"
+            name = "Voice"
+            kind = "input"
+            card = [4]
+
+            [[strip]]
+            id = "band"
+            name = "Band"
+            kind = "input"
+            card = [2, 4]
+
+            [[output]]
+            name = "Band"
+            card = [5, 6]
+            from = "band@after-mute"
+
+            [[output]]
+            name = "Voice"
+            card = [3]
+            from = "voice@after-mute"
+            "#,
+        )
+        .unwrap()
+    }
+
+    fn opened(cables: &Cables) -> Opened {
+        let Inputs::Exact(inputs) = cables.channels.inputs.clone() else {
+            unreachable!("it asks for each")
+        };
+        Opened {
+            rate: 96_000.0,
+            buffer_frames: BLOCK as u32,
+            driver_inputs: 8,
+            driver_outputs: 8,
+            inputs,
+            outputs: cables.channels.outputs.clone(),
+            input_sample: Some(Sample::Float32),
+            output_sample: Sample::Float32,
+        }
+    }
+
+    fn start() -> (Site, Home, Cables) {
+        let site = site();
+        let strips = site.strips.iter().map(|strip| {
+            let settings = StripSettings {
+                trim_db: 0.0,
+                pan: 0.0,
+                fader_db: Some(0.0),
+                muted: false,
+                devices: std::collections::BTreeMap::new(),
+            };
+            (strip.id.clone(), settings)
+        });
+        let settings = Settings {
+            strips: strips.collect(),
+        };
+        let plan = Plan::new(&site, &settings, &[]).unwrap();
+        let none: Vec<astack_host::DirectChain> = Vec::new();
+        let Mixer { sound, controls } = plan.build(none).unwrap();
+        let cables = Cables::new(&site, &sound, &controls);
+        (site, Arc::new(Mutex::new(Some(sound))), cables)
+    }
+
+    #[test]
+    fn each_channel_of_the_card_is_asked_for_once() {
+        let (_, _, cables) = start();
+        assert_eq!(cables.channels.inputs, Inputs::Exact(vec![3, 1]));
+        assert_eq!(cables.channels.outputs, [4, 5, 2, 6, 7]);
+    }
+
+    /// Plays blocks in which the fourth channel of the card has 0.5 and the second 0.25.
+    fn play(hall: &mut Hall, blocks: usize) -> Vec<Vec<f64>> {
+        let input = [[0.5; BLOCK], [0.25; BLOCK]].concat();
+        let mut heard = vec![Vec::new(); 5];
+        for _ in 0..blocks {
+            let mut output = [9.0; 5 * BLOCK];
+            hall.process(&mut Block::new(BLOCK, &input, &mut output));
+            for (heard, output) in heard.iter_mut().zip(output.chunks(BLOCK)) {
+                heard.extend(output);
+            }
+        }
+        heard
+    }
+
+    #[test]
+    fn it_is_shut_at_first_and_then_plays_what_the_strips_hear() {
+        let (site, home, cables) = start();
+        let mut hall = Hall::leave(&home, &cables, &site, &opened(&cables)).unwrap();
+        let heard = play(&mut hall, 20);
+        let [left, right, voice, pilot, again] = &heard[..] else {
+            unreachable!("five channels")
+        };
+        assert!(heard.iter().all(|sound| sound[..=960] == [0.0; 961]));
+        // The middle of the 5 ms in which it opens, and its end.
+        assert!((left[960 + 240] - 0.125).abs() < 1e-9, "{}", left[1200]);
+        assert!(left[960 + 479] < 0.25);
+        for (sound, wanted) in [(left, 0.25), (right, 0.5), (voice, 0.5)] {
+            let is_there = |sample: &f64| (sample - wanted).abs() < 1e-9;
+            assert!(sound[960 + 480..].iter().all(is_there), "{wanted}");
+        }
+        assert_eq!(pilot, again);
+        let loudest = pilot[1440..].iter().copied().fold(0.0, f64::max);
+        assert!((loudest - 10f64.powf(-3.5)).abs() < 1e-6, "{loudest}");
+    }
+
+    #[test]
+    fn the_sound_goes_from_one_card_to_the_next() {
+        let (site, home, cables) = start();
+        let card = opened(&cables);
+        let first = Hall::leave(&home, &cables, &site, &card).unwrap();
+        let why = Hall::leave(&home, &cables, &site, &card).err().unwrap();
+        assert_eq!(why, "another card has the sound");
+        drop(first);
+        let mut second = Hall::leave(&home, &cables, &site, &card).unwrap();
+        assert!(play(&mut second, 20)[0][1900] > 0.24);
+    }
+
+    #[test]
+    fn a_card_that_runs_otherwise_is_refused() {
+        let (site, home, cables) = start();
+        for (rate, buffer_frames, told) in [
+            (48_000.0, 128, "the card has blocks of 128 at 48000 Hz"),
+            (96_000.0, 64, "the card has blocks of 64 at 96000 Hz"),
+        ] {
+            let card = Opened {
+                rate,
+                buffer_frames,
+                ..opened(&cables)
+            };
+            let why = Hall::leave(&home, &cables, &site, &card).err().unwrap();
+            assert_eq!(
+                why,
+                format!("{told}, and the mixer is made for 128 at 96000")
+            );
+        }
+        // It stayed at home.
+        Hall::leave(&home, &cables, &site, &opened(&cables)).unwrap();
+    }
+
+    #[test]
+    fn the_last_plug_ins_have_the_longest() {
+        let ms = |waves| -> Vec<u128> {
+            let waits = waits(waves, 0.1).into_iter();
+            waits.map(|wait| wait.as_millis()).collect()
+        };
+        assert_eq!(ms(3), [45, 65, 85]);
+        assert_eq!(ms(0), []);
+        assert_eq!(ms(6)[0], 0);
+    }
+}
