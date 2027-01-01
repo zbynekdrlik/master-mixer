@@ -4,14 +4,17 @@
 //!
 //! The program writes them. What they say about a real hall is site data.
 
+mod change;
 mod state;
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use astack_dynamics::{CompressorSettings, GateSettings};
 use mm_site::{Own, Site, Sort, Strip};
 use serde::{Deserialize, Serialize};
 
+pub use change::{Change, What};
 pub use state::PluginState;
 
 /// How everything is set.
@@ -53,10 +56,10 @@ pub enum Values {
     Plugin(PluginState),
 }
 
-/// The most that a fader gives.
-const FADER_TOP_DB: f64 = 6.0;
-/// How far a gain goes, up and down, in dB.
-const GAIN_DB: f64 = 35.0;
+/// Where a fader can stand, as in Live. Below it is silence.
+pub const FADER_DB: RangeInclusive<f64> = -70.0..=6.0;
+/// How far a trim goes, and a gain.
+pub const TRIM_DB: RangeInclusive<f64> = -35.0..=35.0;
 
 impl Settings {
     /// What keeps these from being the settings of `site`: something that is not
@@ -80,14 +83,14 @@ impl StripSettings {
     fn problems(&self, strip: &Strip) -> Vec<String> {
         let who = format!("strip {}", strip.id);
         let mut problems = Vec::new();
-        if !within(self.trim_db, GAIN_DB) {
+        if !TRIM_DB.contains(&self.trim_db) {
             problems.push(format!("{who}: a trim of {} dB", self.trim_db));
         }
-        if !within(self.pan, 1.0) {
+        if !(-1.0..=1.0).contains(&self.pan) {
             problems.push(format!("{who}: a pan of {}", self.pan));
         }
         if let Some(db) = self.fader_db
-            && !(db.is_finite() && db <= FADER_TOP_DB)
+            && !FADER_DB.contains(&db)
         {
             problems.push(format!("{who}: a fader at {db} dB"));
         }
@@ -97,6 +100,11 @@ impl StripSettings {
                 Some(settings) => {
                     let problem = settings.values.problem(&device.sort);
                     problems.extend(problem.map(|problem| format!("{who}: {problem}")));
+                    if let (Values::Gate(gate), None) = (&settings.values, &device.key)
+                        && gate.keyed
+                    {
+                        problems.push(format!("{who}: it goes by a key, and has none"));
+                    }
                 }
                 None => problems.push(format!("{who} is not set")),
             }
@@ -114,7 +122,7 @@ impl Values {
     fn problem(&self, sort: &Sort) -> Option<String> {
         match (self, sort) {
             (Self::GainDb(db), Sort::Own(Own::Gain)) => {
-                (!within(*db, GAIN_DB)).then(|| format!("a gain of {db} dB"))
+                (!TRIM_DB.contains(db)).then(|| format!("a gain of {db} dB"))
             }
             (Self::Gate(gate), Sort::Own(Own::Gate)) => {
                 gate.check().err().map(|error| error.to_string())
@@ -130,9 +138,4 @@ impl Values {
             _ => Some("these are the settings of something else".to_owned()),
         }
     }
-}
-
-/// Whether a value is a number that is no further from nothing than `most`.
-fn within(value: f64, most: f64) -> bool {
-    value.abs() <= most
 }

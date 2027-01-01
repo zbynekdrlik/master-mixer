@@ -1,11 +1,15 @@
 //! Which settings fit a set-up file, and how they are written.
 
-#![allow(clippy::unwrap_used, reason = "a test may fail this way")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test may fail this way"
+)]
 
 use std::collections::BTreeMap;
 
 use astack_dynamics::{CompressorSettings, GateSettings};
-use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
+use mm_settings::{Change, DeviceSettings, PluginState, Settings, StripSettings, Values, What};
 use mm_site::Site;
 
 fn site() -> Site {
@@ -145,6 +149,25 @@ fn a_plug_in_without_a_state_is_told() {
 }
 
 #[test]
+fn a_gate_that_goes_by_a_key_needs_one() {
+    let keyed = |voice: &mut StripSettings| {
+        let Values::Gate(gate) = &mut voice.devices.get_mut("gate").unwrap().values else {
+            panic!("a gate")
+        };
+        gate.keyed = true;
+    };
+    assert_eq!(
+        problems(keyed),
+        ["strip voice, device gate: it goes by a key, and has none"]
+    );
+    let mut site = site();
+    site.strips[0].devices[1].key = Some("voice@in".parse().unwrap());
+    let mut voice = voice();
+    keyed(&mut voice);
+    assert_eq!(settings(voice).problems(&site), [""; 0]);
+}
+
+#[test]
 fn a_device_out_of_range_is_told_with_its_name() {
     let told = problems(|voice| {
         for (id, device) in &mut voice.devices {
@@ -197,4 +220,66 @@ fn settings_of_another_sort_of_device_are_told() {
         told,
         ["strip voice, device gate: these are the settings of something else"]
     );
+}
+
+fn change(what: What) -> Change {
+    let strip = "voice".to_owned();
+    Change { strip, what }
+}
+
+#[test]
+fn changes_are_made_in_their_order() {
+    let mut set = settings(voice());
+    let level = DeviceSettings {
+        on: false,
+        values: Values::GainDb(3.0),
+    };
+    let changes = [
+        change(What::TrimDb(1.0)),
+        change(What::Pan(-0.5)),
+        change(What::FaderDb(Some(-20.0))),
+        change(What::Muted(true)),
+        change(What::Device {
+            id: "level".to_owned(),
+            set: level.clone(),
+        }),
+        change(What::FaderDb(None)),
+    ];
+    // They go from one program to the other as text.
+    let text = serde_json::to_string(&changes).unwrap();
+    let changes: Vec<Change> = serde_json::from_str(&text).unwrap();
+    set.change(&site(), &changes).unwrap();
+    let mut wanted = voice();
+    (wanted.trim_db, wanted.pan, wanted.fader_db, wanted.muted) = (1.0, -0.5, None, true);
+    wanted.devices.insert("level".to_owned(), level);
+    assert_eq!(set, settings(wanted));
+}
+
+#[test]
+fn of_changes_that_cannot_be_none_is_made() {
+    let before = settings(voice());
+    let other = Change {
+        strip: "nobody".to_owned(),
+        what: What::Pan(0.0),
+    };
+    let device = |id: &str| {
+        change(What::Device {
+            id: id.to_owned(),
+            set: before.strips["voice"].devices["gate"].clone(),
+        })
+    };
+    for (wrong, why) in [
+        (other, "there is no strip nobody"),
+        (device("none"), "strip voice has no device none"),
+        (
+            device("comp"),
+            "strip voice, device comp: these are the settings of something else",
+        ),
+        (change(What::Pan(1.5)), "strip voice: a pan of 1.5"),
+    ] {
+        let mut set = before.clone();
+        let told = set.change(&site(), &[change(What::Muted(true)), wrong]);
+        assert_eq!(told, Err(vec![why.to_owned()]));
+        assert_eq!(set, before);
+    }
 }

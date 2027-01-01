@@ -1,0 +1,706 @@
+//! The thread through which everything goes: what surfaces want, what the sound says,
+//! and the faders on their way.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use mm_mix::Plan;
+use mm_plugins::Plugins;
+use mm_settings::{Change, Settings, What};
+use mm_site::{Site, Tap};
+use mm_sound::{FromSound, Start, ToSound};
+use tokio::sync::mpsc::UnboundedReceiver;
+use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
+use wstack_mixer::{DeviceState, End, Reason, Value, Write};
+
+use crate::due::{after, is_due};
+use crate::kept::Kept;
+use crate::ramp::{ForSound, Ramps};
+use crate::sound::Sound;
+use crate::{MixerError, Setup, desk, lock};
+
+/// The sound tells levels 30 times a second. After so long without a word it hangs.
+const SILENT: Duration = Duration::from_secs(2);
+/// So much longer it is waited then: when this thread stood still itself, or the whole
+/// program, what was said meanwhile is on its way here.
+const LATE: Duration = Duration::from_millis(300);
+/// As [`SILENT`], before its first word.
+const STARTING: Duration = Duration::from_secs(10);
+/// One that ended sooner than this after its start is not started again at once, as
+/// it would most likely end again.
+const LIVED: Duration = Duration::from_secs(5);
+const AGAIN: Duration = Duration::from_secs(1);
+/// How often it is looked whether the plug-ins are heard.
+const LOOK: Duration = Duration::from_millis(500);
+
+pub(crate) enum Event {
+    /// The start with this number said something.
+    Said(u64, FromSound),
+    /// It says nothing any more.
+    Ended(u64),
+    /// It is there no more, and ended like this.
+    Gone(u64, String),
+    /// Somebody wants something.
+    Job(Job),
+    End,
+}
+
+pub(crate) struct Server {
+    setup: Setup,
+    /// The set-up file, as it is written.
+    set_up: String,
+    site: Site,
+    settings: Settings,
+    kept: Kept,
+    plugins: Plugins,
+    pub desk: Desk,
+    /// The version of the list of strips.
+    list: u64,
+    ramps: Ramps,
+    /// The places whose sound somebody wants.
+    wanted: Vec<Tap>,
+    pub events: Sender<Event>,
+    pub child: Arc<Mutex<crate::Child>>,
+    /// How often the sound was started, and when the plug-ins are looked at again.
+    starts: u64,
+    look: Instant,
+}
+
+/// The child, or when there is one again.
+enum Child {
+    Runs {
+        sound: Sound,
+        since: Instant,
+        /// When it has to have said something.
+        speaks: Instant,
+        /// It has not, and there is only [`LATE`] left.
+        is_late: bool,
+    },
+    /// It was started then, and this thread ends it. Until it is gone the card may be in
+    /// use.
+    Ends(Instant, JoinHandle<()>),
+    Comes(Instant),
+}
+
+impl Child {
+    /// It starts with the settings as they are then, so one that is not there misses
+    /// nothing.
+    fn say(&self, word: ToSound) {
+        if let Self::Runs { sound, .. } = self {
+            sound.say(word);
+        }
+    }
+}
+
+impl Server {
+    /// Reads the files and loads the plug-ins. What surfaces want comes out of the
+    /// second one, and everything that is to be done is sent to the first one's
+    /// `events`, whose end is the third one.
+    pub fn new(
+        setup: Setup,
+    ) -> Result<(Self, UnboundedReceiver<Job>, Receiver<Event>), MixerError> {
+        let set_up = std::fs::read_to_string(&setup.set_up)
+            .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
+        let site = Site::parse(&set_up)?;
+        let (keep, settings) = crate::open(&setup.settings)?;
+        let chains = Plan::new(&site, &settings, &[])?.chains();
+        let plugins = mm_plugins::open(&setup.program, &chains, &setup.plugins, &site)?;
+        for (strip, names) in plugins.names() {
+            tracing::info!(strip, plugins = names.join(", "), "loaded");
+        }
+        let (desk, jobs) = Desk::new("master-mixer", env!("CARGO_PKG_VERSION"));
+        let (events, queue) = mpsc::channel();
+        let server = Self {
+            setup,
+            set_up,
+            site,
+            settings,
+            kept: Kept::new(keep)?,
+            plugins,
+            desk,
+            list: 0,
+            ramps: Ramps::default(),
+            wanted: Vec::new(),
+            events,
+            child: Arc::default(),
+            starts: 0,
+            look: Instant::now(),
+        };
+        Ok((server.listed()?, jobs, queue))
+    }
+
+    /// Tells surfaces what there is and how it stands.
+    fn listed(mut self) -> Result<Self, MixerError> {
+        let strips = desk::strips(&self.site);
+        self.desk.ready(Err("the sound is started".into()));
+        let list = self.desk.list(&self.site.name, strips);
+        self.list = list.map_err(MixerError::List)?;
+        for (strip, settings) in &self.settings.strips {
+            self.desk.now(strip, |now| *now = desk::now(settings));
+        }
+        Ok(self)
+    }
+
+    pub fn run(mut self, queue: &Receiver<Event>) {
+        let mut child = Child::Comes(Instant::now());
+        while self.turn(&mut child, queue) {}
+        // First the settings: the sound may take its time to end, and whoever waits for
+        // this may not.
+        drop(self.kept);
+        if let Child::Ends(_, thread) = child {
+            // It cannot fail, and whoever looks for the sound sees it in the log.
+            drop(thread.join());
+        }
+    }
+
+    /// Does what is due, and the next thing that somebody wants or says. At the end it
+    /// says no.
+    fn turn(&mut self, child: &mut Child, queue: &Receiver<Event>) -> bool {
+        if matches!(child, Child::Comes(at) if is_due(*at)) {
+            *child = self.begin();
+        }
+        self.move_faders(child, Instant::now());
+        if is_due(self.look) {
+            self.look = after(LOOK);
+            self.look_at_plugins();
+        }
+        let next = match child {
+            Child::Runs { speaks, .. } => *speaks,
+            Child::Ends(..) => self.look,
+            Child::Comes(at) => *at,
+        };
+        let next = (self.ramps.due().into_iter()).fold(next.min(self.look), Instant::min);
+        match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            // Of one that was ended already.
+            Ok(Event::Said(from, _) | Event::Ended(from) | Event::Gone(from, _))
+                if from != self.starts => {}
+            Ok(Event::Job(job)) => self.work(job, child),
+            Ok(Event::Said(_, word)) => {
+                // It may have said that on its way out.
+                if let Child::Runs {
+                    speaks, is_late, ..
+                } = child
+                {
+                    (*speaks, *is_late) = (after(SILENT), false);
+                    self.heard(word);
+                }
+            }
+            Ok(Event::Ended(_)) => self.end(child),
+            Ok(Event::Gone(_, how)) => {
+                if let Child::Ends(since, _) = child {
+                    tracing::error!(how, "the sound ended and is started again");
+                    *child = comes(*since);
+                }
+            }
+            // Nothing is left to read of what it said.
+            Err(RecvTimeoutError::Timeout) => match child {
+                Child::Runs {
+                    speaks, is_late, ..
+                } if is_due(*speaks) && !*is_late => (*speaks, *is_late) = (after(LATE), true),
+                Child::Runs { sound, speaks, .. } if is_due(*speaks) => {
+                    tracing::error!("the sound says nothing any more");
+                    sound.kill();
+                    self.end(child);
+                }
+                _ => {}
+            },
+            Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return false,
+        }
+        true
+    }
+
+    fn work(&mut self, job: Job, child: &Child) {
+        match job {
+            // The surface was told that nobody answers, so it must not be done late.
+            _ if job.is_abandoned() => tracing::warn!(?job, "too late, and not done"),
+            Job::Step(step) => self.step(step, child),
+            Job::Ramp(ramp) => self.ramp(ramp),
+            Job::Wanted(wanted) => {
+                let places = wanted.sound.iter();
+                // The list has no other places than those that can be read.
+                let places =
+                    places.filter_map(|(strip, place)| format!("{strip}@{place}").parse().ok());
+                self.wanted = places.collect();
+                tracing::info!(places = ?wanted.sound, "what is listened to");
+                child.say(ToSound::Listen(self.wanted.clone()));
+            }
+            // It is ours.
+            Job::List(_) => {}
+        }
+    }
+
+    fn step(&mut self, step: Step, child: &Child) {
+        let before = self.settings.clone();
+        let mut changes = Vec::new();
+        for (place, write) in step.writes.iter().enumerate() {
+            match self.make(write) {
+                Ok(change) => changes.push(change),
+                // What cannot be is refused by the list already, so this is a mistake of
+                // ours, and nothing of it is done.
+                Err(no) => {
+                    tracing::error!(by = step.by, why = no.message, "a step was refused");
+                    self.settings = before;
+                    return step.refused(place, &no);
+                }
+            }
+        }
+        for change in &changes {
+            tracing::info!(by = step.by, strip = change.strip, what = ?change.what, "set");
+            match &change.what {
+                What::FaderDb(_) => self.ramps.end(&change.strip),
+                // The sound passes over those that are plug-ins.
+                What::Device { id, set } => {
+                    self.plugins.switch(&change.strip, id, set.on);
+                }
+                _ => {}
+            }
+        }
+        if !changes.is_empty() {
+            child.say(ToSound::Change(changes));
+            self.kept.changed(&self.settings);
+        }
+        step.done();
+    }
+
+    /// Changes the settings as a write wants it.
+    fn make(&mut self, write: &Write) -> Result<Change, No> {
+        let change = desk::change(&self.settings, write)?;
+        let done = (self.settings).change(&self.site, std::slice::from_ref(&change));
+        done.map(|()| change).map_err(|problems| No {
+            code: Reason::Failed,
+            message: problems.join("; "),
+        })
+    }
+
+    fn ramp(&mut self, ramp: RampStep) {
+        let RampStep {
+            strip, to, ms, by, ..
+        } = &ramp;
+        tracing::info!(by, strip, ?to, ms, "a ramp");
+        let from = self.settings.strips.get(strip);
+        let from = desk::level(from.and_then(|strip| strip.fader_db));
+        self.ramps.begin(strip, from, *to, *ms, by, Instant::now());
+        ramp.started();
+    }
+
+    fn move_faders(&mut self, child: &Child, now: Instant) {
+        let all = self.ramps.step(now);
+        let has_moved = !all.is_empty();
+        for at in all {
+            if let Some(strip) = self.settings.strips.get_mut(&at.strip) {
+                strip.fader_db = desk::fader_db(at.level);
+            }
+            if at.is_told {
+                self.desk.now(&at.strip, |now| {
+                    now.fader = Some(Value::by(at.level, at.by));
+                    if let Some(ramp) = now.ramp.as_mut().filter(|_| at.is_end) {
+                        ramp.end = Some(End::Reached);
+                    }
+                });
+            }
+            match at.sound {
+                Some(ForSound::Is(level)) => child.say(ToSound::Change(vec![Change {
+                    strip: at.strip,
+                    what: What::FaderDb(desk::fader_db(level)),
+                }])),
+                Some(ForSound::Goes { from, to, ms }) => child.say(ToSound::Fade {
+                    strip: at.strip,
+                    from,
+                    to,
+                    ms,
+                }),
+                None => {}
+            }
+        }
+        if has_moved {
+            self.kept.changed(&self.settings);
+        }
+    }
+
+    fn begin(&mut self) -> Child {
+        self.starts += 1;
+        let starts = self.starts;
+        let start = Start {
+            set_up: self.set_up.clone(),
+            settings: self.settings.clone(),
+            doors: self.plugins.doors(),
+            card: self.setup.card.clone(),
+        };
+        let since = Instant::now();
+        match Sound::start(&self.setup, starts, self.events.clone()) {
+            Ok(sound) => {
+                sound.say(ToSound::Start(Box::new(start)));
+                sound.say(ToSound::Listen(self.wanted.clone()));
+                self.ramps.untold();
+                tracing::info!(process = sound.id(), starts, "the sound was started");
+                *lock(&self.child) = crate::Child {
+                    process: Some(sound.id()),
+                    starts,
+                };
+                Child::Runs {
+                    sound,
+                    since,
+                    speaks: after(STARTING),
+                    is_late: false,
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "the sound cannot be started");
+                self.desk
+                    .ready(Err(format!("the sound cannot be started: {error}")));
+                Child::Comes(after(AGAIN))
+            }
+        }
+    }
+
+    /// The sound is heard no more, and there will be another one.
+    fn end(&self, child: &mut Child) {
+        match std::mem::replace(child, Child::Comes(Instant::now())) {
+            Child::Runs { sound, since, .. } => {
+                let thread = sound.gone(self.starts, self.events.clone());
+                *child = Child::Ends(since, thread);
+            }
+            other => return *child = other,
+        }
+        lock(&self.child).process = None;
+        self.desk
+            .ready(Err("the sound ended and is started again".into()));
+    }
+
+    fn heard(&self, word: FromSound) {
+        match word {
+            FromSound::Levels(levels) => {
+                self.desk.peaks(self.list, &desk::peaks(&levels));
+            }
+            FromSound::Loud(loud) => {
+                let places = desk::loudness(loud, self.site.strips.len());
+                self.desk.loudness(self.list, &places);
+            }
+            FromSound::Heard(heard) => {
+                let first = Duration::from_secs_f64(heard.first as f64 / f64::from(self.site.rate));
+                let block = Block {
+                    first: heard.first,
+                    at: UNIX_EPOCH + Duration::from_micros(heard.began_us) + first,
+                    rate: self.site.rate,
+                    channels: 2,
+                    samples: &heard.samples,
+                };
+                // Nobody wants it any more, when it was on its way.
+                let place = heard.at.place.to_string();
+                self.desk.sound(&heard.at.strip, &place, &block);
+            }
+            FromSound::Now(now) => {
+                tracing::info!(?now, "the sound");
+                let because = now.because.unwrap_or_else(|| "the card is opened".into());
+                self.desk.ready(now.plays.then_some(()).ok_or(because));
+            }
+        }
+    }
+
+    fn look_at_plugins(&self) {
+        for look in self.plugins.look() {
+            for event in &look.events {
+                tracing::warn!(strip = look.strip, %event, "the plug-ins");
+            }
+            let state = match look.passed_by {
+                Some(why) => DeviceState::PassedBy(why.into()),
+                None => DeviceState::Runs,
+            };
+            self.desk.now(look.strip, |now| {
+                for id in look.devices {
+                    if let Some(device) = now.devices.get_mut(id) {
+                        device.state = state.clone();
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// When it is started again, if it was started then.
+fn comes(since: Instant) -> Child {
+    let wait = if is_due(since + LIVED) {
+        Duration::ZERO
+    } else {
+        AGAIN
+    };
+    Child::Comes(after(wait))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use std::net::SocketAddr;
+    use std::path::Path;
+
+    use tokio::time::timeout;
+    use wstack_mixer::follow::Surface;
+    use wstack_mixer::serve::Keys;
+    use wstack_mixer::{Rule, What as Wanted};
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    fn setup(folder: &Path, program: &Path) -> Setup {
+        let strips = ["voice", "band"];
+        let of = |id| {
+            format!("[[strip]]\nid = \"{id}\"\nname = \"{id}\"\nkind = \"input\"\ncard = [1]\n")
+        };
+        let set_up = "name = \"Test\"\nrate = 48000\nblock = 256\n".to_owned();
+        std::fs::write(folder.join("hall.toml"), set_up + &strips.map(of).concat()).unwrap();
+        let of = |id| {
+            format!(r#""{id}":{{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{{}}}}"#)
+        };
+        let settings = format!(r#"{{"strips":{{{}}}}}"#, strips.map(of).join(","));
+        std::fs::write(folder.join("settings.json"), settings).unwrap();
+        Setup {
+            program: program.to_owned(),
+            set_up: folder.join("hall.toml"),
+            settings: folder.join("settings.json"),
+            plugins: Vec::new(),
+            card: mm_sound::Card::Clock {
+                hears: 0.5,
+                opens_ms: 0,
+            },
+            log: Some(folder.to_owned()),
+        }
+    }
+
+    /// A surface that sees the mixer already.
+    async fn surface(desk: &Desk) -> Surface {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let key = "a-key-that-may-do-everything";
+        let keys = Keys::new(key.into(), None).unwrap();
+        let router = desk.router(keys, &[], axum::Router::new());
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await });
+        let (surface, _live) = Surface::open(&address, key, "test").unwrap();
+        let mut seen = surface.seen();
+        let there = seen.wait_for(|seen| seen.state.is_some());
+        drop(timeout(LONG, there).await.unwrap().unwrap());
+        surface
+    }
+
+    #[tokio::test]
+    async fn a_command_nobody_waits_for_any_more_is_not_done() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, mut jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new(""))).unwrap();
+        let surface = surface(&server.desk).await;
+        let list = server.list;
+        let set = |is_muted| {
+            let write = Write {
+                strip: "voice".into(),
+                what: Wanted::Mute(is_muted),
+            };
+            surface.set(list, "test", Rule::All, vec![write])
+        };
+        let none = Child::Comes(Instant::now());
+        // The list comes first.
+        let listed = timeout(LONG, jobs.recv()).await.unwrap();
+        assert!(matches!(listed, Some(Job::List(_))), "{listed:?}");
+        let (answer, ()) = tokio::join!(set(true), async {
+            server.work(jobs.recv().await.unwrap(), &none);
+        });
+        assert!(answer.is_ok() && server.settings.strips["voice"].muted);
+        // The mixer does not answer until the surface is told so.
+        assert!(timeout(LONG, set(false)).await.unwrap().is_err());
+        let late = timeout(LONG, jobs.recv()).await.unwrap().unwrap();
+        server.work(late, &none);
+        assert!(server.settings.strips["voice"].muted);
+    }
+
+    #[tokio::test]
+    async fn a_step_that_cannot_be_is_not_done_at_all() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, mut jobs, _queue) =
+            Server::new(setup(folder.path(), Path::new(""))).unwrap();
+        let surface = surface(&server.desk).await;
+        let listed = timeout(LONG, jobs.recv()).await.unwrap();
+        assert!(matches!(listed, Some(Job::List(_))), "{listed:?}");
+        // The list has it, and the settings do not: no surface can bring that about.
+        server.settings.strips.remove("band");
+        let before = server.settings.clone();
+        let writes = ["voice", "band"].map(|strip| Write {
+            strip: strip.into(),
+            what: Wanted::Mute(true),
+        });
+        let none = Child::Comes(Instant::now());
+        for rule in [Rule::All, Rule::Each] {
+            let (answer, ()) = tokio::join!(
+                surface.set(server.list, "test", rule, writes.to_vec()),
+                async { server.work(jobs.recv().await.unwrap(), &none) }
+            );
+            assert!(answer.is_err(), "{rule:?}: {answer:?}");
+            assert_eq!(server.settings, before, "{rule:?}");
+        }
+    }
+
+    /// It says nothing. What is said to it comes into `heard` in the folder.
+    #[cfg(unix)]
+    const QUIET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/quiet.sh");
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sound_is_not_ended_for_a_server_that_stood_still() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(QUIET));
+        let (mut server, _jobs, queue) = Server::new(setup).unwrap();
+        let mut child = Child::Comes(Instant::now());
+        // It is long ago that it had to say something, and it did.
+        let stood_still = |child: &mut Child| match child {
+            Child::Runs { speaks, .. } => *speaks = Instant::now(),
+            _ => panic!("it does not run"),
+        };
+        let said = Event::Said(1, FromSound::Levels(Vec::new()));
+        server.events.send(said).unwrap();
+        assert!(server.turn(&mut child, &queue));
+        stood_still(&mut child);
+        let said = Event::Said(1, FromSound::Levels(Vec::new()));
+        server.events.send(said).unwrap();
+        assert!(server.turn(&mut child, &queue));
+        let Child::Runs { speaks, .. } = &child else {
+            panic!("it was ended")
+        };
+        assert!(!is_due(*speaks) && *speaks <= after(SILENT));
+        // And what it said may come a little later yet.
+        stood_still(&mut child);
+        assert!(server.turn(&mut child, &queue));
+        let said = Event::Said(1, FromSound::Levels(Vec::new()));
+        server.events.send(said).unwrap();
+        assert!(server.turn(&mut child, &queue));
+        // But not much later.
+        stood_still(&mut child);
+        let (began, mut turns) = (Instant::now(), 0);
+        while matches!(child, Child::Runs { .. }) {
+            assert!(server.turn(&mut child, &queue));
+            turns += 1;
+        }
+        assert!(began.elapsed() >= LATE && began.elapsed() < SILENT);
+        assert!(turns > 1);
+        assert_eq!(lock(&server.child).process, None);
+    }
+
+    /// One that says nothing any more and does not end either.
+    #[cfg(unix)]
+    const STAYS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/stays.sh");
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_ends_leaves_no_sound_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(STAYS));
+        let (server, _jobs, queue) = Server::new(setup).unwrap();
+        let (events, child) = (server.events.clone(), Arc::clone(&server.child));
+        let thread = std::thread::spawn(move || server.run(&queue));
+        let end = Instant::now() + LONG;
+        // Until it is heard no more. It is there yet, with the card.
+        while lock(&child).starts == 0 || lock(&child).process.is_some() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let first = std::fs::read_to_string(folder.path().join("process"));
+        let process = format!("/proc/{}", first.unwrap().trim());
+        assert!(Path::new(&process).exists());
+        events.send(Event::End).unwrap();
+        thread.join().unwrap();
+        assert!(!Path::new(&process).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_waits_for_a_sound_that_does_not_end() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(STAYS));
+        let (mut server, _jobs, queue) = Server::new(setup).unwrap();
+        let mut child = Child::Comes(Instant::now());
+        let (began, mut longest) = (Instant::now(), Duration::ZERO);
+        while server.starts < 2 {
+            let turn = Instant::now();
+            assert!(server.turn(&mut child, &queue));
+            longest = longest.max(turn.elapsed());
+            assert!(began.elapsed() < LONG);
+        }
+        assert!(longest < 2 * LOOK, "{longest:?}");
+        // The card may be in use until the first one is gone, so the second one waited.
+        assert!(began.elapsed() >= crate::sound::ENDS);
+    }
+
+    #[test]
+    fn only_one_that_ends_soon_is_waited_with() {
+        let comes = |ago| match comes(Instant::now().checked_sub(ago).unwrap()) {
+            Child::Comes(at) => is_due(at),
+            _ => panic!("it does not come"),
+        };
+        assert!(comes(LIVED) && !comes(Duration::ZERO));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_one_says_that_was_ended_already_counts_no_more() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup(folder.path(), Path::new(QUIET));
+        let (server, mut jobs, queue) = Server::new(setup).unwrap();
+        let (events, child) = (server.events.clone(), Arc::clone(&server.child));
+        let (surface, list) = (surface(&server.desk).await, server.list);
+        let mut seen = surface.seen();
+        let thread = std::thread::spawn(move || server.run(&queue));
+        let asked = events.clone();
+        tokio::spawn(async move {
+            while let Some(job) = jobs.recv().await {
+                asked.send(Event::Job(job)).unwrap();
+            }
+        });
+        let until = |process: bool, starts| {
+            let end = Instant::now() + LONG;
+            loop {
+                let child = *lock(&child);
+                if child.process.is_some() == process && child.starts == starts {
+                    return;
+                }
+                assert!(Instant::now() < end, "{child:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(true, 1);
+        // All that is set in one step is said in one word, so it is heard at once.
+        let writes = [Wanted::Mute(true), Wanted::Pan(0.5)].map(|what| Write {
+            strip: "voice".into(),
+            what,
+        });
+        let done = surface.set(list, "test", Rule::All, writes.into()).await;
+        assert!(done.is_ok());
+        let heard = folder.path().join("heard");
+        let end = Instant::now() + LONG;
+        let words = loop {
+            let words = std::fs::read_to_string(&heard).unwrap();
+            if words.lines().count() == 3 {
+                break words;
+            }
+            assert!(Instant::now() < end, "{words}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let word = serde_json::from_str(words.lines().last().unwrap()).unwrap();
+        assert!(matches!(word, ToSound::Change(changes) if changes.len() == 2));
+        events.send(Event::Ended(0)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        until(true, 1);
+        // One that ended soon after its start comes again only after a while.
+        events.send(Event::Ended(1)).unwrap();
+        until(false, 1);
+        let plays = FromSound::Now(mm_sound::Now {
+            plays: true,
+            ..mm_sound::Now::default()
+        });
+        events.send(Event::Said(1, plays)).unwrap();
+        let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
+        assert!(timeout(Duration::from_millis(300), ready).await.is_err());
+        until(true, 2);
+        events.send(Event::End).unwrap();
+        thread.join().unwrap();
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "mm-mix"
+description = "The mixer that the set-up file describes, set as the settings say"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-core.workspace = true
+astack-dynamics.workspace = true
+astack-graph.workspace = true
+mm-settings = { path = "../mm-settings" }
+mm-site = { path = "../mm-site" }
+thiserror = "2"

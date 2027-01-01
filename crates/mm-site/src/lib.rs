@@ -17,7 +17,7 @@ use std::fmt;
 pub use tap::{Place, Tap, TapError};
 
 /// What the mixer consists of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Site {
     pub name: String,
     /// Samples a second.
@@ -27,11 +27,20 @@ pub struct Site {
     /// In the order in which a surface shows them.
     pub strips: Vec<Strip>,
     pub outputs: Vec<Output>,
+    /// The channels of the card, one or two, with the tone by which a watch counts
+    /// the breaks in the mixer's sound. It has no level to be set, so that nobody
+    /// can turn it down and take the silence for no breaks.
+    pub pilot: Option<Vec<u16>>,
+    /// Where the chains of plug-ins are computed: the first chain on the first ones
+    /// of these processors, the next one on the next, and then from the beginning.
+    /// Empty: on any. Chains that are computed at the same time and share their
+    /// processors take longer than a block.
+    pub processors: Vec<Vec<u32>>,
 }
 
 /// An input or a bus: a beginning, a row of devices, and then pan, fader and
 /// mute, which every strip has.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Strip {
     /// What programs call it. It stays when the strip is renamed or moved.
     pub id: String,
@@ -64,13 +73,16 @@ pub enum Source {
 }
 
 /// A device in a strip.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     /// What programs call it, within its strip.
     pub id: String,
     pub sort: Sort,
     /// Where its second input takes its sound from.
     pub key: Option<Tap>,
+    /// How loud the strip goes on without the plug-in, when it is late or gone. A
+    /// microphone may howl without its filter at the level it has with it.
+    pub without_db: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

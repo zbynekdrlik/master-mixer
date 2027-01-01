@@ -3,7 +3,6 @@
 #![allow(clippy::unwrap_used, reason = "a test may fail this way")]
 
 use std::io::Write as _;
-use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const SET: &str = include_str!("data/one.xml");
@@ -23,20 +22,21 @@ replaces = "tracks 0"
 const LATER: &str = "\"tracks 1\" = \"comes later\"";
 
 /// Calls the program with these texts as its files.
-fn call(name: &str, site: &str, left_out: &str) -> Output {
-    call_with(name, SET, site, left_out)
+fn call(site: &str, left_out: &str) -> Output {
+    call_with(SET, site, left_out)
 }
 
-fn call_with(name: &str, xml: &str, site: &str, left_out: &str) -> Output {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&folder).unwrap();
+fn call_with(xml: &str, site: &str, left_out: &str) -> Output {
+    // Of its own, as the tests run beside each other.
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str| folder.path().join(name);
     let mut set = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     set.write_all(xml.as_bytes()).unwrap();
-    std::fs::write(folder.join("copy.als"), set.finish().unwrap()).unwrap();
-    std::fs::write(folder.join("site.toml"), site).unwrap();
-    std::fs::write(folder.join("left-out.toml"), left_out).unwrap();
+    std::fs::write(file("copy.als"), set.finish().unwrap()).unwrap();
+    std::fs::write(file("site.toml"), site).unwrap();
+    std::fs::write(file("left-out.toml"), left_out).unwrap();
     Command::new(env!("CARGO_BIN_EXE_mm-import"))
-        .current_dir(folder)
+        .current_dir(folder.path())
         .args(["copy.als", "site.toml", "left-out.toml"])
         .output()
         .unwrap()
@@ -48,7 +48,7 @@ fn text(bytes: &[u8]) -> String {
 
 #[test]
 fn it_prints_the_settings_and_tells_what_is_left_out() {
-    let told = call("taken", SITE, LATER);
+    let told = call(SITE, LATER);
     assert!(told.status.success(), "{told:?}");
     let settings: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
     assert_eq!(settings["strips"]["voice"]["muted"], true);
@@ -60,7 +60,7 @@ fn it_prints_the_settings_and_tells_what_is_left_out() {
 
 #[test]
 fn it_tells_every_problem_and_prints_no_settings() {
-    let told = call("refused", SITE, "\"tracks 2\" = \"\"");
+    let told = call(SITE, "\"tracks 2\" = \"\"");
     assert_eq!(told.status.code(), Some(1));
     assert_eq!(text(&told.stdout), "");
     let problems: Vec<String> = text(&told.stderr).lines().map(str::to_owned).collect();
@@ -71,7 +71,7 @@ fn it_tells_every_problem_and_prints_no_settings() {
             "tracks 2: it is left out and not in the set"
         ]
     );
-    let told = call("site", &SITE.replace("card = [1]", "card = [0]"), "");
+    let told = call(&SITE.replace("card = [1]", "card = [0]"), "");
     assert_eq!(told.status.code(), Some(1));
     assert!(text(&told.stderr).contains("counted from 1"), "{told:?}");
 }
@@ -101,8 +101,8 @@ fn two_chains(solo: &str) -> String {
 
 #[test]
 fn a_chain_that_is_silenced_by_a_solo_adds_nothing() {
-    for (name, solo, db) in [("both", "false", -6.02), ("solo", "true", -12.04)] {
-        let told = call_with(name, &two_chains(solo), SITE, LATER);
+    for (solo, db) in [("false", -6.02), ("true", -12.04)] {
+        let told = call_with(&two_chains(solo), SITE, LATER);
         assert!(told.status.success(), "{told:?}");
         let settings: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
         let trim = settings["strips"]["voice"]["trim_db"].as_f64().unwrap();
@@ -193,7 +193,7 @@ fn what_would_sound_different_is_refused() {
             "the set has no output of a track",
         ),
     ] {
-        let output = call_with(name, &SET.replacen(from, to, 1), SITE, LATER);
+        let output = call_with(&SET.replacen(from, to, 1), SITE, LATER);
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         assert!(text(&output.stderr).contains(told), "{name}: {output:?}");
     }
@@ -251,7 +251,7 @@ fn what_a_macro_moves_is_told_also_when_it_says_it_is_off() {
         ),
     ] {
         let set = SET.replacen("<Devices />", &format!("<Devices>{device}</Devices>"), 1);
-        let output = call_with(name, &set, SITE, LATER);
+        let output = call_with(&set, SITE, LATER);
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         assert!(text(&output.stderr).contains(told), "{name}: {output:?}");
     }
@@ -309,7 +309,7 @@ fn a_track_that_is_left_out_and_open_is_told() {
             "left out: tracks 1: comes later",
         ),
     ] {
-        let output = call_with(name, &format!("{one}{two}"), SITE, LATER);
+        let output = call_with(&format!("{one}{two}"), SITE, LATER);
         assert!(output.status.success(), "{name}: {output:?}");
         assert_eq!(text(&output.stderr).trim_end(), told);
     }
@@ -319,7 +319,7 @@ fn a_track_that_is_left_out_and_open_is_told() {
 fn a_fader_at_its_top_is_taken_over() {
     let top = r#"<Volume><Manual Value="1.99526238" /></Volume>"#;
     let set = SET.replacen(r#"<Volume><Manual Value="1" /></Volume>"#, top, 1);
-    let told = call_with("top", &set, SITE, LATER);
+    let told = call_with(&set, SITE, LATER);
     assert!(told.status.success(), "{told:?}");
     let settings: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
     assert_eq!(settings["strips"]["voice"]["fader_db"], 6.0);

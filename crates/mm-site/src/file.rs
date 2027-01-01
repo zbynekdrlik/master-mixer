@@ -14,6 +14,9 @@ pub(crate) struct File {
     strips: Vec<StripLines>,
     #[serde(default, rename = "output")]
     outputs: Vec<OutputLines>,
+    pilot: Option<Vec<u16>>,
+    #[serde(default)]
+    processors: Vec<Vec<u32>>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +48,7 @@ struct DeviceLine {
     own: Option<Own>,
     plugin: Option<String>,
     key: Option<Tap>,
+    without_db: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +80,8 @@ impl File {
             block: self.block,
             strips,
             outputs,
+            pilot: self.pilot,
+            processors: self.processors,
         };
         (site, problems)
     }
@@ -121,10 +127,17 @@ impl StripLines {
                     continue;
                 }
             };
+            if line.without_db.is_some() && matches!(sort, Sort::Own(_)) {
+                problems.push(format!(
+                    "strip {id}, device {}: only a plug-in may be gone",
+                    line.id
+                ));
+            }
             devices.push(Device {
                 id: line.id,
                 sort,
                 key: line.key,
+                without_db: line.without_db.unwrap_or(0.0),
             });
         }
         Strip {

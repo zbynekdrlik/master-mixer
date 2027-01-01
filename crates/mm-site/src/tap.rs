@@ -58,14 +58,25 @@ impl FromStr for Tap {
 
 impl fmt::Display for Tap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}@", self.strip)?;
-        match &self.place {
-            Place::In => f.write_str("in"),
-            Place::Behind(device) => write!(f, "behind {device}"),
-            Place::BeforeFader => f.write_str("before-fader"),
-            Place::AfterFader => f.write_str("after-fader"),
-            Place::AfterMute => f.write_str("after-mute"),
+        write!(f, "{}@{}", self.strip, self.place)
+    }
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::In => f.write_str("in"),
+            Self::Behind(device) => write!(f, "behind {device}"),
+            Self::BeforeFader => f.write_str("before-fader"),
+            Self::AfterFader => f.write_str("after-fader"),
+            Self::AfterMute => f.write_str("after-mute"),
         }
+    }
+}
+
+impl serde::Serialize for Tap {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(self)
     }
 }
 

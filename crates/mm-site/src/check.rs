@@ -7,6 +7,12 @@ use crate::{Own, Place, Site, Sort, Source, Strip, StripKind, Tap};
 const RATES: [u32; 2] = [48_000, 96_000];
 const BLOCKS: [usize; 5] = [16, 32, 64, 128, 256];
 
+/// The last one that Windows takes in one group.
+const LAST_PROCESSOR: u32 = 63;
+
+/// So low that it is as good as silence.
+const LOWEST_DB: f64 = -100.0;
+
 /// All that is wrong with a site.
 pub(crate) fn problems(site: &Site) -> Vec<String> {
     let mut problems = Vec::new();
@@ -20,6 +26,19 @@ pub(crate) fn problems(site: &Site) -> Vec<String> {
         problems.push(format!(
             "the block is {}, and 16, 32, 64, 128 and 256 are possible",
             site.block
+        ));
+    }
+    let processors = &site.processors;
+    if processors.iter().any(Vec::is_empty) {
+        problems.push("the processors for a chain are none".to_owned());
+    }
+    for processor in processors
+        .iter()
+        .flatten()
+        .filter(|one| **one > LAST_PROCESSOR)
+    {
+        problems.push(format!(
+            "there is no processor {processor}: they count from 0 to {LAST_PROCESSOR}"
         ));
     }
     let mut ids = HashSet::new();
@@ -76,8 +95,13 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
             ));
         }
         problems.extend(device.key.iter().filter_map(|key| of_tap(site, &who, key)));
-        if let (Some(_), Sort::Own(Own::Gain | Own::Limiter)) = (&device.key, &device.sort) {
+        if let (Some(_), Sort::Own(Own::Gain | Own::Compressor | Own::Limiter)) =
+            (&device.key, &device.sort)
+        {
             problems.push(format!("{who}: it has no second input for its key"));
+        }
+        if !(LOWEST_DB..=0.0).contains(&device.without_db) {
+            problems.push(format!("{who}: without_db goes from {LOWEST_DB} to 0"));
         }
     }
     problems
@@ -86,17 +110,25 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
 fn of_outputs(site: &Site) -> Vec<String> {
     let mut problems = Vec::new();
     let mut taken = HashSet::new();
+    let mut take = |who: &str, card: &[u16]| {
+        problems.extend(of_channels(who, card));
+        let others = card.iter().filter(|channel| !taken.insert(**channel));
+        problems.extend(others.map(|channel| {
+            format!("{who}: channel {channel} of the card has another output already")
+        }));
+    };
     for output in &site.outputs {
-        let who = format!("output {}", output.name);
-        problems.extend(of_channels(&who, &output.card));
-        for channel in &output.card {
-            if !taken.insert(*channel) {
-                problems.push(format!(
-                    "{who}: channel {channel} of the card has another output already"
-                ));
-            }
-        }
-        problems.extend(of_tap(site, &who, &output.from));
+        take(&format!("output {}", output.name), &output.card);
+    }
+    if let Some(card) = &site.pilot {
+        take("the pilot", card);
+    }
+    for output in &site.outputs {
+        problems.extend(of_tap(
+            site,
+            &format!("output {}", output.name),
+            &output.from,
+        ));
     }
     problems
 }

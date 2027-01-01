@@ -48,6 +48,23 @@ fn the_small_hall_is_read_as_it_is_written() {
         site.outputs[1].from,
         tap("voice", Place::Behind("eq".to_owned()))
     );
+    assert_eq!(site.pilot, Some(vec![7, 8]));
+    assert!(site.processors.is_empty());
+}
+
+#[test]
+fn chains_have_processors_that_can_be_there() {
+    let with = |lists: &str| format!("pilot = [7, 8]\nprocessors = {lists}");
+    let text = SMALL.replace("pilot = [7, 8]", &with("[[8, 9], [0, 63]]"));
+    let site = Site::parse(&text).unwrap();
+    assert_eq!(site.processors, [[8, 9], [0, 63]]);
+    assert_eq!(
+        problems("pilot = [7, 8]", &with("[[8], [], [9, 64]]")),
+        [
+            "the processors for a chain are none",
+            "there is no processor 64: they count from 0 to 63"
+        ]
+    );
 }
 
 #[test]
@@ -112,6 +129,10 @@ fn nothing_is_there_twice() {
     assert_eq!(
         problems("card = [5, 6]", "card = [2, 6]"),
         ["output Ceiling: channel 2 of the card has another output already"]
+    );
+    assert_eq!(
+        problems("pilot = [7, 8]", "pilot = [2, 8]"),
+        ["the pilot: channel 2 of the card has another output already"]
     );
     assert_eq!(
         problems("\"return_tracks 0\"", "\"tracks 0\""),
@@ -179,8 +200,25 @@ fn a_device_is_a_plug_in_or_one_of_ours() {
 }
 
 #[test]
+fn only_a_plug_in_may_be_gone_and_nothing_gets_louder_then() {
+    let eq = "devices = [{ id = \"eq\", plugin = \"Pro-Q 4\" }]";
+    let at = |db: &str| eq.replace(" }]", &format!(", without_db = {db} }}]"));
+    for db in ["0.1", "-100.1", "nan", "-inf"] {
+        let words = "strip room, device eq: without_db goes from -100 to 0";
+        assert_eq!(problems(eq, &at(db)), [words], "{db}");
+    }
+    let site = Site::parse(&SMALL.replace(eq, &at("-12"))).unwrap();
+    let room = site.strips.iter().find(|strip| strip.id == "room").unwrap();
+    assert_eq!(room.devices[0].without_db, -12.0);
+    assert_eq!(
+        problems("own = \"limiter\"", "own = \"limiter\", without_db = -3"),
+        ["strip ceiling, device limit: only a plug-in may be gone"]
+    );
+}
+
+#[test]
 fn a_key_needs_a_second_input() {
-    for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 0)] {
+    for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 1)] {
         let site = format!(
             "name = \"One\"\nrate = 96000\nblock = 128\n\
              [[strip]]\nid = \"a\"\nname = \"A\"\nkind = \"input\"\ncard = [1]\n\

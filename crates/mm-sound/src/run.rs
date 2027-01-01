@@ -1,0 +1,286 @@
+//! From the first line to the last.
+
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dstack_asio::{Reason, RunState, Status};
+use mm_mix::{Controls, Mixer, Plan, PlanError};
+use mm_plugins::PluginError;
+use mm_settings::What;
+use mm_site::{Site, SiteError};
+
+use crate::card::Played;
+use crate::ears::Listening;
+use crate::fades::{Fade, Fades};
+use crate::hall::Cables;
+use crate::wire::{FromSound, Now, Start, ToSound};
+
+/// How often what the listeners heard is taken.
+const TAKES: Duration = Duration::from_millis(10);
+/// At every so many of these times levels are told, and it is looked whether it
+/// plays. Surfaces get them 30 times a second.
+const LEVELS: u64 = 3;
+/// How often it is told at most that a number went up.
+const COUNTS: Duration = Duration::from_secs(1);
+/// So long a driver may take for one call. Opening a card takes seconds.
+const HANGS: Duration = Duration::from_secs(20);
+
+/// Why it ended by itself.
+#[derive(Debug, thiserror::Error)]
+pub enum SoundError {
+    #[error("the first line is no start: {0}")]
+    NoStart(String),
+    #[error(transparent)]
+    Site(#[from] SiteError),
+    #[error(transparent)]
+    Plan(#[from] PlanError),
+    #[error(transparent)]
+    Plugin(#[from] PluginError),
+    #[error("{0}")]
+    Pipe(#[from] std::io::Error),
+    /// Whoever starts it again gets a sound that is whole.
+    #[error("the sound broke down in the card's thread")]
+    Fault,
+    /// Only another process can open the card again.
+    #[error("the card's driver does not come back: {0}")]
+    Driver(String),
+}
+
+/// Plays what the first line says until `from` or `to` ends.
+///
+/// # Errors
+///
+/// Says why it cannot begin or go on.
+pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), SoundError> {
+    let mut lines = BufReader::new(from).lines();
+    let first = lines
+        .next()
+        .ok_or_else(|| SoundError::NoStart("nothing came".into()))??;
+    let start = match serde_json::from_str(&first) {
+        Ok(ToSound::Start(start)) => start,
+        Ok(_) => return Err(SoundError::NoStart("it is something else".into())),
+        Err(error) => return Err(SoundError::NoStart(error.to_string())),
+    };
+    let Start {
+        set_up,
+        settings,
+        doors,
+        card,
+    } = *start;
+    let site = Site::parse(&set_up)?;
+    let plan = Plan::new(&site, &settings, &[])?;
+    let chains = mm_plugins::enter(&plan.chains(), &doors)?;
+    let Mixer {
+        sound,
+        controls,
+        listeners,
+    } = plan.build(chains)?;
+    let listening = Listening::new(listeners, site.rate);
+    let cables = Cables::new(&site, &sound, &controls);
+    let home = Arc::new(Mutex::new(Some(sound)));
+    tracing::info!(?card, "the sound begins");
+    let played = Played::start(card, &site, cables, home)?;
+
+    let (asked, asks) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("asked".into())
+        .spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                if asked.send(line).is_err() {
+                    return;
+                }
+            }
+        })?;
+    match follow(&asks, (controls, listening), &site, &played, &mut to) {
+        // Nobody listens any more, which may be seen before nobody speaks any more.
+        Err(SoundError::Pipe(error)) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        ended => ended,
+    }
+}
+
+fn follow(
+    asks: &Receiver<String>,
+    (mut controls, mut listening): (Controls, Listening),
+    site: &Site,
+    played: &Played,
+    to: &mut impl Write,
+) -> Result<(), SoundError> {
+    let mut fades = Fades::new(site.rate, site.block);
+    let mut due = Instant::now();
+    let mut takes: u64 = 0;
+    let mut told: Option<(Instant, Now)> = None;
+    loop {
+        match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            Ok(line) => {
+                asked(&mut controls, &mut listening, &mut fades, &line);
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let at = Instant::now();
+        due = at + TAKES;
+        fades.look(&mut controls, at);
+        for word in listening.take(&controls, crate::ears::Now::look) {
+            tell(to, &word)?;
+        }
+        takes += 1;
+        if !takes.is_multiple_of(LEVELS) {
+            continue;
+        }
+        tell(to, &FromSound::Levels(heard(&controls, site)))?;
+        if let Some(call) = played.hangs(HANGS) {
+            return Err(SoundError::Driver(format!("it hangs in {call}")));
+        }
+        let now = stands(&played.status(), controls.broken())?;
+        if (told.as_ref()).is_none_or(|(before, told)| is_news(told, &now, at - *before)) {
+            tell(to, &FromSound::Now(now.clone()))?;
+            told = Some((at, now));
+        }
+    }
+}
+
+/// Whether it is told how it stands, so long after it was told the last time.
+fn is_news(told: &Now, now: &Now, after: Duration) -> bool {
+    let plays = |now: &Now| (now.plays, now.because.clone());
+    plays(told) != plays(now) || (told != now && after >= COUNTS)
+}
+
+/// The server knows what can be, so what cannot is an error of ours. The sound goes
+/// on as it is.
+fn asked(controls: &mut Controls, listening: &mut Listening, fades: &mut Fades, line: &str) {
+    let done = match serde_json::from_str(line) {
+        Ok(ToSound::Change(changes)) => {
+            for change in &changes {
+                if let What::FaderDb(_) = change.what {
+                    fades.end(&change.strip);
+                }
+            }
+            controls.change(&changes).map_err(|e| e.to_string())
+        }
+        Ok(ToSound::Listen(places)) => {
+            listening.want(controls, &places);
+            Ok(())
+        }
+        Ok(ToSound::Fade {
+            strip,
+            from,
+            to,
+            ms,
+        }) => {
+            let fade = Fade {
+                from,
+                to,
+                long: Duration::from_millis(ms.into()),
+                began: Instant::now(),
+            };
+            fades.begin(strip, fade);
+            Ok(())
+        }
+        Ok(ToSound::Start(_)) => Err("it plays already".to_owned()),
+        Err(error) => Err(error.to_string()),
+    };
+    if let Err(error) = done {
+        tracing::error!(error, "what was asked for was not done");
+    }
+}
+
+fn tell(to: &mut impl Write, word: &FromSound) -> std::io::Result<()> {
+    let mut line = serde_json::to_string(word)?;
+    line.push('\n');
+    to.write_all(line.as_bytes())?;
+    to.flush()
+}
+
+fn heard(controls: &Controls, site: &Site) -> Vec<[f32; 2]> {
+    let strips = site
+        .strips
+        .iter()
+        .filter_map(|strip| controls.strip(&strip.id));
+    let levels = strips.map(|strip| {
+        let level = controls
+            .graph
+            .level(strip.at(astack_graph::Place::AfterMute));
+        level.map(|level| level as f32)
+    });
+    levels.collect()
+}
+
+fn stands(status: &Status, broken: Vec<(String, u64)>) -> Result<Now, SoundError> {
+    if status.faults > 0 {
+        return Err(SoundError::Fault);
+    }
+    if let Some(reason @ Reason::Parked) = &status.reason {
+        return Err(SoundError::Driver(reason.text()));
+    }
+    Ok(Now {
+        plays: status.state == RunState::Running,
+        because: status.reason.as_ref().map(Reason::text),
+        late: status.late_callbacks,
+        overloads: status.overloads,
+        resets: status.resets,
+        broken,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_card_says_is_told() {
+        let mut status = Status {
+            state: RunState::Waiting,
+            reason: Some(Reason::Stalled),
+            late_callbacks: 1,
+            overloads: 2,
+            resets: 3,
+            ..Status::default()
+        };
+        let broken = vec![("voice".to_owned(), 4)];
+        let now = stands(&status, broken.clone()).ok();
+        let because = Some(Reason::Stalled.text());
+        let wanted = Now {
+            plays: false,
+            because,
+            late: 1,
+            overloads: 2,
+            resets: 3,
+            broken,
+        };
+        assert_eq!(now, Some(wanted));
+        let parked = Status {
+            reason: Some(Reason::Parked),
+            ..Status::default()
+        };
+        assert!(stands(&parked, Vec::new()).is_err());
+        status.faults = 1;
+        assert!(matches!(
+            stands(&status, Vec::new()),
+            Err(SoundError::Fault)
+        ));
+    }
+
+    #[test]
+    fn a_number_waits_and_a_stop_does_not() {
+        let plays = Now {
+            plays: true,
+            ..Now::default()
+        };
+        let late = Now {
+            late: 1,
+            ..plays.clone()
+        };
+        let stops = Now {
+            because: Some("the card is gone".into()),
+            ..plays.clone()
+        };
+        assert!(is_news(&plays, &Now::default(), Duration::ZERO));
+        assert!(is_news(&plays, &stops, Duration::ZERO));
+        assert!(!is_news(&plays, &late, COUNTS - TAKES));
+        assert!(is_news(&plays, &late, COUNTS));
+        assert!(!is_news(&plays, &plays, COUNTS));
+    }
+}
