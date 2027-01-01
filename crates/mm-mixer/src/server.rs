@@ -87,6 +87,8 @@ pub(crate) struct Server {
     wanted: Vec<Tap>,
     pub events: Sender<Event>,
     pub child: Arc<Mutex<crate::Child>>,
+    /// Those that were killed and are still there: a driver holds them, and they the card.
+    stuck: Vec<Sound>,
     /// How often the sound was started, and when the plug-ins are looked at again.
     starts: u64,
     look: Instant,
@@ -108,8 +110,6 @@ enum Child {
     Comes(Instant),
     /// It is off.
     Waits,
-    /// It is off and has not ended: a driver holds it.
-    Stays(Sound),
 }
 
 impl Child {
@@ -125,9 +125,7 @@ impl Child {
     /// there.
     fn finish(self) -> Option<Sound> {
         match self {
-            Self::Runs { mut sound, .. } | Self::Stays(mut sound) => {
-                sound.end().is_none().then_some(sound)
-            }
+            Self::Runs { mut sound, .. } => sound.end().is_none().then_some(sound),
             Self::Ends(_, thread) => thread.join().ok().flatten(),
             Self::Comes(_) | Self::Waits => None,
         }
@@ -145,7 +143,7 @@ impl Server {
             .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
         let site = Site::parse(&set_up)?;
         let (keep, settings) = crate::open(&setup.settings)?;
-        let (switch, on) = Switch::open(setup.on.clone());
+        let (switch, on) = Switch::open(setup.on.clone())?;
         // What does not fit is told now, and not when somebody switches it on.
         Plan::new(&site, &settings, &[])?;
         let status = Status {
@@ -177,6 +175,7 @@ impl Server {
             wanted: Vec::new(),
             events,
             child: Arc::default(),
+            stuck: Vec::new(),
             starts: 0,
             look: Instant::now(),
         };
@@ -256,7 +255,7 @@ impl Server {
             Child::Runs { speaks, .. } => *speaks,
             Child::Ends(..) => self.look,
             Child::Comes(at) => *at,
-            Child::Waits | Child::Stays(_) => self.look,
+            Child::Waits => self.look,
         };
         let due = self.ramps.due().into_iter().chain(self.plays.due());
         let next = due.fold(next.min(self.look), Instant::min);
@@ -322,7 +321,7 @@ impl Server {
             self.tell(Err("the sound is started".into()));
             self.tell_plugins(&DeviceState::Starts);
             *child = Child::Comes(Instant::now());
-        } else if !on && (was || matches!(child, Child::Stays(_))) {
+        } else if was && !on {
             // The sound closes the outputs and releases the card, and then the plug-ins
             // end. Those whose window is opened just now end when that is over.
             let stays = std::mem::replace(child, Child::Waits).finish();
@@ -331,8 +330,7 @@ impl Server {
             drop(self.plays.fail(OFF));
             lock(&self.child).process = None;
             self.tell_plugins(&off());
-            if let Some(sound) = stays {
-                *child = Child::Stays(sound);
+            if stays.is_some() {
                 let why = format!("{STAYS}, so the card may not be free");
                 tracing::error!(why, "it is switched off");
                 self.tell(Err(why.clone()));
@@ -942,27 +940,68 @@ mod tests {
     /// The card is not free then, and another program would not get it.
     #[cfg(unix)]
     #[test]
-    fn it_is_not_off_as_long_as_the_sound_is_there() {
+    fn it_is_not_off_as_long_as_a_sound_is_there() {
+        for is_started_again in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let setup = setup(folder.path(), Path::new(HANGS));
+            let (mut server, _jobs, queue) = Server::new(setup).unwrap();
+            let mut child = server.begin();
+            let Child::Runs { sound, .. } = &mut child else {
+                panic!("it does not run")
+            };
+            let process = format!("/proc/{}", sound.id());
+            // A driver holds it.
+            sound.kills = |_| Ok(());
+            if is_started_again {
+                server.end(&mut child);
+                let end = Instant::now() + LONG;
+                while server.starts < 2 {
+                    assert!(server.turn(&mut child, &queue) && Instant::now() < end);
+                }
+            }
+            let why = server.switch(false, &mut child).unwrap_err();
+            assert!(why.contains("still there"), "{why}");
+            let status = server.status.borrow().clone();
+            assert!(!status.on && status.because.unwrap() == why);
+            assert!(Path::new(&process).exists());
+            // Whoever asks again is not told otherwise, until it is so.
+            assert!(server.switch(false, &mut child).is_err());
+            for sound in &mut server.stuck {
+                sound.kills = std::process::Child::kill;
+            }
+            assert_eq!(server.switch(false, &mut child), Ok(()));
+            assert!(!Path::new(&process).exists());
+            assert_eq!(server.status.borrow().because.as_deref(), Some(OFF));
+        }
+    }
+
+    /// The card is wanted by another program.
+    #[test]
+    fn off_does_not_wait_for_a_disk_that_stands_still() {
         let folder = tempfile::tempdir().unwrap();
-        let setup = setup(folder.path(), Path::new(HANGS));
+        let setup = setup(folder.path(), Path::new("none"));
+        let (keep, _) = crate::open(&setup.settings).unwrap();
+        let (switch, _) = Switch::open(setup.on.clone()).unwrap();
         let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
-        let mut child = server.begin();
-        let Child::Runs { sound, .. } = &mut child else {
-            panic!("it does not run")
+        let (goes, stands) = mpsc::channel::<()>();
+        let tells = server.status.clone();
+        let tell = move |why| {
+            let _ = stands.recv_timeout(LONG);
+            tells.send_modify(|status| status.unsaved = why);
         };
-        let process = format!("/proc/{}", sound.id());
-        // A driver holds it.
-        sound.kills = |_| Ok(());
-        let why = server.switch(false, &mut child).unwrap_err();
-        assert!(why.contains("still there"), "{why}");
-        assert!(Path::new(&process).exists() && !server.status.borrow().on);
-        // Whoever asks again is not told otherwise, until it is so.
-        let Child::Stays(sound) = &mut child else {
-            panic!("it is forgotten")
-        };
-        sound.kills = std::process::Child::kill;
-        assert_eq!(server.switch(false, &mut child), Ok(()));
-        assert!(!Path::new(&process).exists());
+        server.kept = Kept::new(keep, switch, tell).unwrap();
+        let began = Instant::now();
+        assert_eq!(server.switch(false, &mut Child::Waits), Ok(()));
+        assert!(began.elapsed() < LONG / 2);
+        let unsaved = || server.status.borrow().unsaved.clone();
+        assert!(unsaved().unwrap().contains("the disk"));
+        // It is told when it goes on.
+        drop(goes);
+        let end = Instant::now() + LONG;
+        while unsaved().is_some() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[cfg(unix)]

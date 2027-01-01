@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use mm_settings::Settings;
 use wstack_keep::{For, Keep, replace};
 
+use crate::MixerError;
+
 /// How long it waits for a change when nothing is to be written.
 const QUIET: Duration = Duration::from_secs(3600);
 /// When a switch that could not be written is tried again.
@@ -27,7 +29,7 @@ pub(crate) struct Switch {
 impl Switch {
     /// Whether it is on. Without a file it is off, as nobody has switched a new one on. So
     /// is one that does not read: whoever is asked can switch it then, and is told.
-    pub fn open(file: PathBuf) -> (Self, bool) {
+    pub fn open(file: PathBuf) -> Result<(Self, bool), MixerError> {
         let (on, why) = match std::fs::read_to_string(&file) {
             Ok(text) => match text.trim().parse() {
                 Ok(on) => (on, None),
@@ -41,7 +43,7 @@ impl Switch {
             tracing::error!(why, "the switch does not read, so the mixer is off");
         }
         let wanted = None;
-        (Self { file, wanted, why }, on)
+        Ok((Self { file, wanted, why }, on))
     }
 
     /// Why it will be otherwise after a restart.
@@ -178,14 +180,14 @@ mod tests {
             most: QUIET,
         };
         let (keep, _) = Keep::open::<Settings>(file.clone(), pace).unwrap();
-        let (switch, on) = Switch::open(folder.path().join("on.json"));
+        let (switch, on) = Switch::open(folder.path().join("on.json")).unwrap();
         assert!(!on && switch.why().is_none());
         let kept = Kept::new(keep, switch, |_| {}).unwrap();
         let settings = Settings::default();
         kept.changed(&settings);
         // It does not wait, and brings nothing else to the disk.
         kept.switch(true);
-        assert!(Switch::open(folder.path().join("on.json")).1);
+        assert!(Switch::open(folder.path().join("on.json")).unwrap().1);
         assert!(!file.exists());
         drop(kept);
         let written = std::fs::read(file).unwrap();
@@ -204,7 +206,7 @@ mod tests {
         };
         let (keep, _) = Keep::open::<Settings>(folder.join("settings.json"), pace).unwrap();
         let (tell, told) = mpsc::channel();
-        let (switch, _) = Switch::open(folder.join("on.json"));
+        let (switch, _) = Switch::open(folder.join("on.json")).unwrap();
         let kept = Kept::new(keep, switch, move |why| drop(tell.send(why))).unwrap();
         let next = || told.recv_timeout(Duration::from_secs(10)).unwrap();
         std::fs::remove_dir(&folder).unwrap();

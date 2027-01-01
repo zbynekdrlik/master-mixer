@@ -949,6 +949,13 @@ fn what_is_missing_is_told() {
         "{told}"
     );
     std::fs::write(stage.path(SETTINGS), "{\"strips\":{}}").unwrap();
+    stage.write(HALL_FILE, "name = \"T\"\nrate = 96000\nblock = 128\n");
+    // A virus scanner may hold it for a moment. That is not one that nobody has switched
+    // on: the mixer ends, and is started again.
+    std::fs::remove_file(stage.path(ON)).unwrap();
+    std::fs::create_dir(stage.path(ON)).unwrap();
+    let told = why(&stage);
+    assert!(told.contains("on.json: "), "{told}");
     std::fs::remove_file(stage.path(HALL_FILE)).unwrap();
     let told = why(&stage);
     assert!(told.contains("hall.toml: "), "{told}");
@@ -1102,29 +1109,20 @@ async fn what_cannot_be_written_is_told_and_tried_again() {
 /// Somebody has written it by hand, or a computer lost its power.
 #[tokio::test]
 async fn a_switch_that_does_not_read_is_off_and_told() {
-    for is_there in [true, false] {
-        let stage = Stage::new();
-        stage.write(ON, "maybe");
-        if !is_there {
-            std::fs::remove_file(stage.path(ON)).unwrap();
-            std::fs::create_dir(stage.path(ON)).unwrap();
-        }
-        let hall = Hall::new(&stage).await;
-        let now = hall.mixer.status();
-        let why = now.unsaved.unwrap();
-        assert!(!now.on && why.contains("on.json"), "{why}");
-        // Something else is written meanwhile, and it is told all the same.
-        hall.hand.all(vec![("band", What::Mute(true))]).await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(stage.settings().strips["band"].muted);
-        assert_eq!(hall.mixer.status().unsaved.unwrap(), why);
-        if !is_there {
-            std::fs::remove_dir(stage.path(ON)).unwrap();
-        }
-        assert_eq!(ask(&hall.address, "POST /api/on", "").await.0, 200);
-        let now = hall.mixer.status();
-        assert!(now.on && now.unsaved.is_none(), "{now:?}");
-    }
+    let stage = Stage::new();
+    stage.write(ON, "maybe");
+    let hall = Hall::new(&stage).await;
+    let now = hall.mixer.status();
+    let why = now.unsaved.unwrap();
+    assert!(!now.on && why.contains("on.json"), "{why}");
+    // Something else is written meanwhile, and it is told all the same.
+    hall.hand.all(vec![("band", What::Mute(true))]).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(stage.settings().strips["band"].muted);
+    assert_eq!(hall.mixer.status().unsaved.unwrap(), why);
+    assert_eq!(ask(&hall.address, "POST /api/on", "").await.0, 200);
+    let now = hall.mixer.status();
+    assert!(now.on && now.unsaved.is_none(), "{now:?}");
 }
 
 /// By whom it was done is in the log.
