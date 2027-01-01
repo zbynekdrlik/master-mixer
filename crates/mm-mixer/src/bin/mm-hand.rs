@@ -265,22 +265,14 @@ impl Recording {
             seconds,
         };
         for name in &recording.names {
-            recording.is_free(name)?;
+            let path = recording.path(name);
+            is_free(&path).map_err(|error| NotWhole::File(path, error.into()))?;
         }
         Ok(recording)
     }
 
     fn path(&self, name: &str) -> PathBuf {
         self.into.join(format!("{}.wav", name.replace(' ', "-")))
-    }
-
-    fn is_free(&self, name: &str) -> Result<(), NotWhole> {
-        let path = self.path(name);
-        if path.exists() {
-            let there = std::io::Error::from(ErrorKind::AlreadyExists);
-            return Err(NotWhole::File(path, there.into()));
-        }
-        Ok(())
     }
 
     fn run(&self, sounds: &mpsc::Receiver<(usize, Moment, Sound)>) -> Result<(), NotWhole> {
@@ -357,8 +349,6 @@ impl Recording {
         }
         let failed = |error| NotWhole::File(path.clone(), error);
         let (file, lock) = take(&path).map_err(|error| failed(error.into()))?;
-        // Whoever had it may have ended since.
-        self.is_free(name)?;
         let file = WavWriter::new(BufWriter::new(file), spec).map_err(failed)?;
         let next = heard.at(begins);
         Ok(Track {
@@ -375,6 +365,13 @@ fn part(path: &Path) -> PathBuf {
     path.with_added_extension("part")
 }
 
+fn is_free(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}
+
 /// The file for what is to have this name once it is whole, without what somebody began and
 /// never ended. Nobody else gets it as long as the second of the two is open.
 fn take(path: &Path) -> std::io::Result<(File, File)> {
@@ -384,6 +381,8 @@ fn take(path: &Path) -> std::io::Result<(File, File)> {
         TryLockError::WouldBlock => std::io::Error::other("somebody records it just now"),
         TryLockError::Error(error) => error,
     })?;
+    // Whoever had it may have ended since, and then this is a whole recording.
+    is_free(path)?;
     file.set_len(0)?;
     let lock = file.try_clone()?;
     Ok((file, lock))
@@ -564,6 +563,19 @@ mod tests {
         assert_eq!(record(folder.path(), 0.1, sounds()), Ok(()));
         let whole = folder.path().join("pa@behind-my-eq.wav");
         assert!(whole.metadata().unwrap().len() < 1000);
+    }
+
+    /// Somebody opens the file, the recording in it gets its name, and only then is it free.
+    #[test]
+    fn a_whole_recording_is_never_emptied() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("pa@in.wav");
+        for file in [&path, &part(&path)] {
+            std::fs::write(file, [1; 90]).unwrap();
+        }
+        let why = take(&path).unwrap_err();
+        assert_eq!(why.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(part(&path).metadata().unwrap().len(), 90);
     }
 
     #[test]
