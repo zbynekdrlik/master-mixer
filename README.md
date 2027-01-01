@@ -17,7 +17,8 @@ A release is a zip with the program and the scripts of [`wstack-install`](https:
   "a name in the set-up file" = 'C:\where\it\is.vst3'
   ```
 
-- `site\hall.toml`, the set-up file, and `data\settings.json`, the settings: `mm-import` makes both out of a copy of the set;
+- `site\hall.toml`, the set-up file: which strips there are, what they hear and where they go;
+- `data\settings.json`, the settings: `mm-import` takes them out of a copy of the set;
 - `site\keys.json`, who is let in: `{"write": "…", "read": "…"}`.
 
 Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer release at night and goes back to the version before when the new one does not answer, or is not heard where the one before was.
