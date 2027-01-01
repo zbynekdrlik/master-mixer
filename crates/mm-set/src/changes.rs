@@ -4,6 +4,7 @@ use crate::besides::LOOKS;
 use crate::xml::Element;
 
 /// What is shown, and what is selected in it. Beside [`LOOKS`], which a device has too.
+/// A knob of a device may have such a name, and has a `Manual` then.
 const SHOWN: [&str; 26] = [
     "AreAdditionalAutomationLanesFolded",
     "AreDevicesVisible",
@@ -83,8 +84,8 @@ fn parts(element: &Element) -> Vec<&Element> {
     let tells = |part: &&Element| {
         // Live counts some of them, such as `MacroColor.0`.
         let name = part.tag.split('.').next().unwrap_or_default();
-        let mut no_sound = LOOKS.iter().chain(&SHOWN).chain(&PLACES);
-        name != STATE && !no_sound.any(|known| *known == name)
+        let is_shown = SHOWN.contains(&name) && part.at("Manual").is_none();
+        name != STATE && !is_shown && !LOOKS.contains(&name) && !PLACES.contains(&name)
     };
     element.children.iter().filter(tells).collect()
 }

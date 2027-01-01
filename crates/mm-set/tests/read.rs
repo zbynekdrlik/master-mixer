@@ -551,6 +551,15 @@ fn what_became_another_in_a_track_is_told() {
             "{chain}/Devices/Gate/Threshold/Manual is nothing and was 0.1"
         )]
     );
+    // A knob that is called as something that is only shown.
+    let knob = |value: &str| {
+        let knob = format!(r#"<Color><Manual Value="{value}" /></Color><Branches>"#);
+        with("<Branches>", &knob)
+    };
+    assert_eq!(
+        knob("0.9").tracks[0].changes(&knob("0.2").tracks[0]),
+        [format!("{rack}/Color/Manual is 0.9 and was 0.2")]
+    );
     // What a device of Max keeps is a text.
     let kept = |text: &str| with("<Branches>", &format!("<Blob>{text}</Blob><Branches>"));
     let (one, other) = (kept("1A"), kept("\n 1B "));
