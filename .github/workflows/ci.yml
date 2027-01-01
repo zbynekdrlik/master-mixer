@@ -99,9 +99,16 @@ jobs:
 
   # Every changed line has to be noticed by a test.
   mutation:
+    name: mutation (${{ matrix.shard }})
     if: github.event_name == 'pull_request'
+    needs: [test]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # From 0 on; as many as the command below divides by.
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,10 +117,28 @@ jobs:
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: mutation
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
         with:
-          tool: cargo-mutants
-      - run: |
+          tool: cargo-mutants@27.1.0
+      - name: The tests notice every change of the lines this pull request touches
+        env:
+          SHARD: ${{ matrix.shard }}
+          CARGO_INCREMENTAL: 1
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
           set -euo pipefail
-          git diff "origin/${{ github.base_ref }}...HEAD" > "$RUNNER_TEMP/changes.diff"
-          cargo mutants --in-diff "$RUNNER_TEMP/changes.diff" --no-shuffle -j 4
+          git diff "origin/$GITHUB_BASE_REF...HEAD" -- '*.rs' > "$RUNNER_TEMP/pr.diff"
+          if [ ! -s "$RUNNER_TEMP/pr.diff" ]; then
+            echo "no Rust code changed"
+            exit 0
+          fi
+          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --shard "$SHARD/6" --baseline=skip --timeout 40 --jobs 2 --no-shuffle || status=$?
+          # 3: the tests hung on some of them, which is noticing them. It is given
+          # also when others were missed, so the list of those decides.
+          case "${status:-0}" in
+            0) ;;
+            3) [ -f mutants.out/missed.txt ] && [ ! -s mutants.out/missed.txt ] ;;
+            *) exit "$status" ;;
+          esac
