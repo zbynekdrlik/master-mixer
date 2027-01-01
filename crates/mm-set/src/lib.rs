@@ -61,7 +61,7 @@ pub struct Track {
     pub muted: bool,
     /// How much goes to each return, in their order. `None` is silence.
     pub sends_db: Vec<Option<f64>>,
-    /// Something in it moves by itself while Live plays.
+    /// Something in it has an envelope, by which it moves while Live plays.
     pub automated: bool,
     pub devices: Vec<Device>,
 }
@@ -218,7 +218,7 @@ fn track(element: &Element) -> Result<Track, SetError> {
             .collect::<Result<_, _>>()?,
         automated: element
             .at("AutomationEnvelopes")
-            .is_some_and(|all| all.any(&|part| part.tag == "Events" && part.children.len() > 1)),
+            .is_some_and(|all| all.any(&|part| part.tag == "AutomationEnvelope")),
         devices: from.devices(chain.at("DeviceChain/Devices"))?,
     })
 }
@@ -397,5 +397,5 @@ fn bytes(text: &str) -> Option<Vec<u8>> {
         .collect::<Option<_>>()?;
     let (pairs, rest) = digits.as_chunks::<2>();
     rest.is_empty()
-        .then(|| pairs.iter().map(|[high, low]| high << 4 | low).collect())
+        .then(|| pairs.iter().map(|[high, low]| high * 16 + low).collect())
 }

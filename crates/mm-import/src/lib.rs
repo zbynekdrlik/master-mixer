@@ -20,8 +20,8 @@ use mm_site::{Own, Place, Site, Sort, Source, Strip, Tap};
 use line::Item;
 use ways::{Way, Ways};
 
-/// Gains this close are the same, in dB.
-const SAME_DB: f64 = 0.005;
+/// A level that changes the sound by no more than this, in dB, changes nothing.
+const NOTHING_DB: f64 = 0.005;
 
 /// What keeps the set from being taken over.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -178,7 +178,7 @@ fn sends(set: &Set, ways: &Ways, to: &Track) -> Result<Vec<Tap>, String> {
         let (Some(strip), Some(Some(db))) = (ways.strip(track), track.sends_db.get(number)) else {
             continue;
         };
-        if db.abs() > SAME_DB {
+        if !is_nothing(*db) {
             return Err(format!("strip {} sends {db:.2} dB to it", strip.id));
         }
         taps.push(Tap {
@@ -292,9 +292,13 @@ fn level(gain: f64) -> Result<f64, String> {
     }
 }
 
+fn is_nothing(db: f64) -> bool {
+    db.abs() <= NOTHING_DB
+}
+
 fn no_gain(gain: f64, place: &str) -> Result<(), String> {
     let db = level(gain)?;
-    if db.abs() > SAME_DB {
+    if !is_nothing(db) {
         return Err(format!("the set has a gain of {db:.2} dB {place}"));
     }
     Ok(())

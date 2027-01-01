@@ -93,6 +93,12 @@ fn what_is_written_is_read_back() {
 }
 
 #[test]
+fn a_state_shows_its_size_and_not_its_bytes() {
+    let state = Values::Plugin(PluginState(vec![1; 2424]));
+    assert_eq!(format!("{state:?}"), "Plugin(PluginState(2424 bytes))");
+}
+
+#[test]
 fn settings_that_fit_have_no_problems() {
     assert_eq!(problems(|_| ()), [""; 0]);
     // The ends of the ranges are in them.

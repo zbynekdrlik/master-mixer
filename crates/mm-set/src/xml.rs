@@ -21,7 +21,11 @@ impl Element {
         // What is open, the outermost first; the first is none of the file's.
         let mut open = vec![Self::default()];
         loop {
-            match reader.read_event().map_err(|error| wrong(&error))? {
+            let event = reader.read_event().map_err(|error| wrong(&error))?;
+            if matches!(event, Event::Eof) {
+                break;
+            }
+            match event {
                 Event::Start(start) => open.push(Self::begin(&start)?),
                 Event::Empty(start) => {
                     let element = Self::begin(&start)?;
@@ -41,7 +45,6 @@ impl Element {
                         element.text.push_str(&text.xml10_content());
                     }
                 }
-                Event::Eof => break,
                 _ => {}
             }
         }

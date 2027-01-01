@@ -62,7 +62,7 @@ fn a_plug_in_keeps_its_state_and_its_second_input() {
     };
     assert_eq!(plugin.name, "Made-up EQ");
     assert_eq!(plugin.class_id, "00000001ffffffff00000010000000ff");
-    assert_eq!(plugin.state, [0x0a, 0x0b, 0x0c]);
+    assert_eq!(plugin.state, [0x1a, 0x0b, 0xfc]);
     assert_eq!(
         device.second_input.as_deref(),
         Some("AudioIn/Track.13/PostFxOut")
@@ -117,6 +117,27 @@ fn a_rack_has_its_chains_with_what_is_in_them() {
 }
 
 #[test]
+fn a_second_input_that_is_switched_off_is_none() {
+    let on = r#"<SideChain><OnOff><Manual Value="true" />"#;
+    assert_eq!(SMALL.matches(on).count(), 1);
+    let set = Set::from_xml(SMALL.replace(on, &on.replace("true", "false")).as_bytes()).unwrap();
+    assert_eq!(set.tracks[0].devices[1].second_input, None);
+    let none = SMALL.replace("AudioIn/Track.13/PostFxOut", "AudioIn/None");
+    let set = Set::from_xml(none.as_bytes()).unwrap();
+    assert_eq!(set.tracks[0].devices[1].second_input, None);
+}
+
+#[test]
+fn the_lowest_place_of_a_fader_is_silence() {
+    let at = |value: &str| {
+        let set = Set::from_xml(SMALL.replace("0.5011872336", value).as_bytes()).unwrap();
+        set.tracks[0].fader_db
+    };
+    assert_eq!(at("0.0003163"), None);
+    close(at("0.0003200").unwrap(), -69.897);
+}
+
+#[test]
 fn what_is_heard_leaves_out_what_is_off() {
     let set = small();
     let heard: Vec<&str> = set.tracks[0].heard().map(Device::what).collect();
@@ -145,10 +166,12 @@ fn what_is_no_set_is_refused_with_the_reason() {
         Set::from_xml(b"<Ableton><LiveSet>"),
         Err(SetError::Xml(_))
     ));
-    let broken = SMALL.replace("0.5011872336", "loud");
-    let error = Set::from_xml(broken.as_bytes()).unwrap_err().to_string();
-    assert!(
-        error.contains("loud") && error.contains("Voice & one"),
-        "{error}"
-    );
+    for wrong in ["loud", "inf"] {
+        let broken = SMALL.replace("0.5011872336", wrong);
+        let error = Set::from_xml(broken.as_bytes()).unwrap_err().to_string();
+        assert!(
+            error.contains(wrong) && error.contains("Voice & one"),
+            "{error}"
+        );
+    }
 }

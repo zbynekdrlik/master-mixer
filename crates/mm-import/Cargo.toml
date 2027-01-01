@@ -19,3 +19,6 @@ mm-site = { path = "../mm-site" }
 serde_json = "1"
 thiserror = "2"
 toml = "1"
+
+[dev-dependencies]
+flate2 = "1"

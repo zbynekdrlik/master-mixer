@@ -500,6 +500,10 @@ fn a_value_that_does_something_else_is_refused() {
         ["strip voice: gate: Attack is fast"]
     );
     assert_eq!(
+        problems(|set| put(&mut in_use(set).devices[0], "Attack", "inf")),
+        ["strip voice: gate: Attack is inf"]
+    );
+    assert_eq!(
         problems(|set| put(&mut in_use(set).devices[0], "Newer", "3")),
         ["strip voice: gate: Newer is 3, and it is not known"]
     );
@@ -559,6 +563,50 @@ fn a_way_that_is_another_one_is_told() {
 }
 
 #[test]
+fn an_input_from_nowhere_is_told() {
+    assert_eq!(
+        problems(|set| set.tracks[0].input = Some("AudioIn/None".to_owned())),
+        [
+            "strip voice: its sound comes from nowhere in the set, and from channel 1 of the \
+             card in the set-up file"
+        ]
+    );
+}
+
+#[test]
+fn an_output_of_another_strip_is_not_this_one() {
+    // The channels are those of the loudspeakers, which the room has.
+    assert_eq!(
+        problems(|set| set.tracks[1].output = Some("AudioOut/External/S2".to_owned())),
+        [
+            "strip band: the set plays it on channel 5 and 6 of the card, and the set-up file does not"
+        ]
+    );
+}
+
+#[test]
+fn devices_that_are_not_taken_over_yet_are_named() {
+    for (own_word, tag) in [
+        ("glue", "GlueCompressor"),
+        ("multiband", "MultibandDynamics"),
+        ("limiter", "Limiter"),
+    ] {
+        let mut set = set();
+        set.tracks[1].devices.push(own(tag, &[]));
+        let band = "id = \"band\"\n";
+        let device = format!("{band}devices = [{{ id = \"last\", own = \"{own_word}\" }}]\n");
+        let site = Site::parse(&SITE.replace(band, &device)).unwrap();
+        let error = import(&set, &site, &left_out()).unwrap_err();
+        assert_eq!(
+            error.problems(),
+            [format!(
+                "strip band: last: the values of {tag} are not taken over yet"
+            )]
+        );
+    }
+}
+
+#[test]
 fn what_is_sent_to_the_sum_has_to_be_what_the_sum_takes() {
     assert_eq!(
         problems(|set| set.tracks[1].sends_db = vec![None]),
@@ -574,6 +622,43 @@ fn what_is_sent_to_the_sum_has_to_be_what_the_sum_takes() {
     );
     let told = problems(|set| set.sends_before_fader = vec![true]);
     assert!(told[0].contains("voice@before-fader"), "{told:?}");
+}
+
+#[test]
+fn a_level_that_changes_nothing_is_no_problem() {
+    let mut set = set();
+    set.tracks[0].sends_db = vec![Some(0.005)];
+    set.tracks[1].sends_db = vec![Some(-0.005)];
+    assert_eq!(taken(&set).strips.len(), 5);
+    assert_eq!(
+        problems(|set| set.tracks[1].sends_db = vec![Some(0.006)]),
+        ["strip hall: strip band sends 0.01 dB to it"]
+    );
+}
+
+#[test]
+fn each_return_has_the_sends_that_go_to_it() {
+    let mut set = set();
+    // A second return, left out, to which only the band sends, and not with 0 dB.
+    let mut second = track(21, "AudioIn/External/S0", "AudioOut/None", None, vec![]);
+    second.is_return = true;
+    set.tracks.push(second);
+    for (track, db) in set.tracks.iter_mut().zip([None, Some(-7.0)]) {
+        track.sends_db.push(db);
+    }
+    set.sends_before_fader.push(true);
+    let site = Site::parse(SITE).unwrap();
+    let left_out = values(&[("tracks 3", ""), ("return_tracks 1", "")]);
+    assert_eq!(import(&set, &site, &left_out).unwrap(), taken(&self::set()));
+    // And the first one is no longer the one that is asked for.
+    let second = Site::parse(&SITE.replace("return_tracks 0", "return_tracks 1")).unwrap();
+    let left_out = values(&[("tracks 3", ""), ("return_tracks 0", "")]);
+    let told = import(&set, &second, &left_out).unwrap_err();
+    assert!(
+        told.problems()
+            .contains(&"strip hall: strip band sends -7.00 dB to it".to_owned()),
+        "{told}"
+    );
 }
 
 #[test]
@@ -621,6 +706,26 @@ fn every_track_is_accounted_for() {
              set, and from review@after-mute and voice@after-mute and band@after-mute in the \
              set-up file"
         ]
+    );
+}
+
+#[test]
+fn a_strip_of_a_track_that_is_not_there_is_told() {
+    let told = site_problems("replaces = \"tracks 1\"", "replaces = \"tracks 9\"");
+    assert!(
+        told.contains(&"strip band: tracks 9 is not in the set".to_owned()),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn the_error_has_every_problem_in_it() {
+    let site = Site::parse(SITE).unwrap();
+    let error = import(&set(), &site, &values(&[("tracks 8", "")])).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the set cannot be taken over: tracks 3: no strip takes its place, and it is not left \
+         out; tracks 8: it is left out and not in the set"
     );
 }
 

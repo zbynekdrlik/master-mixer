@@ -110,6 +110,7 @@ name = "mm-import"
 version = "0.1.0"
 dependencies = [
  "astack-dynamics",
+ "flate2",
  "mm-set",
  "mm-settings",
  "mm-site",

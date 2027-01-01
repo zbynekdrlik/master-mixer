@@ -1,0 +1,194 @@
+//! The program as it is called, with files.
+
+#![allow(clippy::unwrap_used, reason = "a test may fail this way")]
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+const SET: &str = include_str!("data/one.xml");
+const SITE: &str = r#"
+name = "One voice"
+rate = 96000
+block = 128
+[[strip]]
+id = "voice"
+name = "Voice"
+kind = "input"
+card = [1]
+replaces = "tracks 0"
+"#;
+
+/// The other track of the set, left out.
+const LATER: &str = "\"tracks 1\" = \"comes later\"";
+
+/// Calls the program with these texts as its files.
+fn call(name: &str, site: &str, left_out: &str) -> Output {
+    call_with(name, SET, site, left_out)
+}
+
+fn call_with(name: &str, xml: &str, site: &str, left_out: &str) -> Output {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut set = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    set.write_all(xml.as_bytes()).unwrap();
+    std::fs::write(folder.join("copy.als"), set.finish().unwrap()).unwrap();
+    std::fs::write(folder.join("site.toml"), site).unwrap();
+    std::fs::write(folder.join("left-out.toml"), left_out).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_mm-import"))
+        .current_dir(folder)
+        .args(["copy.als", "site.toml", "left-out.toml"])
+        .output()
+        .unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[test]
+fn it_prints_the_settings_and_tells_what_is_left_out() {
+    let told = call("taken", SITE, LATER);
+    assert!(told.status.success(), "{told:?}");
+    let settings: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
+    assert_eq!(settings["strips"]["voice"]["muted"], true);
+    assert_eq!(
+        text(&told.stderr).trim_end(),
+        "left out: tracks 1: comes later"
+    );
+}
+
+#[test]
+fn it_tells_every_problem_and_prints_no_settings() {
+    let told = call("refused", SITE, "\"tracks 2\" = \"\"");
+    assert_eq!(told.status.code(), Some(1));
+    assert_eq!(text(&told.stdout), "");
+    let problems: Vec<String> = text(&told.stderr).lines().map(str::to_owned).collect();
+    assert_eq!(
+        problems,
+        [
+            "tracks 1: no strip takes its place, and it is not left out",
+            "tracks 2: it is left out and not in the set"
+        ]
+    );
+    let told = call("site", &SITE.replace("card = [1]", "card = [0]"), "");
+    assert_eq!(told.status.code(), Some(1));
+    assert!(text(&told.stderr).contains("counted from 1"), "{told:?}");
+}
+
+/// Two chains beside each other that only change the level, to a quarter each.
+fn two_chains(solo: &str) -> String {
+    let chain = |name: &str, soloed: &str| {
+        format!(
+            "<AudioEffectBranch><Name><EffectiveName Value=\"{name}\" /></Name>\
+             <IsSoloed Value=\"{soloed}\" />\
+             <DeviceChain><AudioToAudioDeviceChain><Devices /></AudioToAudioDeviceChain></DeviceChain>\
+             <MixerDevice><Speaker><Manual Value=\"true\" /></Speaker>\
+             <Volume><Manual Value=\"0.25\" /></Volume>\
+             <Panorama><Manual Value=\"0\" /></Panorama></MixerDevice></AudioEffectBranch>"
+        )
+    };
+    let rack = format!(
+        "<Devices><AudioEffectGroupDevice><On><Manual Value=\"true\" /></On>\
+         <Branches>{}{}</Branches></AudioEffectGroupDevice></Devices>",
+        chain("Here", solo),
+        chain("Elsewhere", "false")
+    );
+    SET.replacen("<Devices />", &rack, 1)
+}
+
+#[test]
+fn a_chain_that_is_silenced_by_a_solo_adds_nothing() {
+    for (name, solo, db) in [("both", "false", -6.02), ("solo", "true", -12.04)] {
+        let told = call_with(name, &two_chains(solo), SITE, LATER);
+        assert!(told.status.success(), "{told:?}");
+        let settings: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
+        let trim = settings["strips"]["voice"]["trim_db"].as_f64().unwrap();
+        assert!((trim - db).abs() < 0.01, "solo {solo}: {trim} dB");
+    }
+}
+
+#[test]
+fn what_would_sound_different_is_refused() {
+    let input = r#"<MonitoringEnum Value="0" />"#;
+    for (name, from, to, told) in [
+        (
+            "off",
+            input,
+            r#"<MonitoringEnum Value="2" />"#,
+            "strip voice: its track lets nothing of its input through",
+        ),
+        (
+            "auto",
+            input,
+            r#"<MonitoringEnum Value="1" />"#,
+            "strip voice: its track lets its input through only while it is armed",
+        ),
+        (
+            "solo",
+            "<Mixer>",
+            r#"<Mixer><SoloSink Value="true" />"#,
+            "tracks 0: it is soloed, which silences the others",
+        ),
+        (
+            "split",
+            "<Mixer>",
+            r#"<Mixer><PanMode Value="1" />"#,
+            "strip voice: PanMode is 1",
+        ),
+        (
+            "crossfader",
+            "<Mixer>",
+            r#"<Mixer><CrossFadeState Value="0" />"#,
+            "strip voice: CrossFadeState is 0",
+        ),
+        (
+            "delay",
+            "<AutomationEnvelopes>",
+            r#"<TrackDelay><Value Value="5" /></TrackDelay><AutomationEnvelopes>"#,
+            "strip voice: TrackDelay is 5",
+        ),
+        (
+            "frozen",
+            "<AutomationEnvelopes>",
+            r#"<Freeze Value="true" /><AutomationEnvelopes>"#,
+            "strip voice: Freeze is true",
+        ),
+        (
+            "clip",
+            input,
+            r#"<MonitoringEnum Value="0" /><ClipSlotList><ClipEnvelope /></ClipSlotList>"#,
+            "strip voice: something in its track moves by itself",
+        ),
+        (
+            "output",
+            r#"<AudioOutputRouting><Target Value="AudioOut/None" /></AudioOutputRouting>"#,
+            "",
+            "the set has no output of a track",
+        ),
+    ] {
+        let output = call_with(name, &SET.replacen(from, to, 1), SITE, LATER);
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        assert!(text(&output.stderr).contains(told), "{name}: {output:?}");
+    }
+}
+
+#[test]
+fn a_fader_at_its_top_is_taken_over() {
+    let top = r#"<Volume><Manual Value="1.99526238" /></Volume>"#;
+    let set = SET.replacen(r#"<Volume><Manual Value="1" /></Volume>"#, top, 1);
+    let told = call_with("top", &set, SITE, LATER);
+    assert!(told.status.success(), "{told:?}");
+    let settings: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
+    assert_eq!(settings["strips"]["voice"]["fader_db"], 6.0);
+}
+
+#[test]
+fn without_its_files_it_says_what_it_needs() {
+    let told = Command::new(env!("CARGO_BIN_EXE_mm-import"))
+        .arg("gone.als")
+        .output()
+        .unwrap();
+    assert_eq!(told.status.code(), Some(2));
+    assert!(text(&told.stderr).contains("<copy.als>"), "{told:?}");
+}

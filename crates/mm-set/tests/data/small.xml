@@ -19,8 +19,8 @@
        <StereoGain Id="1"><On><Manual Value="true" /></On><UserName Value="Trim" /><Gain><Manual Value="1.995262315" /></Gain></StereoGain>
        <PluginDevice Id="2"><On><Manual Value="true" /></On><UserName Value="" />
         <PluginDesc><Vst3PluginInfo Id="0"><Preset><Vst3Preset Id="1"><ProcessorState>
-          0A0B
-          0C
+          1A0B
+          FC
         </ProcessorState><ControllerState /></Vst3Preset></Preset><Name Value="Made-up EQ" />
          <Uid><Fields.0 Value="1" /><Fields.1 Value="-1" /><Fields.2 Value="16" /><Fields.3 Value="255" /></Uid></Vst3PluginInfo></PluginDesc>
         <SideChain><OnOff><Manual Value="true" /></OnOff><RoutedInput><Routable><Target Value="AudioIn/Track.13/PostFxOut" /></Routable></RoutedInput></SideChain>
@@ -45,7 +45,7 @@
    </AudioTrack>
    <ReturnTrack Id="13">
     <Name><EffectiveName Value="Sum" /></Name>
-    <AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><Automation><Events><FloatEvent Id="0" Time="-63072000" Value="1" /><FloatEvent Id="1" Time="4" Value="0.5" /></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
+    <AutomationEnvelopes><Envelopes><AutomationEnvelope Id="0"><Automation><Events><FloatEvent Id="0" Time="-63072000" Value="1" /></Events></Automation></AutomationEnvelope></Envelopes></AutomationEnvelopes>
     <DeviceChain>
      <Mixer>
       <Sends />
