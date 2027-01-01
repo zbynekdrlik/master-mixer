@@ -1,0 +1,26 @@
+[package]
+name = "mm-play"
+description = "Plays files through the mixer, as the hall would hear them"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+astack-graph.workspace = true
+astack-host.workspace = true
+clap = { version = "4", features = ["derive"] }
+hound = "3.5"
+mm-mix = { path = "../mm-mix" }
+mm-settings = { path = "../mm-settings" }
+mm-site = { path = "../mm-site" }
+serde_json = "1"
+
+[dev-dependencies]
+astack-testplug.workspace = true
+tempfile = "3"

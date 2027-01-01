@@ -1,0 +1,277 @@
+//! What is heard.
+
+use mm_settings::Values;
+use mm_site::{Site, Tap};
+
+use crate::{REST, close, device, hall, heard, mixer, plain, play};
+
+/// Two voices, the later one named first in the alphabet, and their sum.
+fn two() -> Site {
+    hall(
+        r#"
+        [[strip]]
+        id = "voice"
+        name = "Voice"
+        kind = "input"
+        card = [1]
+        devices = [{ id = "eq", plugin = "Eq" }]
+
+        [[strip]]
+        id = "band"
+        name = "Band"
+        kind = "input"
+        card = [3, 4]
+        devices = [{ id = "eq", plugin = "Eq" }, { id = "level", own = "gain" }]
+
+        [[strip]]
+        id = "hall"
+        name = "Hall"
+        kind = "bus"
+        strips = ["voice@after-mute", "band@after-mute"]
+
+        [[output]]
+        name = "Loudspeakers"
+        card = [7, 8]
+        from = "hall@after-mute"
+
+        [[output]]
+        name = "Subwoofer"
+        card = [5]
+        from = "hall@after-mute"
+        "#,
+    )
+}
+
+const SOUND: [(&str, [f64; 2]); 2] = [("voice", [0.1, 0.1]), ("band", [0.2, 0.04])];
+
+#[test]
+fn everything_is_set_as_the_settings_say() {
+    let site = two();
+    let mut settings = plain(&site);
+    let voice = settings.strips.get_mut("voice").unwrap();
+    (voice.trim_db, voice.fader_db) = (20.0, Some(-40.0));
+    settings.strips.get_mut("band").unwrap().pan = -1.0;
+    let level = device(&mut settings, "band", "level");
+    level.values = Values::GainDb(-20.0);
+
+    // The chains come in the order of the set-up file.
+    let mut mixer = mixer(&site, &settings, &[], &[3.0, 0.5]);
+    play(&mut mixer, 0, REST, &SOUND);
+    let voice = 0.1 * 3.0 * 0.1;
+    let band = 0.2 * 0.5 * 0.1 * 2f64.sqrt();
+    let all = heard(&mixer);
+    let channels: Vec<u16> = all.iter().map(|(card, _)| *card).collect();
+    assert_eq!(channels, [7, 8, 5]);
+    assert!(close(all[0].1, voice + band), "{all:?}");
+    assert!(close(all[1].1, voice), "{all:?}");
+    // One channel has both sides, 6 dB lower.
+    assert!(close(all[2].1, voice + band / 2.0), "{all:?}");
+    assert_eq!(mixer.broken(), []);
+}
+
+#[test]
+fn a_level_that_is_off_changes_nothing() {
+    let site = two();
+    let mut settings = plain(&site);
+    let level = device(&mut settings, "band", "level");
+    (level.values, level.on) = (Values::GainDb(-20.0), false);
+    settings.strips.get_mut("voice").unwrap().fader_db = None;
+    let mut mixer = mixer(&site, &settings, &[], &[1.0, 1.0]);
+    play(&mut mixer, 0, REST, &SOUND);
+    let all = heard(&mixer);
+    assert!(close(all[0].1, 0.2) && close(all[1].1, 0.04), "{all:?}");
+}
+
+#[test]
+fn a_place_is_heard_where_it_is_asked_for() {
+    let site = two();
+    let mut settings = plain(&site);
+    let voice = settings.strips.get_mut("voice").unwrap();
+    (voice.trim_db, voice.fader_db, voice.muted) = (20.0, Some(-20.0), true);
+    let places = [
+        "in",
+        "behind eq",
+        "before-fader",
+        "after-fader",
+        "after-mute",
+    ];
+    let also = places.map(|place| format!("voice@{place}").parse::<Tap>().unwrap());
+    let mut mixer = mixer(&site, &settings, &also, &[0.5, 1.0]);
+    play(&mut mixer, 0, REST, &SOUND);
+    let left = |place| mixer.engine.output(place, 128)[0][127];
+    let levels: Vec<f64> = mixer.places.iter().map(|place| left(*place)).collect();
+    for (level, wanted) in levels.iter().zip([1.0, 0.5, 0.5, 0.05, 0.0]) {
+        assert!(close(*level, wanted), "{levels:?}");
+    }
+    assert_eq!(levels.len(), 5);
+}
+
+#[test]
+fn a_gate_and_a_compressor_work_as_they_are_set() {
+    let site = hall(
+        r#"
+        [[strip]]
+        id = "voice"
+        name = "Voice"
+        kind = "input"
+        card = [1]
+        devices = [{ id = "gate", own = "gate" }, { id = "comp", own = "compressor" }]
+
+        [[output]]
+        name = "Voice"
+        card = [1]
+        from = "voice@after-mute"
+        "#,
+    );
+    let db = |level: f64| 20.0 * level.log10();
+    let out = |input: f64, gate: bool, compressor: bool| {
+        let mut settings = plain(&site);
+        device(&mut settings, "voice", "gate").on = gate;
+        device(&mut settings, "voice", "comp").on = compressor;
+        let mut mixer = mixer(&site, &settings, &[], &[]);
+        play(&mut mixer, 0, REST, &[("voice", [input; 2])]);
+        db(heard(&mixer)[0].1)
+    };
+    // -60 dB is below the gate, 0 dB above the compressor.
+    for (input, gate, compressor, wanted) in [
+        (0.001, true, true, -100.0),
+        (0.001, false, true, -60.0),
+        (1.0, true, true, -10.0),
+        (1.0, true, false, 0.0),
+    ] {
+        let level = out(input, gate, compressor);
+        assert!((level - wanted).abs() < 0.1, "{level} and not {wanted}");
+    }
+}
+
+/// A voice whose filter hears another place.
+fn filtered(key: &str) -> Site {
+    hall(&format!(
+        r#"
+        [[strip]]
+        id = "voice"
+        name = "Voice"
+        kind = "input"
+        card = [1]
+        devices = [
+            {{ id = "eq", own = "gain" }},
+            {{ id = "filter", plugin = "Filter", key = "{key}" }},
+        ]
+
+        [[strip]]
+        id = "band"
+        name = "Band"
+        kind = "input"
+        card = [3]
+
+        [[strip]]
+        id = "hall"
+        name = "Hall"
+        kind = "bus"
+        strips = ["voice@after-mute", "band@after-mute"]
+
+        [[strip]]
+        id = "dry"
+        name = "Dry"
+        kind = "bus"
+        strips = ["voice@behind eq"]
+
+        [[strip]]
+        id = "room"
+        name = "Room"
+        kind = "bus"
+        strips = ["hall@in", "dry@after-mute"]
+
+        [[output]]
+        name = "Voice"
+        card = [1]
+        from = "voice@after-mute"
+        "#
+    ))
+}
+
+#[test]
+fn a_filter_hears_the_loudspeakers_of_the_block_before() {
+    // Its second block is without what was heard of the first one: the bus, the
+    // one behind it, which has the voice twice, and the filter's own way out.
+    for (key, second) in [
+        ("hall@in", 0.0),
+        ("room@after-mute", -0.5),
+        ("voice@behind filter", 0.0),
+        ("voice@after-mute", 0.0),
+    ] {
+        let site = filtered(key);
+        let mut mixer = mixer(&site, &plain(&site), &[], &[1.0]);
+        // Silence, until everything rests.
+        play(&mut mixer, 0, REST, &[("voice", [0.0; 2])]);
+        for (block, wanted) in [(REST, 0.5), (REST + 1, second)] {
+            play(&mut mixer, block, 1, &[("voice", [0.5; 2])]);
+            let level = heard(&mixer)[0].1;
+            assert!(close(level, wanted), "{key}: {level} and not {wanted}");
+        }
+    }
+}
+
+#[test]
+fn what_is_there_already_is_heard_in_the_same_block() {
+    for (key, wanted) in [
+        ("band@after-mute", 0.3),
+        ("voice@in", 0.0),
+        ("voice@behind eq", 0.0),
+        ("dry@after-mute", 0.0),
+    ] {
+        let site = filtered(key);
+        let mut mixer = mixer(&site, &plain(&site), &[], &[1.0]);
+        play(&mut mixer, 0, REST, &[]);
+        play(
+            &mut mixer,
+            REST,
+            1,
+            &[("voice", [0.5; 2]), ("band", [0.2; 2])],
+        );
+        let level = heard(&mixer)[0].1;
+        assert!(close(level, wanted), "{key}: {level}");
+    }
+}
+
+#[test]
+fn what_is_no_sound_is_told_with_its_strip() {
+    let site = two();
+    let mut mixer = mixer(&site, &plain(&site), &[], &[1.0, f64::NAN]);
+    play(
+        &mut mixer,
+        0,
+        2,
+        &[("voice", [f64::NAN; 2]), ("band", [0.1; 2])],
+    );
+    let broken = mixer.broken();
+    let names: Vec<&str> = broken.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["voice", "band: Eq"]);
+    assert!(broken.iter().all(|(_, blocks)| *blocks == 2), "{broken:?}");
+}
+
+#[test]
+fn a_player_plays_what_is_written_to_it() {
+    let site = hall(
+        r#"
+        [[strip]]
+        id = "review"
+        name = "Review"
+        kind = "input"
+        player = true
+
+        [[output]]
+        name = "Review"
+        card = [1]
+        from = "review@after-mute"
+        "#,
+    );
+    let mut mixer = mixer(&site, &plain(&site), &[], &[]);
+    let feed = mixer.feeds.get_mut("review").unwrap();
+    assert_eq!(feed.room(), 2 * 96_000);
+    while feed.write([0.5, 0.25]) {}
+    let review = mixer.strip("review").unwrap();
+    mixer.control.change().play(review, 0).give().unwrap();
+    play(&mut mixer, 0, REST, &[]);
+    assert!(close(heard(&mixer)[0].1, (0.5 + 0.25) / 2.0));
+}

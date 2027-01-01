@@ -1,0 +1,295 @@
+//! The program with files, and the test plug-in in a process of its own.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test may fail this way"
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use astack_testplug::{CRASH, KEY};
+use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+
+const RATE: u32 = 96_000;
+/// A voice with two plug-ins, the first of which takes the loudspeakers out, a
+/// band, and a player.
+const HALL: &str = r#"
+name = "Test"
+rate = 96000
+block = 128
+
+[[strip]]
+id = "voice"
+name = "Voice"
+kind = "input"
+card = [1]
+devices = [
+    { id = "filter", plugin = "astack-testplug", key = "hall@after-mute" },
+    { id = "eq", plugin = "astack-testplug" },
+]
+
+[[strip]]
+id = "band"
+name = "Band"
+kind = "input"
+card = [3, 4]
+
+[[strip]]
+id = "review"
+name = "Review"
+kind = "input"
+player = true
+
+[[strip]]
+id = "hall"
+name = "Hall"
+kind = "bus"
+strips = ["voice@after-mute", "band@after-mute", "review@after-mute"]
+
+[[output]]
+name = "Loudspeakers"
+card = [7, 8]
+from = "hall@after-mute"
+
+[[output]]
+name = "Voice"
+card = [5]
+from = "voice@after-mute"
+"#;
+
+/// A folder with everything the program needs.
+struct Stage {
+    folder: tempfile::TempDir,
+    plugin: PathBuf,
+}
+
+impl Stage {
+    /// The two plug-ins have these gains and no delay.
+    fn new(filter: f64, eq: f64) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let plugin = astack_testplug::install(folder.path()).unwrap();
+        let stage = Self { folder, plugin };
+        let state = |gain| {
+            let settings = astack_testplug::Settings {
+                gain,
+                delay: 0,
+                ..Default::default()
+            };
+            serde_json::to_value(mm_settings::PluginState(settings.to_state())).unwrap()
+        };
+        let strip = |devices: serde_json::Value| {
+            serde_json::json!({
+                "trim_db": 0.0, "pan": 0.0, "fader_db": 0.0, "muted": false, "devices": devices
+            })
+        };
+        let plugin = |gain| serde_json::json!({ "on": true, "values": { "plugin": state(gain) } });
+        let settings = serde_json::json!({ "strips": {
+            "voice": strip(serde_json::json!({ "filter": plugin(filter), "eq": plugin(eq) })),
+            "band": strip(serde_json::json!({})),
+            "review": strip(serde_json::json!({})),
+            "hall": strip(serde_json::json!({})),
+        }});
+        std::fs::write(stage.path("hall.toml"), HALL).unwrap();
+        std::fs::write(stage.path("settings.json"), settings.to_string()).unwrap();
+        stage
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    fn wav(&self, name: &str, rate: u32, channels: u16, samples: &[i32]) {
+        let spec = WavSpec {
+            channels,
+            sample_rate: rate,
+            bits_per_sample: 24,
+            sample_format: SampleFormat::Int,
+        };
+        let mut file = WavWriter::create(self.path(name), spec).unwrap();
+        for sample in samples {
+            file.write_sample(*sample).unwrap();
+        }
+        file.finalize().unwrap();
+    }
+
+    fn play(&self, more: &[&str]) -> Output {
+        self.play_with(&self.plugin, "astack-testplug", more)
+    }
+
+    fn play_with(&self, plugin: &Path, name: &str, more: &[&str]) -> Output {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_mm-play"));
+        program.current_dir(self.folder.path()).env(KEY, "1");
+        program.args(["--set-up", "hall.toml", "--settings", "settings.json"]);
+        program.arg("--plugin");
+        program.arg(format!("{name}={}", plugin.display()));
+        program.args(more).output().unwrap()
+    }
+
+    /// The samples of a file that was written.
+    fn heard(&self, name: &str) -> Vec<f32> {
+        let mut file = WavReader::open(self.path("out").join(name)).unwrap();
+        assert_eq!((file.spec().channels, file.spec().sample_rate), (1, RATE));
+        file.samples().map(Result::unwrap).collect()
+    }
+}
+
+/// A fraction of full scale in 24 bits.
+fn bits(level: f64) -> i32 {
+    (level * f64::from(1 << 23)) as i32
+}
+
+fn said(output: &Output) -> String {
+    assert!(!output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stderr).trim().to_owned()
+}
+
+#[test]
+fn what_the_hall_would_hear_is_written() {
+    let stage = Stage::new(0.5, 0.5);
+    let frames = RATE as usize / 2;
+    stage.wav("voice.wav", RATE, 1, &vec![bits(0.5); frames]);
+    let band = [bits(0.25), bits(-0.125)].repeat(frames);
+    stage.wav("band.wav", RATE, 2, &band);
+    let output = stage.play(&[
+        "--in",
+        "voice=voice.wav",
+        "--in",
+        "band=band.wav",
+        "--at",
+        "voice@behind filter",
+        "--tail",
+        "0",
+        "out",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+
+    let mut files: Vec<String> = std::fs::read_dir(stage.path("out"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "out-05.wav",
+            "out-07.wav",
+            "out-08.wav",
+            "voice@behind-filter.left.wav",
+            "voice@behind-filter.right.wav",
+        ]
+    );
+    let ends = files.iter().map(|file| {
+        let sound = stage.heard(file);
+        assert_eq!(sound.len(), frames, "{file}");
+        sound[frames - 1]
+    });
+    let ends: Vec<f32> = ends.collect();
+    // Of what is heard the filter takes the loudspeakers out, so the voice comes
+    // to rest where it is a quarter of itself without them.
+    let voice = |band: f64| 0.25 * (0.5 - band) / 1.25;
+    let (left, right) = (voice(0.25), voice(-0.125));
+    let wanted = [
+        f64::midpoint(left, right),
+        left + 0.25,
+        right - 0.125,
+        2.0 * left,
+        2.0 * right,
+    ];
+    for ((end, wanted), file) in ends.iter().zip(wanted).zip(&files) {
+        assert!(
+            (f64::from(*end) - wanted).abs() < 1e-6,
+            "{file}: {end} and not {wanted}"
+        );
+    }
+}
+
+#[test]
+fn a_file_goes_on_for_its_tail() {
+    let stage = Stage::new(0.5, 0.5);
+    // Three frames less than three blocks.
+    stage.wav("voice.wav", RATE, 1, &[bits(0.5); 381]);
+    let output = stage.play(&["--in", "voice=voice.wav", "out"]);
+    assert!(output.status.success(), "{output:?}");
+    let sound = stage.heard("out-05.wav");
+    assert_eq!(sound.len(), 384 + RATE as usize);
+    assert!(sound[380] > 0.0);
+    // Three of its frames more would be as loud as the last one.
+    assert!(sound[381..384].iter().all(|sample| *sample <= 0.0));
+    // What the filter still hears dies away.
+    assert!(sound[10_000..].iter().all(|sample| sample.abs() < 1e-6));
+    let output = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.contains("voice: astack-testplug"), "{output}");
+    assert!(
+        output.contains("753 blocks, and every one went through all plug-ins"),
+        "{output}"
+    );
+}
+
+#[test]
+fn sound_that_went_past_the_plug_ins_is_no_result() {
+    let stage = Stage::new(0.5, 1.0);
+    let spec = WavSpec {
+        channels: 1,
+        sample_rate: RATE,
+        bits_per_sample: 32,
+        sample_format: SampleFormat::Float,
+    };
+    let mut file = WavWriter::create(stage.path("voice.wav"), spec).unwrap();
+    for frame in 0..4 * 128 {
+        let sample = if frame == 128 { CRASH as f32 } else { 0.1 };
+        file.write_sample(sample).unwrap();
+    }
+    file.finalize().unwrap();
+    let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
+    assert!(error.contains("blocks went past them"), "{error}");
+}
+
+#[test]
+fn files_that_are_not_the_strips_are_refused() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("slow.wav", 48_000, 1, &[0; 128]);
+    stage.wav("stereo.wav", RATE, 2, &[0; 256]);
+    for (input, problem) in [
+        (
+            "voice=slow.wav",
+            "slow.wav: 1 channels at 48000 Hz, and strip voice has 1 at 96000",
+        ),
+        (
+            "voice=stereo.wav",
+            "stereo.wav: 2 channels at 96000 Hz, and strip voice has 1 at 96000",
+        ),
+        ("nobody=stereo.wav", "stereo.wav: there is no strip nobody"),
+        ("review=stereo.wav", "stereo.wav: strip review has no input"),
+        ("hall=stereo.wav", "stereo.wav: strip hall has no input"),
+    ] {
+        assert_eq!(said(&stage.play(&["--in", input, "out"])), problem);
+    }
+    let error = said(&stage.play(&["--in", "voice=none.wav", "out"]));
+    assert!(error.starts_with("none.wav: "), "{error}");
+    assert!(!stage.path("out").exists());
+}
+
+#[test]
+fn a_plug_in_that_is_not_known_is_refused() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 128]);
+    let more = ["--in", "voice=voice.wav", "out"];
+    let error = said(&stage.play_with(&stage.plugin, "another", &more));
+    assert_eq!(error, "where is the plug-in astack-testplug?");
+    let error = said(&stage.play_with(Path::new("nowhere.vst3"), "astack-testplug", &more));
+    assert!(
+        error.starts_with("voice: astack-testplug, astack-testplug: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn what_was_written_before_stays() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 128]);
+    std::fs::create_dir(stage.path("out")).unwrap();
+    let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
+    assert!(error.starts_with("out: "), "{error}");
+}
