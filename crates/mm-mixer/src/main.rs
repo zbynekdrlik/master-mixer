@@ -83,11 +83,11 @@ fn play(root: &Path) -> Result<(), Box<dyn Error>> {
     let told_to_end = runtime.block_on(async { mm_mixer::told_to_end() })?;
     let mixer = Mixer::start(installed.setup)?;
     runtime.block_on(async {
+        // The mixer is there until the end of this function, so this is told first.
         tokio::select! {
             ended = mixer.serve(listener, keys) => ended?,
-            () = told_to_end => {}
+            () = told_to_end => tracing::info!("the mixer is told to end"),
         }
-        tracing::info!("the mixer was told to end");
         Ok(())
     })
 }

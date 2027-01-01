@@ -1354,6 +1354,24 @@ fn it_can_be_ended_while_a_plug_in_hangs_that_is_loaded() {
     assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
 }
 
+/// Else nobody knows why it ended when it was killed on the way.
+#[cfg(unix)]
+#[test]
+fn it_says_that_it_was_told_to_end_before_it_does() {
+    let stage = Stage::new();
+    let mut child = Program(program(&stage).spawn().unwrap());
+    let sound = says(&stage, "the sound was started process=");
+    let sound = sound.split(' ').next().unwrap().parse().unwrap();
+    says(&stage, "surfaces are answered address=");
+    // It is waited for, for as long as a card may take.
+    signal(sound, "-STOP");
+    signal(child.0.id(), "-TERM");
+    says(&stage, "the mixer is told to end");
+    assert!(child.0.try_wait().unwrap().is_none());
+    signal(sound, "-KILL");
+    assert!(child.0.wait().unwrap().success());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn whoever_starts_it_with_nohup_may_close_the_console() {
