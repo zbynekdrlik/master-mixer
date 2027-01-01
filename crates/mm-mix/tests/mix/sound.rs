@@ -453,6 +453,8 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
           { id = "eq", plugin = "Eq", without_db = 0 },
           { id = "gate", own = "gate" },
           { id = "comp", own = "compressor" },
+          { id = "glue", own = "glue" },
+          { id = "bands", own = "multiband" },
         ]
 
         [[strip]]
@@ -491,6 +493,16 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         panic!("a compressor")
     };
     comp.gain_db = 3.0;
+    let Values::Glue(mut glue) = before.strips["voice"].devices["glue"].values.clone() else {
+        panic!("a glue")
+    };
+    glue.gain_db = 2.0;
+    let Values::Multiband(mut bands) = before.strips["voice"].devices["bands"].values.clone()
+    else {
+        panic!("three bands")
+    };
+    // What comes in is a steady level, which is in the low band.
+    (bands.low.above_db, bands.low.above_ratio) = (-30.0, -0.5);
     let steps = [
         vec![of("voice", What::TrimDb(-6.0)), of("voice", What::Pan(0.5))],
         vec![of("voice", What::FaderDb(Some(-10.0)))],
@@ -498,6 +510,8 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         vec![of("voice", device("gate", true, Values::Gate(gate)))],
         vec![of("voice", device("comp", true, Values::Compressor(comp)))],
         vec![of("voice", device("comp", false, Values::Compressor(comp)))],
+        vec![of("voice", device("glue", true, Values::Glue(glue)))],
+        vec![of("voice", device("bands", true, Values::Multiband(bands)))],
         // It is not the mixer's to change: whoever hosts the plug-in switches it.
         vec![of(
             "voice",
@@ -528,7 +542,7 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
             .zip(&wanted)
             .all(|(a, b)| (a.1 - b.1).abs() < 1e-6);
         assert!(is_same, "step {nth}: {now:?} and not {wanted:?}");
-        assert_eq!(now == last, nth == 6, "step {nth}: {now:?} after {last:?}");
+        assert_eq!(now == last, nth == 8, "step {nth}: {now:?} after {last:?}");
         last = now;
     }
 }

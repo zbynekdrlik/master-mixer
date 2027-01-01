@@ -12,7 +12,10 @@ mod sound;
 use std::time::Instant;
 
 use astack_core::Beside;
-use astack_dynamics::{CompressorSettings, GateSettings};
+use astack_dynamics::{
+    BandSettings, CompressorSettings, GateSettings, GlueAttack, GlueRelease, GlueSettings,
+    MultibandSettings,
+};
 use mm_mix::{Mixer, Plan, PlanError};
 use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
 use mm_site::{Own, Site, Sort, Tap};
@@ -29,7 +32,7 @@ fn hall(rest: &str) -> Site {
 
 /// Everything at 0 dB and heard, and every device on: a level of 0 dB, a gate
 /// that lowers what is below -20 dB by 40, a compressor that halves the decibels
-/// above -20, and plug-ins whose state is the device's id.
+/// above -20, the other two that do nothing, and plug-ins whose state is the device's id.
 fn plain(site: &Site) -> Settings {
     let values = |sort: &Sort, id: &str| match sort {
         Sort::Plugin(_) => Values::Plugin(PluginState(id.as_bytes().to_vec())),
@@ -54,6 +57,33 @@ fn plain(site: &Site) -> Settings {
             gain_db: 0.0,
             look_ahead_ms: 0.0,
         }),
+        Sort::Own(Own::Glue) => Values::Glue(GlueSettings {
+            threshold_db: 0.0,
+            attack: GlueAttack::Ms1,
+            release: GlueRelease::Ms600,
+            gain_db: 0.0,
+            soft_clip: false,
+        }),
+        Sort::Own(Own::Multiband) => {
+            let band = BandSettings {
+                input_db: 0.0,
+                above_db: 0.0,
+                above_ratio: 0.0,
+                below_db: -80.0,
+                below_ratio: 0.0,
+                attack_ms: 1.0,
+                release_ms: 1.0,
+                gain_db: 0.0,
+            };
+            Values::Multiband(Box::new(MultibandSettings {
+                low_hz: 200.0,
+                high_hz: 2500.0,
+                low: band,
+                mid: band,
+                high: band,
+                gain_db: 0.0,
+            }))
+        }
         Sort::Own(other) => panic!("{other:?} cannot be set yet"),
     };
     let strips = site.strips.iter().map(|strip| {

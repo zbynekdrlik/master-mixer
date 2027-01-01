@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use astack_core::{Beside, SettingError};
-use astack_dynamics::{Compressor, Gate};
+use astack_dynamics::{Compressor, Gate, Glue, Multiband};
 use astack_graph::{ChangeError, Key, Layout, LayoutError, StripId};
 use mm_settings::{DeviceSettings, Settings, Values};
 use mm_site::{Place, Site, Source, Tap};
@@ -302,6 +302,14 @@ fn ours(
         Values::Compressor(compressor) => {
             let compressor = Compressor::new(compressor, rate)?;
             Some(Handle::Compressor(layout.device(strip, compressor, key)))
+        }
+        Values::Glue(glue) => {
+            let glue = Glue::new(glue, rate)?;
+            Some(Handle::Glue(layout.device(strip, glue, key)))
+        }
+        Values::Multiband(bands) => {
+            let bands = Multiband::new(bands, rate)?;
+            Some(Handle::Multiband(layout.device(strip, bands, key)))
         }
         Values::Plugin(_) => None,
     })
