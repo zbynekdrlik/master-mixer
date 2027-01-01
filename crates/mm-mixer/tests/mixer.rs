@@ -959,6 +959,18 @@ fn settings_that_do_not_fit_are_passed_by() {
     );
 }
 
+/// Somebody has changed the set-up file. What is heard then is for them to say, and not
+/// what there was some time ago.
+#[test]
+fn settings_of_another_set_up_are_told_and_not_passed_by() {
+    let stage = Stage::new();
+    let mut settings = stage.settings();
+    settings.strips.remove("band").unwrap();
+    stage.write(OWN_SETTINGS, &serde_json::to_string(&settings).unwrap());
+    let told = Mixer::start(stage.setup()).err().unwrap().to_string();
+    assert!(told.contains("strip band is not set"), "{told}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sound_that_hangs_is_started_again() {

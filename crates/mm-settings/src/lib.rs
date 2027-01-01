@@ -62,11 +62,19 @@ pub const FADER_DB: RangeInclusive<f64> = -70.0..=6.0;
 pub const TRIM_DB: RangeInclusive<f64> = -35.0..=35.0;
 
 impl Settings {
-    /// What keeps these from being the settings of `site`: something that is not
-    /// set, is set and not there, or is out of its range.
+    /// What this version never takes, whatever is in the set-up file: a value out of its
+    /// range, or a plug-in without a state.
+    #[must_use]
+    pub fn beyond(&self) -> Vec<String> {
+        let strips = self.strips.iter();
+        strips.flat_map(|(id, strip)| strip.beyond(id)).collect()
+    }
+
+    /// What keeps these from being the settings of `site`: what is [`beyond`](Self::beyond),
+    /// and something that is not set, or is set and not there.
     #[must_use]
     pub fn problems(&self, site: &Site) -> Vec<String> {
-        let mut problems = Vec::new();
+        let mut problems = self.beyond();
         for strip in &site.strips {
             match self.strips.get(&strip.id) {
                 Some(settings) => problems.extend(settings.problems(strip)),
@@ -80,8 +88,8 @@ impl Settings {
 }
 
 impl StripSettings {
-    fn problems(&self, strip: &Strip) -> Vec<String> {
-        let who = format!("strip {}", strip.id);
+    fn beyond(&self, id: &str) -> Vec<String> {
+        let who = format!("strip {id}");
         let mut problems = Vec::new();
         if !TRIM_DB.contains(&self.trim_db) {
             problems.push(format!("{who}: a trim of {} dB", self.trim_db));
@@ -94,12 +102,23 @@ impl StripSettings {
         {
             problems.push(format!("{who}: a fader at {db} dB"));
         }
+        for (device, settings) in &self.devices {
+            let problem = settings.values.beyond();
+            problems.extend(problem.map(|problem| format!("{who}, device {device}: {problem}")));
+        }
+        problems
+    }
+
+    fn problems(&self, strip: &Strip) -> Vec<String> {
+        let who = format!("strip {}", strip.id);
+        let mut problems = Vec::new();
         for device in &strip.devices {
             let who = format!("{who}, device {}", device.id);
             match self.devices.get(&device.id) {
+                Some(settings) if !settings.values.are_of(&device.sort) => {
+                    problems.push(format!("{who}: these are the settings of something else"));
+                }
                 Some(settings) => {
-                    let problem = settings.values.problem(&device.sort);
-                    problems.extend(problem.map(|problem| format!("{who}: {problem}")));
                     if let (Values::Gate(gate), None) = (&settings.values, &device.key)
                         && gate.keyed
                     {
@@ -119,23 +138,25 @@ impl StripSettings {
 }
 
 impl Values {
-    fn problem(&self, sort: &Sort) -> Option<String> {
-        match (self, sort) {
-            (Self::GainDb(db), Sort::Own(Own::Gain)) => {
-                (!TRIM_DB.contains(db)).then(|| format!("a gain of {db} dB"))
-            }
-            (Self::Gate(gate), Sort::Own(Own::Gate)) => {
-                gate.check().err().map(|error| error.to_string())
-            }
-            (Self::Compressor(compressor), Sort::Own(Own::Compressor)) => {
-                compressor.check().err().map(|error| error.to_string())
-            }
+    fn beyond(&self) -> Option<String> {
+        match self {
+            Self::GainDb(db) => (!TRIM_DB.contains(db)).then(|| format!("a gain of {db} dB")),
+            Self::Gate(gate) => gate.check().err().map(|error| error.to_string()),
+            Self::Compressor(compressor) => compressor.check().err().map(|error| error.to_string()),
             // It would begin as it came from the shop.
-            (Self::Plugin(state), Sort::Plugin(_)) => state
-                .0
-                .is_empty()
-                .then(|| "a plug-in without a state".to_owned()),
-            _ => Some("these are the settings of something else".to_owned()),
+            Self::Plugin(state) => {
+                (state.0.is_empty()).then(|| "a plug-in without a state".to_owned())
+            }
         }
+    }
+
+    fn are_of(&self, sort: &Sort) -> bool {
+        matches!(
+            (self, sort),
+            (Self::GainDb(_), Sort::Own(Own::Gain))
+                | (Self::Gate(_), Sort::Own(Own::Gate))
+                | (Self::Compressor(_), Sort::Own(Own::Compressor))
+                | (Self::Plugin(_), Sort::Plugin(_))
+        )
     }
 }

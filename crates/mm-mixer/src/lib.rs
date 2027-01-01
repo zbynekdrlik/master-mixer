@@ -240,7 +240,13 @@ fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
 /// The newest settings that this version can use, and what is to be known of them.
 fn open(file: &Path) -> Result<(Keep, Settings, Begun), MixerError> {
     let no = |error| MixerError::File(file.to_path_buf(), error);
-    let found = Keep::of_version::<Settings>(file, env!("CARGO_PKG_VERSION"), PACE);
+    // Not what does not fit the set-up file: that is somebody's mistake and told as one, and
+    // not a reason to take settings of long ago.
+    let fits = |settings: &Settings| {
+        let beyond = settings.beyond();
+        beyond.is_empty().then_some(()).ok_or(beyond.join("; "))
+    };
+    let found = Keep::of_version_that(file, env!("CARGO_PKG_VERSION"), PACE, fits);
     let (keep, newest) = found.map_err(no)?;
     let name = |file: &Path| {
         let name = file.file_name().unwrap_or(file.as_os_str());

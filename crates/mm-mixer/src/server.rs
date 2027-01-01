@@ -201,11 +201,11 @@ impl Server {
 
     /// Whether it is heard, or why not.
     fn tell(&self, ready: Result<(), String>) {
-        self.desk.ready(ready.clone());
         self.status.send_modify(|status| {
             status.plays = ready.is_ok();
-            status.because = ready.err();
+            status.because = ready.clone().err();
         });
+        self.desk.ready(ready);
     }
 
     /// The same of each.
@@ -610,8 +610,11 @@ impl Server {
         }
     }
 
+    /// The status first, here and in [`tell`](Self::tell): whoever hears something at a
+    /// surface and looks there has to find it.
     fn look_at_plugins(&mut self) {
         let mut past = BTreeSet::new();
+        let mut looks = Vec::new();
         for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
                 tracing::warn!(strip = look.strip, %event, "the plug-ins");
@@ -624,19 +627,22 @@ impl Server {
             if state != DeviceState::Runs {
                 past.insert(look.strip.to_owned());
             }
-            self.desk.now(look.strip, |now| {
-                for id in look.devices {
-                    if let Some(device) = now.devices.get_mut(id) {
-                        device.state = state.clone();
-                    }
-                }
-            });
+            looks.push((look.strip, look.devices, state));
         }
         self.status.send_if_modified(|status| {
             let is_new = status.passed_by != past;
             status.passed_by = past;
             is_new
         });
+        for (strip, devices, state) in looks {
+            self.desk.now(strip, |now| {
+                for id in devices {
+                    if let Some(device) = now.devices.get_mut(id) {
+                        device.state = state.clone();
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -1133,12 +1139,28 @@ mod tests {
         plays();
         let counts = timeout(LONG, status.wait_for(|status| status.counts.is_some()));
         assert_eq!(counts.await.unwrap().unwrap().crashes, 0);
-        seen.mark_unchanged();
+        let is_ready = |ready| {
+            move |seen: &wstack_mixer::follow::Seen| {
+                seen.state.as_ref().is_some_and(|s| s.mixer.ready == ready)
+            }
+        };
+        drop(
+            timeout(LONG, seen.wait_for(is_ready(true)))
+                .await
+                .unwrap()
+                .unwrap(),
+        );
         // One that ended soon after its start comes again only after a while.
         events.send(Event::Ended(1)).unwrap();
         until(false, 1);
+        drop(
+            timeout(LONG, seen.wait_for(is_ready(false)))
+                .await
+                .unwrap()
+                .unwrap(),
+        );
         plays();
-        let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
+        let ready = seen.wait_for(is_ready(true));
         assert!(timeout(Duration::from_millis(300), ready).await.is_err());
         until(true, 2);
         // Nobody counts for the one that comes.
