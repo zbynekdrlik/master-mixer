@@ -216,14 +216,14 @@ impl Drop for Plugins {
     /// that start is given up, and nobody waits so long.
     fn drop(&mut self) {
         self.0.iter_mut().for_each(|kept| kept.switches.end());
-        let have_ended = (0..ENDS).any(|_| {
-            let have_ended = self.0.iter().all(|kept| kept.switches.has_ended());
-            if !have_ended {
+        let hangs = (0..ENDS).all(|_| {
+            let is_busy = self.0.iter().any(|kept| kept.switches.is_busy());
+            if is_busy {
                 std::thread::sleep(LOOK);
             }
-            have_ended
+            is_busy
         });
-        if !have_ended {
+        if hangs {
             tracing::error!("a chain of plug-ins is still being started, and is left alone");
         }
     }

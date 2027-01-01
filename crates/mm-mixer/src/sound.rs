@@ -139,14 +139,16 @@ fn write(mut to: ChildStdin, words: &Receiver<ToSound>) {
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use mm_sound::{Card, FromSound};
 
     use super::*;
 
-    #[test]
-    fn what_a_driver_prints_ends_nothing() {
-        let setup = Setup {
-            program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/prints.sh").into(),
+    fn setup(program: &str, log: Option<PathBuf>) -> Setup {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        Setup {
+            program: data.join(program),
             set_up: "".into(),
             settings: "".into(),
             on: "".into(),
@@ -155,10 +157,30 @@ mod tests {
                 hears: 0.0,
                 opens_ms: 0,
             },
-            log: None,
+            log,
+        }
+    }
+
+    /// One that does not end by itself either.
+    #[test]
+    fn whoever_drops_it_leaves_nothing_of_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = setup("stays.sh", Some(folder.path().to_path_buf()));
+        let sound = Sound::start(&setup, 1, mpsc::channel().0).unwrap();
+        let process = sound.id().to_string();
+        let is_there = || {
+            let asked = Command::new("kill").args(["-0", &process]).output();
+            asked.unwrap().status.success()
         };
+        assert!(is_there());
+        drop(sound);
+        assert!(!is_there());
+    }
+
+    #[test]
+    fn what_a_driver_prints_ends_nothing() {
         let (events, said) = mpsc::channel();
-        let mut sound = Sound::start(&setup, 7, events).unwrap();
+        let mut sound = Sound::start(&setup("prints.sh", None), 7, events).unwrap();
         let next = || said.recv_timeout(Duration::from_secs(20)).unwrap();
         let word = next();
         assert!(matches!(word, Event::Said(7, FromSound::Levels(_))));

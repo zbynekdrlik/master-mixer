@@ -130,14 +130,12 @@ fn is_so_within(long: Duration, is_so: impl Fn() -> bool) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
     use dstack_asio::{DeviceEvents, Engine, Inputs, Opened, Reason, Started};
-    use tracing::span::{Attributes, Id, Record};
-    use tracing::{Event, Level, Metadata, Subscriber};
 
     use super::*;
+    use crate::by_hand::errors;
 
     /// Its driver comes back from a call when the first ends, and releases the card
     /// slowly.
@@ -173,29 +171,6 @@ mod tests {
         }
 
         fn close(&mut self) {}
-    }
-
-    /// Counts what is told as an error while this is done.
-    fn errors(what: impl FnOnce()) -> usize {
-        struct Errors(Arc<AtomicUsize>);
-        impl Subscriber for Errors {
-            fn enabled(&self, of: &Metadata<'_>) -> bool {
-                *of.level() == Level::ERROR
-            }
-            fn new_span(&self, _: &Attributes<'_>) -> Id {
-                Id::from_u64(1)
-            }
-            fn record(&self, _: &Id, _: &Record<'_>) {}
-            fn record_follows_from(&self, _: &Id, _: &Id) {}
-            fn event(&self, _: &Event<'_>) {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-            fn enter(&self, _: &Id) {}
-            fn exit(&self, _: &Id) {}
-        }
-        let all = Arc::new(AtomicUsize::new(0));
-        tracing::subscriber::with_default(Errors(Arc::clone(&all)), what);
-        all.load(Ordering::Relaxed)
     }
 
     /// And whether the card was released.

@@ -1538,6 +1538,7 @@ dependencies = [
  "astack-testplug",
  "axum",
  "clap",
+ "libc",
  "mm-mix",
  "mm-plugins",
  "mm-settings",

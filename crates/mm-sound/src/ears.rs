@@ -20,8 +20,6 @@ const STANDS: Duration = Duration::from_millis(20);
 /// When everything comes later than it should by more than [`STANDS`] for so long, it is
 /// not whoever takes it that is late: the card left out some sound here and there.
 const LEFT_OUT: Duration = Duration::from_millis(500);
-/// Looking at two clocks takes less than one microsecond.
-const HELD_UP: Duration = Duration::from_micros(50);
 /// The clock of the card and that of the computer do not go alike. One part in so many
 /// is more than they ever differ.
 const DIFFER: u32 = 1000;
@@ -65,11 +63,12 @@ impl Now {
         let look = || {
             let steady = Instant::now();
             let since_1970 = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-            (steady.elapsed(), Self { steady, since_1970 })
+            (steady.elapsed(), steady, since_1970)
         };
-        // Whoever was held up in between has two moments and not one.
-        let (took, now) = look();
-        if took < HELD_UP { now } else { look().1 }
+        // Whoever was held up in between has two moments and not one. That is hardly so
+        // twice, and the look that took less time counts.
+        let (_, steady, since_1970) = look().min(look());
+        Self { steady, since_1970 }
     }
 }
 
@@ -393,6 +392,19 @@ mod tests {
         let after = played.play(1).remove(0);
         assert!(after.first.abs_diff(128 + 9600) <= 1, "{}", after.first);
         assert_eq!(before.began_us, after.began_us);
+    }
+
+    #[test]
+    fn whoever_wants_what_is_not_there_is_told() {
+        let mut played = Played::new();
+        for (place, wanted) in [("s1@after-mute", 0), ("nobody@after-mute", 1)] {
+            let taps = [place.parse().unwrap()];
+            let Played {
+                by_hand, listening, ..
+            } = &mut played;
+            let told = by_hand::errors(|| listening.want(&mut by_hand.controls, &taps));
+            assert_eq!(told, wanted, "{place}");
+        }
     }
 
     #[test]

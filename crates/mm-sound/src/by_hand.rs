@@ -2,9 +2,14 @@
 
 #![allow(clippy::unwrap_used, reason = "a test may fail this way")]
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use mm_mix::{Controls, Listeners, Mixer, Plan, Sound};
 use mm_settings::{Settings, StripSettings};
 use mm_site::Site;
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Level, Metadata, Subscriber};
 
 pub(crate) const BLOCK: usize = 128;
 /// Each strip is this much louder than the one before.
@@ -71,4 +76,27 @@ pub(crate) fn play(sound: &mut Sound, controls: &Controls, start: &mut u64, bloc
         sound.engine.process(*start, BLOCK, &[]);
         *start += BLOCK as u64;
     }
+}
+
+/// Counts what is told as an error while this is done.
+pub(crate) fn errors(what: impl FnOnce()) -> usize {
+    struct Errors(Arc<AtomicUsize>);
+    impl Subscriber for Errors {
+        fn enabled(&self, of: &Metadata<'_>) -> bool {
+            *of.level() == Level::ERROR
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, _: &Event<'_>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+    let all = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(Errors(Arc::clone(&all)), what);
+    all.load(Ordering::Relaxed)
 }

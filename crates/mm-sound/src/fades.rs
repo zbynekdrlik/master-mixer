@@ -176,6 +176,38 @@ mod tests {
         }
     }
 
+    /// Whoever looks may be held up, whichever look was the last one.
+    #[test]
+    fn it_goes_on_while_nobody_looks() {
+        for looks in 10..13 {
+            let mut played = Played::new(1);
+            let mut fades = Fades::new(96_000, BLOCK);
+            let fade = Fade {
+                from: 0.0,
+                to: -60.0,
+                long: LOOK * 60,
+                began: Instant::now(),
+            };
+            let began = fade.began;
+            fades.begin("s1".into(), fade);
+            for nth in 0..looks {
+                fades.look(&mut played.controls, began + LOOK * nth);
+                played.pass(all(nth));
+            }
+            (0..30).for_each(|nth| played.pass(all(nth)));
+            let strip = played.controls.strip("s1").unwrap().at(Place::AfterMute);
+            // What was before does not count.
+            let _ = played.controls.graph.level(strip);
+            played.pass(1);
+            let heard = 20.0 * (played.controls.graph.level(strip)[0] / 0.05).log10();
+            let is = -f64::from(looks + 30);
+            assert!(
+                (is - heard).abs() < 4.0,
+                "{heard} after {looks} and not {is}"
+            );
+        }
+    }
+
     #[test]
     fn a_card_that_opens_later_hears_it_where_it_is_then() {
         for (from, to) in [(-60.0, 0.0), (0.0, -60.0)] {
@@ -237,37 +269,40 @@ mod tests {
 
     #[test]
     fn whoever_takes_the_fader_has_it() {
-        let mut played = Played::new(2);
-        let mut fades = Fades::new(96_000, BLOCK);
-        let began = Instant::now();
-        for strip in ["s1", "s2", "nobody"] {
-            let fade = Fade {
-                from: 0.0,
-                to: -40.0,
-                long: LOOK * 10,
-                began,
-            };
-            fades.begin(strip.into(), fade);
-        }
-        for nth in 0..20 {
-            if nth == 5 {
-                fades.end("s1");
-                let what = What::FaderDb(Some(6.0));
-                let strip = "s1".into();
-                played.controls.change(&[Change { strip, what }]).unwrap();
+        // Before the sound has the rest of it, and behind that.
+        for taken in [1, 5] {
+            let mut played = Played::new(2);
+            let mut fades = Fades::new(96_000, BLOCK);
+            let began = Instant::now();
+            for strip in ["s1", "s2", "nobody"] {
+                let fade = Fade {
+                    from: 0.0,
+                    to: -40.0,
+                    long: LOOK * 10,
+                    began,
+                };
+                fades.begin(strip.into(), fade);
             }
-            fades.look(&mut played.controls, began + LOOK * nth);
-            played.pass(8);
+            for nth in 0..20 {
+                if nth == taken {
+                    fades.end("s1");
+                    let what = What::FaderDb(Some(6.0));
+                    let strip = "s1".into();
+                    played.controls.change(&[Change { strip, what }]).unwrap();
+                }
+                fades.look(&mut played.controls, began + LOOK * nth);
+                played.pass(8);
+            }
+            let mut level = |strip: &str| {
+                let strip = played.controls.strip(strip).unwrap();
+                // What was before does not count.
+                let _ = played.controls.graph.level(strip.at(Place::AfterMute));
+                played.pass(8);
+                played.controls.graph.level(strip.at(Place::AfterMute))[0]
+            };
+            assert!((level("s1") - 0.05 * 1.995).abs() < 1e-3);
+            assert!((level("s2") - 0.1 * 0.01).abs() < 1e-5);
+            assert!(fades.all.is_empty());
         }
-        let mut level = |strip: &str| {
-            let strip = played.controls.strip(strip).unwrap();
-            // What was before does not count.
-            let _ = played.controls.graph.level(strip.at(Place::AfterMute));
-            played.pass(8);
-            played.controls.graph.level(strip.at(Place::AfterMute))[0]
-        };
-        assert!((level("s1") - 0.05 * 1.995).abs() < 1e-3);
-        assert!((level("s2") - 0.1 * 0.01).abs() < 1e-5);
-        assert!(fades.all.is_empty());
     }
 }
