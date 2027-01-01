@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "mm-import"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "astack-dynamics",
  "flate2",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "mm-set"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "mm-settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "astack-dynamics",
  "base64",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "mm-site"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror",
