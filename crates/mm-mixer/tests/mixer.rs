@@ -942,6 +942,23 @@ async fn an_update_that_is_taken_back_leaves_settings_to_play_with() {
     assert_eq!(begun.own.as_deref(), Some(own));
 }
 
+/// It reads, but the version after this one allows more.
+#[test]
+fn settings_that_do_not_fit_are_passed_by() {
+    let stage = Stage::new();
+    let mut settings = stage.settings();
+    settings.strips.get_mut("band").unwrap().fader_db = Some(99.0);
+    let newer = "data/settings.99.0.0.json";
+    stage.write(newer, &serde_json::to_string(&settings).unwrap());
+    let begun = Mixer::start(stage.setup()).unwrap().status().settings;
+    assert_eq!(begun.file, "settings.json");
+    let why = begun.newer.unwrap();
+    assert!(
+        why.starts_with("settings.99.0.0.json: ") && why.contains("99 dB"),
+        "{why}"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sound_that_hangs_is_started_again() {
