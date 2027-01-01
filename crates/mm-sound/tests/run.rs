@@ -62,6 +62,10 @@ fn start(card: Card) -> Start {
 
 struct Played {
     to: Option<PipeWriter>,
+    /// What it said last of how it stands.
+    now: Now,
+    /// How often it told levels.
+    levels: usize,
     from: Lines<BufReader<PipeReader>>,
     ended: JoinHandle<Result<(), SoundError>>,
 }
@@ -72,6 +76,8 @@ impl Played {
         let (from, output) = pipe().unwrap();
         let mut played = Self {
             to: Some(to),
+            now: Now::default(),
+            levels: 0,
             from: BufReader::new(from).lines(),
             ended: std::thread::spawn(move || run(input, output)),
         };
@@ -88,7 +94,12 @@ impl Played {
         let until = Instant::now() + Duration::from_secs(20);
         while Instant::now() < until {
             let line = self.from.next().unwrap().unwrap();
-            if let Some(found) = look(serde_json::from_str(&line).unwrap()) {
+            let word = serde_json::from_str(&line).unwrap();
+            match &word {
+                FromSound::Now(now) => self.now = now.clone(),
+                FromSound::Levels(_) => self.levels += 1,
+            }
+            if let Some(found) = look(word) {
                 return found;
             }
         }
@@ -109,11 +120,14 @@ impl Played {
 fn it_plays_and_takes_changes_until_nobody_speaks_to_it() {
     let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
     played.until_levels([[0.5; 2]; 2]);
-    let now = played.until(|word| match word {
-        FromSound::Now(now) => now.plays.then_some(now),
-        FromSound::Levels(_) => None,
-    });
-    assert_eq!((now.because, now.resets, now.broken), (None, 0, Vec::new()));
+    while !played.now.plays {
+        played.until(Some);
+    }
+    // At once, and not when it is looked for the next time a second later.
+    assert!(played.levels < 15, "{}", played.levels);
+    let now = &played.now;
+    assert_eq!((&now.because, now.resets), (&None, 0));
+    assert_eq!(now.broken, []);
     // What makes no sense is told in the log, and the sound goes on.
     played.say("what?");
     let change = |strip: &str, what| Change {
@@ -206,7 +220,9 @@ fn what_cannot_begin_says_why() {
 #[test]
 fn it_ends_when_nobody_listens() {
     let first = ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 })));
-    let Played { to, from, ended } = Played::new(&first);
+    let Played {
+        to, from, ended, ..
+    } = Played::new(&first);
     drop(from);
     ended.join().unwrap().unwrap();
     drop(to);
