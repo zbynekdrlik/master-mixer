@@ -107,6 +107,7 @@ impl Kept {
 }
 
 /// A plug-in whose window somebody wants. It does not keep the plug-ins.
+#[derive(Clone)]
 pub struct Editor {
     pub strip: String,
     pub device: String,
@@ -136,8 +137,8 @@ impl Editor {
         self.keeper()?.close_window(self.place)
     }
 
-    /// Its settings as they are now. None when it has none to save. Ten seconds and the
-    /// dialog hold here too.
+    /// Its settings as they are now. None when it has none to save. All plug-ins of its
+    /// chain are asked, and ten seconds and the dialog hold for each.
     ///
     /// # Errors
     ///

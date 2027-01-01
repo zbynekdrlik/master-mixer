@@ -12,7 +12,6 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use mm_plugins::Editor;
-use mm_settings::PluginState;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -99,13 +98,16 @@ impl Windows {
         let (asks, asked) = mpsc::channel();
         let look = |window: &Window| Is::of(&window.area());
         let to = events.clone();
-        let over = move |of: &Editor| {
-            let (strip, device) = (of.strip.clone(), of.device.clone());
-            keep_turned(Which { strip, device }, of.save(), &to);
+        let open = move |of: &Editor| {
+            let window = of.open()?;
+            // Without a server nobody keeps anything, here and below.
+            let _ = to.send(Event::Opened(of.clone()));
+            Ok(window)
         };
-        std::thread::spawn(move || {
-            attend(&asked, STAYS, Editor::open, Editor::close, look, over);
-        });
+        let to = events.clone();
+        // What somebody turned in it only the plug-in knows.
+        let over = move |of: &Editor| drop(to.send(Event::Turned(of.clone(), of.save())));
+        std::thread::spawn(move || attend(&asked, STAYS, open, Editor::close, look, over));
         Self { events, asks }
     }
 
@@ -127,16 +129,6 @@ impl Windows {
             // It broke down, and is in the log.
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
-    }
-}
-
-/// What somebody turned in its window only the plug-in knows.
-fn keep_turned(of: Which, saved: Result<Option<PluginState>, HostError>, to: &Sender<Event>) {
-    match saved {
-        // Without a server nobody keeps anything.
-        Ok(Some(state)) => drop(to.send(Event::Turned(of, state))),
-        Ok(None) => {}
-        Err(error) => tracing::warn!(?of, %error, "what was turned in its window is not known"),
     }
 }
 
@@ -343,25 +335,6 @@ mod tests {
         fn asked(&self) -> Vec<(u64, &'static str)> {
             std::mem::take(&mut self.desktop.lock().unwrap().asked)
         }
-    }
-
-    #[test]
-    fn the_server_hears_what_a_plug_in_says_of_itself() {
-        let (to, said) = mpsc::channel();
-        let of = Which {
-            strip: "voice".into(),
-            device: "eq".into(),
-        };
-        let state = PluginState(vec![1, 2]);
-        for saved in [Ok(None), Err(HostError::Down), Ok(Some(state.clone()))] {
-            keep_turned(of.clone(), saved, &to);
-        }
-        drop(to);
-        let said: Vec<_> = said.into_iter().collect();
-        let [Event::Turned(which, is)] = &said[..] else {
-            panic!("{} words", said.len())
-        };
-        assert_eq!((which, is), (&of, &state));
     }
 
     #[test]

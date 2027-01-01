@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use astack_host::Door;
+use astack_host::{Door, HostError};
 use mm_mix::Plan;
 use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, PluginState, Settings, Values, What};
@@ -46,6 +46,9 @@ const LOAD: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often it is looked whether they are there.
 const SOON: Duration = Duration::from_millis(20);
+/// How long a plug-in whose window is open has to say how it is set before it is ended.
+/// Windows gives a program whose console is closed 5 seconds for everything.
+const ASKS: Duration = Duration::from_secs(2);
 const OFF: &str = "the mixer is switched off";
 
 pub(crate) enum Event {
@@ -62,8 +65,10 @@ pub(crate) enum Event {
     Switch(bool, oneshot::Sender<Result<(), String>>),
     /// Somebody wants the window of a plug-in.
     Editor(Which, oneshot::Sender<Result<Editor, NoWindow>>),
-    /// The window of this plug-in was open, and it is set like this now.
-    Turned(Which, PluginState),
+    /// The window of this plug-in is open. Only one is.
+    Opened(Editor),
+    /// It is there no more, and the plug-in is set like this.
+    Turned(Editor, Result<Option<PluginState>, HostError>),
     End,
 }
 
@@ -76,6 +81,8 @@ pub(crate) struct Server {
     kept: Kept,
     /// None while it is off.
     plugins: Option<Plugins>,
+    /// The one whose window is open, until it said how it is set.
+    opened: Option<Editor>,
     /// The sound begins then, also without them.
     patience: Instant,
     pub desk: Desk,
@@ -156,6 +163,7 @@ impl Server {
             plays: false,
             because: None,
             passed_by: BTreeSet::new(),
+            unasked: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
             settings: begun,
             crashes: 0,
@@ -173,6 +181,7 @@ impl Server {
             settings,
             kept: Kept::new(keep, switch, tell)?,
             plugins: None,
+            opened: None,
             patience: Instant::now(),
             desk,
             status,
@@ -237,6 +246,7 @@ impl Server {
             Child::Waits
         };
         while self.turn(&mut child, queue) {}
+        self.ask_opened();
         // First the settings: the sound may take its time to end, and whoever waits for
         // this may not.
         drop(self.kept);
@@ -278,7 +288,8 @@ impl Server {
                 let _ = done.send(self.switch(on, child));
             }
             Ok(Event::Editor(which, to)) => drop(to.send(self.editor(which))),
-            Ok(Event::Turned(which, state)) => self.turned(&which, state),
+            Ok(Event::Opened(of)) => self.opened = Some(of),
+            Ok(Event::Turned(of, saved)) => self.turned(&of, saved),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
                 if let Child::Runs {
@@ -315,15 +326,42 @@ impl Server {
         true
     }
 
-    /// The plug-in has it already, and gets it again when it is loaded anew.
-    fn turned(&mut self, which: &Which, state: PluginState) {
-        let strip = self.settings.strips.get_mut(&which.strip);
-        let device = strip.and_then(|strip| strip.devices.get_mut(&which.device));
-        if let Some(Values::Plugin(is)) = device.map(|device| &mut device.values) {
-            tracing::info!(?which, "its window was open, and what it is set to is kept");
-            *is = state;
-            self.kept.changed(&self.settings);
+    /// A plug-in has it already, and gets it again when it is loaded anew. One that was
+    /// asked before the plug-ins were ended is told by its window too, and that counts no
+    /// more: others may be loaded by then.
+    fn turned(&mut self, of: &Editor, saved: Result<Option<PluginState>, HostError>) {
+        if self.opened.take_if(|is| is == of).is_none() {
+            return;
         }
+        let strip = self.settings.strips.get_mut(&of.strip);
+        let device = strip.and_then(|strip| strip.devices.get_mut(&of.device));
+        let is = device.map(|device| &mut device.values);
+        let name = of.to_string();
+        match (is, saved) {
+            (Some(Values::Plugin(is)), Ok(Some(state))) => {
+                tracing::info!(%of, "its window was open, and what it is set to is kept");
+                *is = state;
+                self.kept.changed(&self.settings);
+                (self.status).send_if_modified(|status| status.unasked.remove(&name));
+            }
+            (_, Err(error)) => {
+                tracing::error!(%of, %error, "what was turned in its window is not known");
+                (self.status).send_if_modified(|status| status.unasked.insert(name));
+            }
+            _ => {}
+        }
+    }
+
+    /// The last that can be known of it: the plug-ins are ended.
+    fn ask_opened(&mut self) {
+        let Some(of) = self.opened.clone() else {
+            return;
+        };
+        let (to, said) = mpsc::channel();
+        let asked = of.clone();
+        std::thread::spawn(move || drop(to.send(asked.save())));
+        let saved = said.recv_timeout(ASKS);
+        self.turned(&of, saved.unwrap_or(Err(HostError::Down)));
     }
 
     fn editor(&self, which: Which) -> Result<Editor, NoWindow> {
@@ -353,6 +391,7 @@ impl Server {
             // The sound closes the outputs and releases the card, and then the plug-ins
             // end.
             (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
+            self.ask_opened();
             self.plugins = None;
             self.look_at_plugins();
             let stays = format!("{STAYS}, so the card may not be free");
@@ -1267,32 +1306,93 @@ mod tests {
         );
     }
 
+    /// With its plug-ins, which never run.
+    fn loaded(setup: &Setup) -> (Server, Editor) {
+        let (mut server, _jobs, _queue) = Server::new(setup.clone()).unwrap();
+        assert!(server.doors().is_err());
+        let eq = editor(&server);
+        (server, eq)
+    }
+
+    fn editor(server: &Server) -> Editor {
+        let (strip, device) = ("voice".into(), "eq".into());
+        let eq = server.editor(Which { strip, device });
+        eq.unwrap_or_else(|_| panic!("there is none"))
+    }
+
     #[test]
     fn what_is_turned_in_a_window_is_kept() {
         let folder = tempfile::tempdir().unwrap();
         let setup = with_eq(folder.path(), Path::new("none"));
-        let file = setup.settings.clone();
-        let text = || std::fs::read_to_string(&file).unwrap();
-        // It is written by the time it ends.
-        let turn = |strip: &str, device: &str, bytes: &[u8]| {
-            let (mut server, _jobs, _queue) = Server::new(setup.clone()).unwrap();
-            let (strip, device) = (strip.into(), device.into());
-            server.turned(&Which { strip, device }, PluginState(bytes.to_vec()));
-            server.settings.clone()
-        };
+        let text = || std::fs::read_to_string(&setup.settings).unwrap();
+        let state = |bytes: &[u8]| Ok(Some(PluginState(bytes.to_vec())));
         let written = text();
-        let is = [0; 3];
-        let before = turn("voice", "eq", &is);
-        for (strip, device) in [("voice", "none"), ("none", "eq")] {
-            assert_eq!(turn(strip, device, b"turned"), before);
+        let (mut server, eq) = loaded(&setup);
+        let before = server.settings.clone();
+        // Nobody opened it, and it has nothing to say.
+        server.turned(&eq, state(b"turned"));
+        for saved in [Ok(None), state(&[0; 3])] {
+            server.opened = Some(eq.clone());
+            server.turned(&eq, saved);
+            assert!(server.opened.is_none());
         }
+        assert_eq!(server.settings, before);
+        // It is written by the time the server is gone.
+        drop(server);
         assert_eq!(text(), written);
-        let after = turn("voice", "eq", b"turned");
+
+        let (mut server, eq) = loaded(&setup);
+        server.opened = Some(eq.clone());
+        server.turned(&eq, state(b"turned"));
+        let after = server.settings.clone();
         let eq = &after.strips["voice"].devices["eq"];
         let wanted = Values::Plugin(PluginState(b"turned".to_vec()));
         assert_eq!((eq.on, &eq.values), (true, &wanted));
-        // And there it is the next time.
-        assert_eq!(turn("voice", "none", &is), after);
+        drop(server);
+        assert_eq!(loaded(&setup).0.settings, after);
+    }
+
+    #[test]
+    fn a_window_of_plug_ins_that_were_ended_says_nothing_of_the_new_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_eq(folder.path(), Path::new("none"));
+        let (mut server, old) = loaded(&setup);
+        let before = server.settings.clone();
+        server.plugins = None;
+        assert!(server.doors().is_err());
+        let new = editor(&server);
+        server.opened = Some(new.clone());
+        server.turned(&old, Ok(Some(PluginState(b"old".to_vec()))));
+        assert_eq!(server.settings, before);
+        assert!(server.opened.is_some_and(|is| is == new));
+    }
+
+    #[test]
+    fn a_plug_in_whose_window_is_open_is_asked_before_it_is_ended() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_eq(folder.path(), Path::new("none"));
+        let (mut server, eq) = loaded(&setup);
+        let unasked = |server: &Server| server.status.borrow().unasked.clone();
+        // Nobody has to be.
+        server.switch(false, &mut Child::Waits).unwrap();
+        assert!(unasked(&server).is_empty());
+        // This one does not run, so whoever looks is told that.
+        server.switch(true, &mut Child::Waits).unwrap();
+        server.opened = Some(eq.clone());
+        server.switch(false, &mut Child::Waits).unwrap();
+        assert!(server.opened.is_none());
+        assert_eq!(unasked(&server), ["voice: eq".to_owned()].into());
+        // Until it is known again.
+        server.opened = Some(eq.clone());
+        server.turned(&eq, Ok(Some(PluginState(vec![1]))));
+        assert!(unasked(&server).is_empty());
+
+        let status = server.status.subscribe();
+        // Nobody can want anything any more.
+        let (_, queue) = mpsc::channel();
+        server.opened = Some(eq);
+        server.run(&queue);
+        assert_eq!(status.borrow().unasked.len(), 1);
     }
 
     #[test]

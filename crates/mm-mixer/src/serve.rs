@@ -242,6 +242,7 @@ mod tests {
             plays: true,
             because: None,
             passed_by: BTreeSet::new(),
+            unasked: BTreeSet::new(),
             unsaved: None,
             settings: crate::Begun::default(),
             crashes: 0,

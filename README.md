@@ -30,7 +30,7 @@ Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer r
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays
 Invoke-RestMethod http://127.0.0.1:8500/api/off -Method Post     # answered when the card is free again
-Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, why what was set last is not on the disk, which settings it began with, how often the sound crashed, and how many blocks were late
+Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, the plug-ins whose window did not give its settings, why what was set last is not on the disk, which settings it began with, how often the sound crashed, and how many blocks were late
 ```
 
 It stays on or off over every end and every update.
@@ -70,7 +70,9 @@ sends the same to `/api/window/keep` every few seconds, because 10 seconds after
 closed. The answer is that of opening, or 410 when it is not open any more.
 
 What somebody turned in a window is in the mixer's settings once the window is closed, whoever
-closed it, and is loaded with them from then on. A crash of the plug-ins while it is open loses it.
+closed it, and also when the mixer is switched off or ended while it is open. It is loaded with them
+from then on. A crash of the plug-ins while it is open loses it. `unasked` in the status has the
+plug-ins that did not say how they are set.
 
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).
