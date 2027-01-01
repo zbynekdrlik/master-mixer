@@ -14,7 +14,7 @@ pub enum ToSound {
     /// All of them in the same block. The settings took them already.
     Change(Vec<Change>),
     /// The sound of these places is wanted, and of no other.
-    Listen(Vec<Tap>),
+    Listen(Vec<Wanted>),
     /// A fader goes from one level to another in this time, evenly in dB, from when this
     /// comes on. The next change of it ends that.
     Fade {
@@ -102,9 +102,19 @@ pub struct Loud {
     pub voice: Option<f32>,
 }
 
+/// A place that somebody listens to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    pub at: Tap,
+    /// Another one whenever it is listened to again.
+    pub wish: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Heard {
     pub at: Tap,
+    /// That of the [`Wanted`] for which it came.
+    pub wish: u64,
     /// The number of its first frame since this place is listened to. One that is
     /// further on than the last ended says how much was lost.
     pub first: u64,
@@ -166,6 +176,7 @@ mod tests {
     fn samples_go_over_as_they_are() -> Result<(), Box<dyn std::error::Error>> {
         let heard = Heard {
             at: "voice@after-mute".parse()?,
+            wish: 2,
             first: 960,
             began_us: 1,
             samples: vec![0.1, -0.5, f32::MIN_POSITIVE, 1.0],

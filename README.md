@@ -18,7 +18,7 @@ A release is a zip with the program and the scripts of [`wstack-install`](https:
   ```
 
 - `site\hall.toml`, the set-up file: which strips there are, what they hear and where they go;
-- `data\settings.json`, the settings: `mm-import` takes them out of a copy of the set. The mixer never writes it: each version writes a file of its own beside it (`settings.0.3.1.json`) and begins with the newest of them all that it can use, so one that is put back finds something;
+- `data\settings.json`, the settings: `mm-import` takes them out of a copy of the set. The mixer never writes it: each version writes a file of its own beside it (`settings.0.3.2.json`) and begins with the newest of them all that it can use, so one that is put back finds something;
 - `site\keys.json`, who is let in: `{"write": "…", "read": "…"}`.
 
 It runs as the desktop's user, as plug-ins have windows, so it is silent after a restart until that user is logged on: Windows has to do that by itself (`AutoAdminLogon`).
@@ -48,9 +48,26 @@ Enable-ScheduledTask -TaskPath '\master-mixer\' -TaskName server | Start-Schedul
 (Invoke-RestMethod http://127.0.0.1:8500/api/status).settings      # as soon as it answers; file: settings.json, written: just now, in UTC
 ```
 
+Beside it lies `mm-hand.exe`, a surface for the command line. It finds the port and the key of the
+mixer on the same computer by itself:
+
+```powershell
+cd C:\ProgramData\master-mixer\app\0.3.2
+.\mm-hand.exe show                                # how each strip stands
+.\mm-hand.exe set pa mute=true                    # one value: fader=-6, trim=2, pan=0.1, device=gate on=false
+.\mm-hand.exe record --seconds 60 --into D:\here hand1@in pa@after-fader     # a WAV for each place
+```
+
+A recording is the sound as the mixer has it, in 32 bit, also where a mute shuts the way out. It
+fails when a sample is missing, also because the sound crashed and began anew; what is there by then
+is called `.wav.part`.
+
 The same callers open the window of a plug-in, to show and work it elsewhere, and close it:
 `POST /api/window/open` and `/api/window/close` with `{"strip": "…", "device": "…"}` as JSON. Opening
-answers with `{"handle": …, "process": …}`, the window and the process that it belongs to.
+answers with `{"handle": …, "process": …}`, the window and the process that it belongs to. One
+window is open at a time: opening another one closes it, whatever strip that is of. Who shows one
+sends the same to `/api/window/keep` every few seconds, because 10 seconds after the last word it is
+closed. The answer is that of opening, or 410 when it is not open any more.
 
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).

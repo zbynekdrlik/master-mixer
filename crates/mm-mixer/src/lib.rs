@@ -42,7 +42,7 @@ use wstack_keep::{Keep, Pace};
 use wstack_mixer::serve::Desk;
 
 pub use computer::{Installed, logs};
-pub use serve::{KeyError, ServeError, keys};
+pub use serve::{KeyError, ServeError, keys, write_key};
 use server::{Event, Server};
 #[cfg(unix)]
 use unix as system;

@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use astack_host::DirectChain;
+#[cfg(unix)]
+use astack_host::HostError;
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
 use mm_plugins::{Look, PluginError, Plugins, State, enter, open};
@@ -306,6 +308,9 @@ fn one_that_hangs_holds_nobody_up() {
         assert!(plugins.switch(strip, "eq", false));
     }
     let began = Instant::now();
+    // Its window would be there only when its plug-ins are.
+    let window = plugins.editor("band", "eq").unwrap().open();
+    assert!(matches!(window, Err(HostError::Down)), "{window:?}");
     until(&mut inside[1], 0.4);
     // And where none is on any more, that is heard at once, whatever its process does.
     assert!(plugins.switch("band", "filter", false));
@@ -365,12 +370,19 @@ fn a_window_is_opened_and_closed() {
     }
     let eq = plugins.editor("voice", "eq").unwrap();
     // The plug-in for tests has none as it is here, and to close none is no mistake.
-    let why = eq.show(true).err().unwrap().to_string();
+    let why = eq.open().err().unwrap().to_string();
     assert!(!why.contains("do not run"), "{why}");
-    assert_eq!(eq.show(false).unwrap(), None);
+    eq.close().unwrap();
+    assert_eq!(eq.to_string(), "voice: eq");
+    // Only the one of these plug-ins is this one.
+    assert!(eq == plugins.editor("voice", "eq").unwrap());
+    let others = tempfile::tempdir().unwrap();
+    let others = opened(others.path(), "astack-testplug").unwrap();
+    assert!(eq != others.editor("voice", "eq").unwrap());
     drop(plugins);
-    let why = eq.show(true).err().unwrap().to_string();
-    assert_eq!(why, "the plug-ins do not run just now");
+    let down = "the plug-ins do not run just now";
+    assert_eq!(eq.open().err().unwrap().to_string(), down);
+    assert_eq!(eq.close().err().unwrap().to_string(), down);
 }
 
 fn one_that_cannot_be_loaded_is_passed_by() {

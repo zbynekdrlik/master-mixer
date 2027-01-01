@@ -4,17 +4,18 @@
 
 mod switch;
 
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use astack_host::{
     Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, RoomError,
     SavedState, Status,
 };
+use astack_window::Window;
 use mm_mix::{Chain, Hosted};
 use mm_site::Site;
-use serde::Serialize;
 use switch::Switches;
 
 /// A chain counts beside the sound, a little later.
@@ -104,38 +105,55 @@ impl Kept {
     }
 }
 
-/// A window on the desktop of this computer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Window {
-    /// Windows gives that of a closed one to another, so the process counts too.
-    pub handle: u64,
-    pub process: u32,
-}
-
-/// A plug-in whose window somebody wants.
+/// A plug-in whose window somebody wants. It does not keep the plug-ins.
 pub struct Editor {
-    keeper: Arc<Keeper>,
+    /// The strip and the device.
+    name: String,
+    keeper: Weak<Keeper>,
     place: usize,
 }
 
 impl Editor {
-    /// Opens its window, or finds the one that is open, and closes those of the other
-    /// plug-ins of its chain. Or closes it. Opening takes seconds. A plug-in that needs more
-    /// than ten ends its chain, which is then started again.
+    /// Opens its window, and closes those of the other plug-ins of its chain. That takes
+    /// seconds. A plug-in that needs more than ten, as it hangs or has a dialog open, ends
+    /// its chain, which is then started again (zbynekdrlik/astack#51).
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run or when they were ended meanwhile, for one
     /// without a window, and where there is no desktop.
-    pub fn show(&self, is_open: bool) -> Result<Option<Window>, HostError> {
-        if !is_open {
-            return self.keeper.close_window(self.place).map(|()| None);
-        }
-        let opened = self.keeper.open_window(self.place)?;
-        Ok(Some(Window {
-            handle: opened.handle,
-            process: opened.process,
-        }))
+    pub fn open(&self) -> Result<Window, HostError> {
+        self.keeper()?.open_window(self.place)
+    }
+
+    /// Closes it. Ten seconds and the dialog hold here too.
+    ///
+    /// # Errors
+    ///
+    /// Fails while the plug-ins do not run or when they were ended meanwhile.
+    pub fn close(&self) -> Result<(), HostError> {
+        self.keeper()?.close_window(self.place)
+    }
+
+    fn keeper(&self) -> Result<Arc<Keeper>, HostError> {
+        let keeper = self.keeper.upgrade().ok_or(HostError::Down)?;
+        // While its plug-ins are loaded an answer would take as long as that.
+        (keeper.status().process.is_some())
+            .then_some(keeper)
+            .ok_or(HostError::Down)
+    }
+}
+
+impl fmt::Display for Editor {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str(&self.name)
+    }
+}
+
+impl PartialEq for Editor {
+    /// When the plug-ins were loaded again, it is another one of the same name.
+    fn eq(&self, other: &Self) -> bool {
+        self.keeper.ptr_eq(&other.keeper) && self.place == other.place
     }
 }
 
@@ -298,7 +316,8 @@ impl Plugins {
     pub fn editor(&self, strip: &str, device: &str) -> Option<Editor> {
         let (kept, place) = self.find(strip, device)?;
         Some(Editor {
-            keeper: Arc::clone(&kept.keeper),
+            name: format!("{strip}: {device}"),
+            keeper: Arc::downgrade(&kept.keeper),
             place,
         })
     }

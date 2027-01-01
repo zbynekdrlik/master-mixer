@@ -13,8 +13,10 @@ workspace = true
 
 [dependencies]
 astack-host.workspace = true
+astack-window.workspace = true
 axum = "0.8.9"
 clap = { version = "4", features = ["derive"] }
+hound = "3.5"
 jiff = { version = "1", default-features = false, features = ["std"] }
 mm-mix = { path = "../mm-mix" }
 mm-plugins = { path = "../mm-plugins" }
@@ -29,7 +31,7 @@ toml = "1"
 tracing = "0.1"
 wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.38.0" }
 wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.38.0" }
-wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.38.0", features = ["serve"] }
+wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.38.0", features = ["follow", "serve"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -43,7 +45,6 @@ astack-testplug.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["io-util"] }
 wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.38.0" }
-wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.38.0", features = ["follow", "serve"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }

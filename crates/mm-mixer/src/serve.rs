@@ -18,8 +18,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Keys, May, WeakKey};
 
+use crate::editor::{Want, Windows};
 use crate::server::Event;
-use crate::{Mixer, Status, editor};
+use crate::{Mixer, Status};
 
 /// What was answered when the mixer ends is sent in this time.
 const SENT: Duration = Duration::from_millis(100);
@@ -63,10 +64,22 @@ struct Written {
 /// Fails for a file that is not there or has something else in it, and for a key that
 /// could be guessed.
 pub fn keys(file: &Path) -> Result<Keys, KeyError> {
-    let at = || file.to_path_buf();
-    let text = std::fs::read_to_string(file).map_err(|error| KeyError::File(at(), error))?;
-    let written: Written = serde_json::from_str(&text).map_err(|_| KeyError::NoKeys(at()))?;
-    Keys::new(written.write, written.read).map_err(|weak| KeyError::Weak(at(), weak))
+    let written = written(file)?;
+    Keys::new(written.write, written.read).map_err(|weak| KeyError::Weak(file.into(), weak))
+}
+
+/// The key that may do everything, for a program of ours on the same computer.
+///
+/// # Errors
+///
+/// Fails for a file that is not there or has something else in it.
+pub fn write_key(file: &Path) -> Result<String, KeyError> {
+    Ok(written(file)?.write)
+}
+
+fn written(file: &Path) -> Result<Written, KeyError> {
+    let text = std::fs::read_to_string(file).map_err(|error| KeyError::File(file.into(), error))?;
+    serde_json::from_str(&text).map_err(|_| KeyError::NoKeys(file.into()))
 }
 
 /// What is asked beside the surfaces: by the installer, and by whoever lets the mixer
@@ -76,6 +89,7 @@ struct Beside {
     keys: Keys,
     status: watch::Receiver<Status>,
     events: Sender<Event>,
+    windows: Windows,
 }
 
 impl Beside {
@@ -93,13 +107,19 @@ impl Beside {
             .route(
                 "/api/window/open",
                 post(async |State(to): State<Self>, Json(which)| {
-                    editor::work(&to.events, which, true).await
+                    to.windows.work(which, Want::Open).await
+                }),
+            )
+            .route(
+                "/api/window/keep",
+                post(async |State(to): State<Self>, Json(which)| {
+                    to.windows.work(which, Want::Keep).await
                 }),
             )
             .route(
                 "/api/window/close",
                 post(async |State(to): State<Self>, Json(which)| {
-                    editor::work(&to.events, which, false).await
+                    to.windows.work(which, Want::Close).await
                 }),
             )
             .layer(middleware::from_fn_with_state(self.keys.clone(), only_some))
@@ -153,7 +173,12 @@ async fn only_some(
         let why = "this needs the key that may write, or a program on the mixer's own computer";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
-    tracing::info!(%what, %from, ?key, "asked");
+    // That comes every few seconds.
+    if what == "/api/window/keep" {
+        tracing::debug!(%what, %from, ?key, "asked");
+    } else {
+        tracing::info!(%what, %from, ?key, "asked");
+    }
     next.run(request).await
 }
 
@@ -176,6 +201,7 @@ impl Mixer {
             keys: keys.clone(),
             status: self.status.clone(),
             events: self.events.clone(),
+            windows: Windows::new(self.events.clone()),
         };
         let router = self.desk.router(keys, &[], beside.router());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -221,10 +247,12 @@ mod tests {
             crashes: 0,
             counts: None,
         };
+        let events = mpsc::channel().0;
         let beside = Beside {
             keys: Keys::new("a-key-that-only-this-test-has".into(), None).unwrap(),
             status: watch::channel(status).1,
-            events: mpsc::channel().0,
+            windows: Windows::new(events.clone()),
+            events,
         };
         assert_eq!(beside.stop().status(), StatusCode::SERVICE_UNAVAILABLE);
         for on in [true, false] {

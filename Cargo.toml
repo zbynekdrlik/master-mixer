@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 authors = ["master-mixer contributors"]
 license = "MIT OR Apache-2.0"
@@ -15,6 +15,7 @@ astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
 astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
 astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
 astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
+astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
 astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
 astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.22.1" }
 

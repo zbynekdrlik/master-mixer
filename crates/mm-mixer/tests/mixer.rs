@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -684,6 +685,115 @@ async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
 }
 
 #[tokio::test]
+async fn somebody_at_the_command_line_sets_and_records() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    let root = stage.folder.path();
+    let port = hall.address.split(':').next_back().unwrap().to_owned();
+    // What it says, or why it fails.
+    let hand = async |words: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mm-hand"));
+        command.arg("--root").arg(root).args(["--port", &port]);
+        command.current_dir(root).args(words.split(' '));
+        let ended = tokio::task::spawn_blocking(move || command.output());
+        let ended = ended.await.unwrap().unwrap();
+        let text = |said| String::from_utf8(said).unwrap().trim().to_owned();
+        if ended.status.success() {
+            Ok(text(ended.stdout))
+        } else {
+            Err(text(ended.stderr))
+        }
+    };
+    let set = hand("set band fader=-20").await.unwrap();
+    assert!(set.starts_with("band: ") && set.contains("-20"), "{set}");
+    assert_eq!(set.lines().count(), 1, "{set}");
+    hand("set hall mute=true").await.unwrap();
+    let shown = hand("show").await.unwrap();
+    let lines: Vec<_> = shown.lines().collect();
+    assert_eq!(lines.len(), 4, "{shown}");
+    assert!(lines[0].contains(r#""ready":true"#), "{shown}");
+    assert_eq!(lines[2], set);
+    // It glides there.
+    hall.hand.until_heard(VOICE, BAND - 20.0).await;
+
+    let places = "band@in band@after-fader hall@after-mute";
+    // A busy computer holds up the clock that stands in for the card, and then samples are
+    // missing. So it is tried again, into another folder, as long as it says that.
+    let record = async |seconds: f64, begun: &(dyn Fn() + Sync)| {
+        for nth in 1..=10 {
+            let into = format!("{seconds}-{nth}");
+            std::fs::create_dir(stage.path(&into)).unwrap();
+            let words = format!("record --seconds {seconds} --into {into} {places}");
+            let file = stage.path(&format!("{into}/band@in.wav.part"));
+            let ended = {
+                let mut ends = pin!(hand(&words));
+                let mut is_begun = false;
+                loop {
+                    tokio::select! {
+                        ended = &mut ends => break ended,
+                        () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                    if !is_begun && file.exists() {
+                        is_begun = true;
+                        begun();
+                    }
+                }
+            };
+            if !matches!(&ended, Err(why) if why.contains("samples are missing")) {
+                return (ended, into, words);
+            }
+        }
+        panic!("there is a hole in each");
+    };
+    let (ended, into, words) = record(0.3, &|| {}).await;
+    assert_eq!(
+        ended,
+        Ok(String::new()),
+        "{:?} {:?}",
+        hall.mixer.child(),
+        hall.mixer.status()
+    );
+    for (place, level) in places.split(' ').zip([0.5, 0.05, 0.0]) {
+        let file = stage.path(&format!("{into}/{place}.wav"));
+        let mut file = hound::WavReader::open(file).unwrap();
+        assert_eq!(file.spec().sample_rate, 48_000);
+        let samples: Vec<f32> = file.samples().map(Result::unwrap).collect();
+        assert_eq!(samples.len(), 2 * 14_400, "{place}");
+        let is = |sample: &f32| (sample.abs() - level).abs() < 1e-3;
+        assert!(samples.iter().all(is), "{place}: {:?}", &samples[..4]);
+    }
+
+    let fails = async |words: &str, part: &str| {
+        let why = hand(words).await.unwrap_err();
+        assert!(why.contains(part), "{words}: {why}");
+    };
+    fails(&words, "band@in.wav").await;
+    fails("record --seconds 1 --into . band@in band@in", "named twice").await;
+    fails("record --seconds 1 --into . nobody@in", "nobody").await;
+    fails("set nobody mute=true", "nobody").await;
+    fails("set band loud=1", "loud").await;
+    // The sound crashes meanwhile, and the one that comes then counts from 0 again.
+    let crash = || signal(hall.mixer.child().process.unwrap(), "-KILL");
+    let (ended, into, _) = record(8.0, &crash).await;
+    assert!(
+        ended.clone().unwrap_err().contains("the mixer began anew"),
+        "{ended:?}"
+    );
+    assert!(!stage.path(&format!("{into}/band@in.wav")).exists());
+
+    assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
+    fails("record --seconds 1 --into . band@in", "switched off").await;
+    let set = hand("set band mute=true").await.unwrap();
+    assert!(
+        set.contains("nobody hears it: the mixer is switched off"),
+        "{set}"
+    );
+    hall.end().await;
+    fails("show", "").await;
+}
+
+#[tokio::test]
 async fn every_place_can_be_heard_at_once() {
     let stage = Stage::new();
     let mut hall = Hall::new(&stage).await;
@@ -1263,9 +1373,13 @@ async fn no_page_in_a_browser_switches_it_without_the_key() {
     assert!(!hall.mixer.status().on);
 }
 
-/// Opens the window of a device, or closes it.
+/// Opens the window of a device of the voice, or closes it.
 async fn window(address: &str, what: &str, device: &str) -> (u16, String) {
-    let words = format!(r#"{{"strip": "voice", "device": "{device}"}}"#);
+    window_of(address, what, "voice", device).await
+}
+
+async fn window_of(address: &str, what: &str, strip: &str, device: &str) -> (u16, String) {
+    let words = format!(r#"{{"strip": "{strip}", "device": "{device}"}}"#);
     let what = format!("POST /api/window/{what}");
     say(address, &what, "Content-Type: application/json\r\n", &words).await
 }
@@ -1275,7 +1389,7 @@ async fn whoever_wants_a_window_that_is_not_there_is_told() {
     let stage = Stage::new();
     let hall = Hall::new(&stage).await;
     hall.hand.until_ready().await;
-    for what in ["open", "close"] {
+    for what in ["open", "keep", "close"] {
         // One that is no plug-in.
         for device in ["gate", "nothing"] {
             let wanted = (404, format!("strip voice has no plug-in {device}"));
@@ -1286,6 +1400,8 @@ async fn whoever_wants_a_window_that_is_not_there_is_told() {
     // The plug-in for tests has none as it is here.
     let answer = window(&hall.address, "open", "eq").await;
     assert!(answer.0 == 503 && !answer.1.is_empty(), "{answer:?}");
+    let closed = (410, "its window is not open any more".to_owned());
+    assert_eq!(window(&hall.address, "keep", "eq").await, closed);
     assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
     let wanted = (503, "the plug-ins are not loaded".to_owned());
     assert_eq!(window(&hall.address, "open", "eq").await, wanted);
@@ -1346,30 +1462,87 @@ async fn a_window_of_plug_ins_that_are_gone_is_none() {
 #[tokio::test]
 async fn a_surface_is_told_which_window_was_opened() {
     let stage = Stage::new();
+    // A second strip with the plug-in.
+    let second = HALL.replace("\"voice\"", "\"second\"");
+    let (second, _) = second.split_once("[[strip]]\nid = \"band\"").unwrap();
+    let second = &second[second.find("[[strip]]").unwrap()..];
+    stage.write(HALL_FILE, &format!("{HALL}\n{second}"));
+    let mut settings = stage.settings();
+    let strip = settings.strips["voice"].clone();
+    settings.strips.insert("second".into(), strip);
+    stage.write(SETTINGS, &serde_json::to_string(&settings).unwrap());
     let mut program = program(&stage);
     program.env(astack_testplug::WINDOW, "");
     let _child = Program(program.spawn().unwrap());
     let address = address(&stage);
     Hand::new(&address).await.until_ready().await;
-    let (number, opened) = window(&address, "open", "eq").await;
-    assert_eq!(number, 200, "{opened}");
-    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
-    let handle = opened["handle"].as_u64().unwrap();
-    // It is there, and of the process that it is said to be of.
-    let of = |handle: u64| {
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-        let mut process = 0;
-        // SAFETY: a handle that is none gives no process.
-        #[allow(unsafe_code, reason = "Windows has no other way to ask")]
-        unsafe {
-            GetWindowThreadProcessId(handle as usize as _, &raw mut process);
-        }
-        process
+    // The process that it is said to be of, and its number.
+    let opened = async |strip: &str| {
+        let (number, opened) = window_of(&address, "open", strip, "eq").await;
+        assert_eq!(number, 200, "{opened}");
+        let kept = window_of(&address, "keep", strip, "eq").await;
+        assert_eq!(kept, (200, opened.clone()));
+        let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+        let handle = opened["handle"].as_u64().unwrap();
+        assert_eq!(opened["process"], process_of(handle));
+        assert_ne!(process_of(handle), 0);
+        handle
     };
-    assert_eq!(opened["process"], of(handle));
-    assert_ne!(of(handle), 0);
+    let closed = (410, "its window is not open any more".to_owned());
+    // Another one takes its place.
+    let first = opened("voice").await;
+    // Somebody minimises it at the computer, and then a surface opens it.
+    minimise(first);
+    assert_eq!(opened("voice").await, first);
+    assert!(!is_minimised(first));
+    let second = opened("second").await;
+    assert_eq!(process_of(first), 0);
+    assert_eq!(window(&address, "keep", "eq").await, closed);
+    // Nobody says that it is still wanted.
+    let end = Instant::now() + LONG;
+    while process_of(second) != 0 {
+        assert!(Instant::now() < end, "it stays");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let kept = window_of(&address, "keep", "second", "eq").await;
+    assert_eq!(kept, closed);
+    let again = opened("voice").await;
     assert_eq!(window(&address, "close", "eq").await, (200, "null".into()));
-    assert_eq!(of(handle), 0);
+    assert_eq!(process_of(again), 0);
+}
+
+#[cfg(windows)]
+fn minimise(window: u64) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindow};
+    // SAFETY: a handle that is none shows nothing.
+    #[allow(unsafe_code, reason = "Windows has no other way")]
+    unsafe {
+        ShowWindow(window as usize as _, SW_SHOWMINNOACTIVE);
+    }
+    assert!(is_minimised(window));
+}
+
+#[cfg(windows)]
+fn is_minimised(window: u64) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    // SAFETY: a handle that is none is not minimised.
+    #[allow(unsafe_code, reason = "Windows has no other way to ask")]
+    unsafe {
+        IsIconic(window as usize as _) != 0
+    }
+}
+
+/// 0 when there is no such window.
+#[cfg(windows)]
+fn process_of(window: u64) -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut process = 0;
+    // SAFETY: a handle that is none gives no process.
+    #[allow(unsafe_code, reason = "Windows has no other way to ask")]
+    unsafe {
+        GetWindowThreadProcessId(window as usize as _, &raw mut process);
+    }
+    process
 }
 
 #[tokio::test]
