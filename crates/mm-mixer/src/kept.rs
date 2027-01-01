@@ -227,6 +227,10 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         // It is tried again by itself, and some tries may have been on their way.
         assert!((0..1000).any(|_| next().is_none()));
+        // Once more, for whoever did not wait for it.
+        kept.tell_later(true);
+        assert!(next().is_none());
+        assert!(Switch::open(folder.join("on.json")).unwrap().1);
         drop(kept);
         assert!(folder.join("settings.json").exists());
     }

@@ -16,7 +16,12 @@ pub const ROLE: &str = "sound";
 
 /// How long it may take to end by itself. A driver that is not closed properly may
 /// not open again.
-pub(crate) const ENDS: Duration = Duration::from_secs(3);
+pub(crate) const ENDS: Duration = if cfg!(test) {
+    // Those of the tests have no driver, and some of them never end by themselves.
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(3)
+};
 const LOOKS: u32 = 300;
 /// A driver holds it, and with it the card.
 pub(crate) const STAYS: &str = "the sound was killed and is still there";

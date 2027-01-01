@@ -202,7 +202,33 @@ impl Mixer {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::mpsc;
+
     use super::*;
+
+    /// Whoever asks just when it ends must not take it for done.
+    #[tokio::test]
+    async fn a_mixer_that_has_ended_does_nothing_more() {
+        let status = Status {
+            version: "0.0.0",
+            on: true,
+            plays: true,
+            because: None,
+            passed_by: BTreeSet::new(),
+            unsaved: None,
+        };
+        let beside = Beside {
+            keys: Keys::new("a-key-that-only-this-test-has".into(), None).unwrap(),
+            status: watch::channel(status).1,
+            events: mpsc::channel().0,
+        };
+        assert_eq!(beside.stop().status(), StatusCode::SERVICE_UNAVAILABLE);
+        for on in [true, false] {
+            let answer = beside.switch(on).await;
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
 
     #[test]
     fn a_program_on_this_computer_or_the_key_may_switch() {
