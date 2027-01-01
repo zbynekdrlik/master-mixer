@@ -24,7 +24,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// The mixer lets the sound of a place rise from silence, which is over by then.
 const RISES_MS: f64 = 100.0;
 /// A WAV file says in 32 bits how long it is, and has a little before the sound.
-const MOST_BYTES: u64 = 4_294_966_000;
+const MOST_BYTES: u64 = 4_294_966_400;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn a_recording_fits_into_its_file() {
         // 800 bytes a second.
-        let most = 5_368_707.0;
+        let most = 5_368_708.0;
         let why = [
             (most, "the sound ended too soon"),
             (most + 1.0, "hand1@in: a WAV file does not hold that much"),
