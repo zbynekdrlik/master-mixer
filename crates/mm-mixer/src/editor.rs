@@ -7,11 +7,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use astack_host::HostError;
+use astack_window::{Area, Window, WindowError};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use mm_plugins::{Editor, Window};
-use serde::Deserialize;
+use mm_plugins::Editor;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::serve::gone;
@@ -61,12 +62,26 @@ pub(crate) enum Want {
     Close,
 }
 
-type Shown = Result<Option<Window>, NoWindow>;
+/// A window on the desktop of this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct Shown {
+    /// Windows gives that of a closed one to another, so the process counts too.
+    handle: u64,
+    process: u32,
+}
+
+impl From<Window> for Shown {
+    fn from(Window { handle, process }: Window) -> Self {
+        Self { handle, process }
+    }
+}
+
+type Answer = Result<Option<Shown>, NoWindow>;
 
 struct Ask<T> {
     of: T,
     want: Want,
-    answer: oneshot::Sender<Shown>,
+    answer: oneshot::Sender<Answer>,
 }
 
 /// The way to the windows.
@@ -77,11 +92,12 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
-    /// Opening one takes seconds, and nothing else waits for it, also not the end of the
-    /// program.
+    /// Opening one takes seconds. Only other windows wait for it: the end of the program
+    /// does not.
     pub fn new(events: Sender<Event>) -> Self {
         let (asks, asked) = mpsc::channel();
-        std::thread::spawn(move || attend(&asked, STAYS, Editor::show, Editor::is_shown));
+        let is_open = |window: &Window| is_there(&window.area());
+        std::thread::spawn(move || attend(&asked, STAYS, Editor::open, Editor::close, is_open));
         Self { events, asks }
     }
 
@@ -106,58 +122,92 @@ impl Windows {
     }
 }
 
+/// This asks the desktop and not the plug-in, which does not answer while it has a dialog
+/// open, and would be ended for that.
+fn is_there(looked: &Result<Area, WindowError>) -> bool {
+    !matches!(looked, Err(WindowError::Gone))
+}
+
+struct Opened<T> {
+    of: T,
+    window: Window,
+    /// It is closed then.
+    until: Instant,
+}
+
 /// Does what is asked, one after the other, so that there are never two windows. One that
 /// nobody wanted for so long is closed.
 fn attend<T: PartialEq + Display>(
     asks: &Receiver<Ask<T>>,
     stays: Duration,
-    show: impl Fn(&T, bool) -> Result<Option<Window>, HostError>,
-    is_shown: impl Fn(&T) -> Result<bool, HostError>,
+    open: impl Fn(&T) -> Result<Window, HostError>,
+    close: impl Fn(&T) -> Result<(), HostError>,
+    is_open: impl Fn(&Window) -> bool,
 ) {
-    let close = |of: &T, why| {
-        let shown = show(of, false);
-        tracing::info!(%of, ?shown, why, "the window of a plug-in is closed");
-        Ok(shown?)
+    let end = |Opened { of, window, .. }: &Opened<T>, why| {
+        // When it is gone, its plug-ins may just be loading, and would answer only then.
+        if !is_open(window) {
+            return Ok(());
+        }
+        let closed = close(of);
+        match &closed {
+            Ok(()) => tracing::info!(%of, why, "the window of a plug-in is closed"),
+            Err(error) => tracing::warn!(%of, why, %error, "no window is closed"),
+        }
+        closed
     };
-    let mut open: Option<(T, Window, Instant)> = None;
+    let mut opened: Option<Opened<T>> = None;
     loop {
-        let next = match &open {
-            Some((.., until)) => asks.recv_timeout(until.saturating_duration_since(Instant::now())),
+        let next = match &opened {
+            Some(is) => asks.recv_timeout(is.until.saturating_duration_since(Instant::now())),
             None => asks.recv().map_err(RecvTimeoutError::from),
         };
         let Ask { of, want, answer } = match next {
             Ok(ask) => ask,
             Err(RecvTimeoutError::Timeout) => {
-                if let Some((of, ..)) = open.take() {
-                    drop(close(&of, "nobody wants it any more"));
+                if let Some(last) = opened.take() {
+                    drop(end(&last, "nobody wants it any more"));
                 }
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        if want == Want::Open && answer.is_closed() {
+            tracing::info!(%of, "whoever wanted its window is gone");
+            continue;
+        }
         // It is put back when it stays.
-        let same = open.take_if(|(is, ..)| *is == of);
-        let shown: Shown = match want {
-            Want::Open => {
-                if let Some((other, ..)) = open.take() {
-                    drop(close(&other, "another one is wanted"));
-                }
-                let shown = show(&of, true);
-                tracing::info!(%of, ?shown, "the window of a plug-in is opened");
-                if let Ok(Some(window)) = shown {
-                    open = Some((of, window, Instant::now() + stays));
-                }
-                shown.map_err(NoWindow::from)
+        let same = opened.take_if(|is| is.of == of);
+        let same = same.filter(|same| is_open(&same.window));
+        let shown = match (want, same) {
+            (Want::Open | Want::Keep, Some(same)) => {
+                let shown = same.window.into();
+                let until = Instant::now() + stays;
+                opened = Some(Opened { until, ..same });
+                Ok(Some(shown))
             }
-            Want::Keep => match same.map(|(of, window, _)| (is_shown(&of), of, window)) {
-                Some((Ok(true), of, window)) => {
-                    open = Some((of, window, Instant::now() + stays));
-                    Ok(Some(window))
+            (Want::Keep, None) => Err(NoWindow::Closed),
+            (Want::Open, None) => {
+                if let Some(other) = opened.take() {
+                    drop(end(&other, "another one is wanted"));
                 }
-                Some((Err(why), ..)) => Err(why.into()),
-                Some((Ok(false), ..)) | None => Err(NoWindow::Closed),
-            },
-            Want::Close => close(&of, "somebody closes it"),
+                match open(&of) {
+                    Ok(window) => {
+                        tracing::info!(%of, ?window, "the window of a plug-in is opened");
+                        let until = Instant::now() + stays;
+                        opened = Some(Opened { of, window, until });
+                        Ok(Some(window.into()))
+                    }
+                    Err(error) => {
+                        tracing::warn!(%of, %error, "no window is opened");
+                        Err(error.into())
+                    }
+                }
+            }
+            (Want::Close, Some(same)) => end(&same, "somebody closes it")
+                .map(|()| None)
+                .map_err(NoWindow::from),
+            (Want::Close, None) => Ok(None),
         };
         // Who asked may be gone.
         drop(answer.send(shown));
@@ -172,36 +222,11 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(30);
 
-    /// What is on a desktop, and what was done there.
+    /// What is on a desktop, and what the plug-ins were asked for. 0 has no window.
     #[derive(Default)]
     struct Desktop {
         open: Vec<u64>,
-        done: Vec<(u64, bool)>,
-        is_gone: bool,
-    }
-
-    impl Desktop {
-        /// 0 has no window.
-        fn show(&mut self, of: u64, is_open: bool) -> Result<Option<Window>, HostError> {
-            self.done.push((of, is_open));
-            self.open.retain(|open| *open != of);
-            if !is_open {
-                return Ok(None);
-            }
-            if of == 0 {
-                return Err(HostError::Down);
-            }
-            self.open.push(of);
-            assert_eq!(self.open.len(), 1, "one at a time");
-            let (handle, process) = (of, 1);
-            Ok(Some(Window { handle, process }))
-        }
-
-        fn is_shown(&self, of: u64) -> Result<bool, HostError> {
-            (!self.is_gone)
-                .then(|| self.open.contains(&of))
-                .ok_or(HostError::Down)
-        }
+        asked: Vec<(u64, &'static str)>,
     }
 
     struct Surface {
@@ -214,12 +239,28 @@ mod tests {
             let (asks, asked) = mpsc::channel();
             let desktop = Arc::<Mutex<Desktop>>::default();
             let there = Arc::clone(&desktop);
-            std::thread::spawn(move || {
-                let show = |of: &u64, is_open| there.lock().unwrap().show(*of, is_open);
-                attend(&asked, stays, show, |of| {
-                    there.lock().unwrap().is_shown(*of)
-                });
-            });
+            let open = move |of: &u64| {
+                let mut there = there.lock().unwrap();
+                there.asked.push((*of, "open"));
+                if *of == 0 {
+                    return Err(HostError::Down);
+                }
+                there.open.push(*of);
+                assert_eq!(there.open.len(), 1, "one at a time");
+                let (handle, process) = (*of, 1);
+                Ok(Window { handle, process })
+            };
+            let there = Arc::clone(&desktop);
+            let close = move |of: &u64| {
+                let mut there = there.lock().unwrap();
+                there.asked.push((*of, "close"));
+                there.open.retain(|open| open != of);
+                Ok(())
+            };
+            let there = Arc::clone(&desktop);
+            let is_open =
+                move |window: &Window| there.lock().unwrap().open.contains(&window.handle);
+            std::thread::spawn(move || attend(&asked, stays, open, close, is_open));
             Self { asks, desktop }
         }
 
@@ -233,12 +274,17 @@ mod tests {
                 .map_err(|why| why.to_string())
         }
 
-        fn open(&self) -> Vec<u64> {
-            self.desktop.lock().unwrap().open.clone()
+        /// Somebody closes them all at the computer.
+        fn clear(&self) {
+            self.desktop.lock().unwrap().open.clear();
         }
 
-        fn done(&self) -> Vec<(u64, bool)> {
-            std::mem::take(&mut self.desktop.lock().unwrap().done)
+        fn is_any_open(&self) -> bool {
+            !self.desktop.lock().unwrap().open.is_empty()
+        }
+
+        fn asked(&self) -> Vec<(u64, &'static str)> {
+            std::mem::take(&mut self.desktop.lock().unwrap().asked)
         }
     }
 
@@ -247,60 +293,90 @@ mod tests {
         let surface = Surface::new(LONG);
         let closed = Err(NoWindow::Closed.to_string());
         assert_eq!(surface.ask(1, Want::Keep), closed);
+        assert_eq!(surface.ask(1, Want::Close), Ok(0));
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
-        // It is found again, and not closed for that.
-        assert_eq!(surface.ask(1, Want::Open), Ok(1));
-        assert_eq!(surface.done(), [(1, true), (1, true)]);
         assert_eq!(surface.ask(2, Want::Open), Ok(2));
-        assert_eq!(surface.done(), [(1, false), (2, true)]);
-        // Who had the first one is told, and does not take the place of the second one.
+        assert_eq!(surface.asked(), [(1, "open"), (1, "close"), (2, "open")]);
+        // Who had the first one is told, and does not touch the second one.
         assert_eq!(surface.ask(1, Want::Keep), closed);
         assert_eq!(surface.ask(1, Want::Close), Ok(0));
         assert_eq!(surface.ask(2, Want::Keep), Ok(2));
-        assert_eq!(surface.open(), [2]);
+        // The plug-in is not asked for what the desktop knows: it may have a dialog open.
+        assert_eq!(surface.ask(2, Want::Open), Ok(2));
+        assert_eq!(surface.asked(), []);
         assert_eq!(surface.ask(2, Want::Close), Ok(0));
         assert_eq!(surface.ask(2, Want::Keep), closed);
-        assert_eq!(surface.done(), [(1, false), (2, false)]);
-        // Somebody closed it at the computer. It is not open again by itself.
+        assert_eq!(surface.asked(), [(2, "close")]);
+        // One without a window takes the place of the other all the same.
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
-        surface.desktop.lock().unwrap().open.clear();
-        assert_eq!(surface.ask(1, Want::Keep), closed);
-        surface.desktop.lock().unwrap().open.push(1);
-        assert_eq!(surface.ask(1, Want::Keep), closed);
-        assert_eq!(surface.ask(1, Want::Close), Ok(0));
-        // One without a window takes that of the other all the same.
         let down = Err(HostError::Down.to_string());
-        surface.done();
-        assert_eq!(surface.ask(2, Want::Open), Ok(2));
         assert_eq!(surface.ask(0, Want::Open), down);
         assert_eq!(surface.ask(0, Want::Keep), closed);
-        assert_eq!(surface.ask(2, Want::Keep), closed);
-        assert_eq!(surface.done(), [(2, true), (2, false), (0, true)]);
-        // Its plug-ins ended.
+        assert_eq!(surface.ask(1, Want::Keep), closed);
+        assert_eq!(surface.asked(), [(1, "open"), (1, "close"), (0, "open")]);
+    }
+
+    #[test]
+    fn one_that_is_gone_is_asked_for_nothing() {
+        let surface = Surface::new(LONG);
+        let closed = Err(NoWindow::Closed.to_string());
+        for (want, told, asked) in [
+            (Want::Keep, closed.clone(), vec![]),
+            (Want::Close, Ok(0), vec![]),
+            (Want::Open, Ok(1), vec![(1, "open")]),
+        ] {
+            assert_eq!(surface.ask(1, Want::Open), Ok(1));
+            surface.asked();
+            surface.clear();
+            assert_eq!(surface.ask(1, want), told, "{want:?}");
+            assert_eq!(surface.asked(), asked, "{want:?}");
+        }
+        // Another one does not wait for it either.
+        surface.clear();
         assert_eq!(surface.ask(2, Want::Open), Ok(2));
-        surface.desktop.lock().unwrap().is_gone = true;
-        assert_eq!(surface.ask(2, Want::Keep), down);
-        assert_eq!(surface.ask(2, Want::Keep), closed);
+        assert_eq!(surface.asked(), [(2, "open")]);
+    }
+
+    #[test]
+    fn nothing_is_opened_for_somebody_who_is_gone() {
+        let surface = Surface::new(LONG);
+        assert_eq!(surface.ask(1, Want::Open), Ok(1));
+        let (answer, _) = oneshot::channel();
+        let (of, want) = (2, Want::Open);
+        surface.asks.send(Ask { of, want, answer }).unwrap();
+        assert_eq!(surface.ask(1, Want::Keep), Ok(1));
+        assert_eq!(surface.asked(), [(1, "open")]);
     }
 
     #[test]
     fn a_window_that_nobody_wants_any_more_is_closed() {
-        let stays = Duration::from_millis(600);
+        let stays = Duration::from_secs(3);
         let surface = Surface::new(stays);
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
         let opened = Instant::now();
-        while opened.elapsed() < 2 * stays {
+        while opened.elapsed() < stays + stays / 4 {
             assert_eq!(surface.ask(1, Want::Keep), Ok(1));
-            std::thread::sleep(stays / 20);
+            std::thread::sleep(stays / 100);
         }
         let last = Instant::now();
         assert_eq!(surface.ask(1, Want::Keep), Ok(1));
-        while !surface.open().is_empty() {
+        while surface.is_any_open() {
             assert!(last.elapsed() < LONG, "it stays");
-            std::thread::sleep(stays / 50);
+            std::thread::sleep(stays / 100);
         }
         assert!(last.elapsed() >= stays, "{:?}", last.elapsed());
-        assert_eq!(surface.done(), [(1, true), (1, false)]);
+        assert_eq!(surface.asked(), [(1, "open"), (1, "close")]);
         assert!(surface.ask(1, Want::Keep).is_err());
+    }
+
+    #[test]
+    fn a_window_that_is_minimised_is_there() {
+        for (looked, is) in [
+            (Ok(Area::default()), true),
+            (Err(WindowError::Minimised), true),
+            (Err(WindowError::Gone), false),
+        ] {
+            assert_eq!(is_there(&looked), is, "{looked:?}");
+        }
     }
 }

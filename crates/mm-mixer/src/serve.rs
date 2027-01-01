@@ -161,7 +161,12 @@ async fn only_some(
         let why = "this needs the key that may write, or a program on the mixer's own computer";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
-    tracing::info!(%what, %from, ?key, "asked");
+    // That comes every few seconds.
+    if what == "/api/window/keep" {
+        tracing::debug!(%what, %from, ?key, "asked");
+    } else {
+        tracing::info!(%what, %from, ?key, "asked");
+    }
     next.run(request).await
 }
 

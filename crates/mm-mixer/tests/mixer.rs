@@ -1263,9 +1263,13 @@ async fn no_page_in_a_browser_switches_it_without_the_key() {
     assert!(!hall.mixer.status().on);
 }
 
-/// Opens the window of a device, or closes it.
+/// Opens the window of a device of the voice, or closes it.
 async fn window(address: &str, what: &str, device: &str) -> (u16, String) {
-    let words = format!(r#"{{"strip": "voice", "device": "{device}"}}"#);
+    window_of(address, what, "voice", device).await
+}
+
+async fn window_of(address: &str, what: &str, strip: &str, device: &str) -> (u16, String) {
+    let words = format!(r#"{{"strip": "{strip}", "device": "{device}"}}"#);
     let what = format!("POST /api/window/{what}");
     say(address, &what, "Content-Type: application/json\r\n", &words).await
 }
@@ -1348,43 +1352,62 @@ async fn a_window_of_plug_ins_that_are_gone_is_none() {
 #[tokio::test]
 async fn a_surface_is_told_which_window_was_opened() {
     let stage = Stage::new();
+    // A second strip with the plug-in.
+    let second = HALL.replace("\"voice\"", "\"second\"");
+    let (second, _) = second.split_once("[[strip]]\nid = \"band\"").unwrap();
+    let second = &second[second.find("[[strip]]").unwrap()..];
+    stage.write(HALL_FILE, &format!("{HALL}\n{second}"));
+    let mut settings = stage.settings();
+    let strip = settings.strips["voice"].clone();
+    settings.strips.insert("second".into(), strip);
+    stage.write(SETTINGS, &serde_json::to_string(&settings).unwrap());
     let mut program = program(&stage);
     program.env(astack_testplug::WINDOW, "");
     let _child = Program(program.spawn().unwrap());
     let address = address(&stage);
     Hand::new(&address).await.until_ready().await;
-    let (number, opened) = window(&address, "open", "eq").await;
-    assert_eq!(number, 200, "{opened}");
-    assert_eq!(window(&address, "keep", "eq").await, (200, opened.clone()));
-    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
-    let handle = opened["handle"].as_u64().unwrap();
-    // It is there, and of the process that it is said to be of.
-    let of = |handle: u64| {
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-        let mut process = 0;
-        // SAFETY: a handle that is none gives no process.
-        #[allow(unsafe_code, reason = "Windows has no other way to ask")]
-        unsafe {
-            GetWindowThreadProcessId(handle as usize as _, &raw mut process);
-        }
-        process
+    // The process that it is said to be of, and its number.
+    let opened = async |strip: &str| {
+        let (number, opened) = window_of(&address, "open", strip, "eq").await;
+        assert_eq!(number, 200, "{opened}");
+        let kept = window_of(&address, "keep", strip, "eq").await;
+        assert_eq!(kept, (200, opened.clone()));
+        let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+        let handle = opened["handle"].as_u64().unwrap();
+        assert_eq!(opened["process"], process_of(handle));
+        assert_ne!(process_of(handle), 0);
+        handle
     };
-    assert_eq!(opened["process"], of(handle));
-    assert_ne!(of(handle), 0);
+    let closed = (410, "its window is not open any more".to_owned());
+    // Another one takes its place.
+    let first = opened("voice").await;
+    let second = opened("second").await;
+    assert_eq!(process_of(first), 0);
+    assert_eq!(window(&address, "keep", "eq").await, closed);
     // Nobody says that it is still wanted.
     let end = Instant::now() + LONG;
-    while of(handle) != 0 {
+    while process_of(second) != 0 {
         assert!(Instant::now() < end, "it stays");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let closed = (410, "its window is not open any more".to_owned());
-    assert_eq!(window(&address, "keep", "eq").await, closed);
-    let (_, opened) = window(&address, "open", "eq").await;
-    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
-    let handle = opened["handle"].as_u64().unwrap();
-    assert_ne!(of(handle), 0);
+    let kept = window_of(&address, "keep", "second", "eq").await;
+    assert_eq!(kept, closed);
+    let again = opened("voice").await;
     assert_eq!(window(&address, "close", "eq").await, (200, "null".into()));
-    assert_eq!(of(handle), 0);
+    assert_eq!(process_of(again), 0);
+}
+
+/// 0 when there is no such window.
+#[cfg(windows)]
+fn process_of(window: u64) -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut process = 0;
+    // SAFETY: a handle that is none gives no process.
+    #[allow(unsafe_code, reason = "Windows has no other way to ask")]
+    unsafe {
+        GetWindowThreadProcessId(window as usize as _, &raw mut process);
+    }
+    process
 }
 
 #[tokio::test]
