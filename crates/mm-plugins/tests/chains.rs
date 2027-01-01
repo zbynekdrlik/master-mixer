@@ -368,9 +368,17 @@ fn a_window_is_opened_and_closed() {
     let why = eq.show(true).err().unwrap().to_string();
     assert!(!why.contains("do not run"), "{why}");
     assert_eq!(eq.show(false).unwrap(), None);
+    assert!(!eq.is_shown().unwrap());
+    assert_eq!(eq.to_string(), "voice: eq");
+    // Only the one of these plug-ins is this one.
+    assert!(eq == plugins.editor("voice", "eq").unwrap());
+    let others = tempfile::tempdir().unwrap();
+    let others = opened(others.path(), "astack-testplug").unwrap();
+    assert!(eq != others.editor("voice", "eq").unwrap());
     drop(plugins);
-    let why = eq.show(true).err().unwrap().to_string();
-    assert_eq!(why, "the plug-ins do not run just now");
+    let down = "the plug-ins do not run just now";
+    assert_eq!(eq.show(true).err().unwrap().to_string(), down);
+    assert_eq!(eq.is_shown().err().unwrap().to_string(), down);
 }
 
 fn one_that_cannot_be_loaded_is_passed_by() {

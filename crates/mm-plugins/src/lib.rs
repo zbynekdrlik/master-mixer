@@ -4,6 +4,7 @@
 
 mod switch;
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,6 +115,8 @@ pub struct Window {
 
 /// A plug-in whose window somebody wants.
 pub struct Editor {
+    /// The strip and the device.
+    name: String,
     keeper: Arc<Keeper>,
     place: usize,
 }
@@ -136,6 +139,29 @@ impl Editor {
             handle: opened.handle,
             process: opened.process,
         }))
+    }
+
+    /// Whether its chain has a window open. Whoever works at the computer may have closed
+    /// it, and that of a chain that was started again is closed.
+    ///
+    /// # Errors
+    ///
+    /// Fails while the plug-ins do not run.
+    pub fn is_shown(&self) -> Result<bool, HostError> {
+        self.keeper.has_window()
+    }
+}
+
+impl fmt::Display for Editor {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str(&self.name)
+    }
+}
+
+impl PartialEq for Editor {
+    /// When the plug-ins were loaded again, it is another one of the same name.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.keeper, &other.keeper) && self.place == other.place
     }
 }
 
@@ -298,6 +324,7 @@ impl Plugins {
     pub fn editor(&self, strip: &str, device: &str) -> Option<Editor> {
         let (kept, place) = self.find(strip, device)?;
         Some(Editor {
+            name: format!("{strip}: {device}"),
             keeper: Arc::clone(&kept.keeper),
             place,
         })

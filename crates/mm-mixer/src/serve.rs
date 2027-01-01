@@ -18,8 +18,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Keys, May, WeakKey};
 
+use crate::editor::{Want, Windows};
 use crate::server::Event;
-use crate::{Mixer, Status, editor};
+use crate::{Mixer, Status};
 
 /// What was answered when the mixer ends is sent in this time.
 const SENT: Duration = Duration::from_millis(100);
@@ -76,6 +77,7 @@ struct Beside {
     keys: Keys,
     status: watch::Receiver<Status>,
     events: Sender<Event>,
+    windows: Windows,
 }
 
 impl Beside {
@@ -93,13 +95,19 @@ impl Beside {
             .route(
                 "/api/window/open",
                 post(async |State(to): State<Self>, Json(which)| {
-                    editor::work(&to.events, which, true).await
+                    to.windows.work(which, Want::Open).await
+                }),
+            )
+            .route(
+                "/api/window/keep",
+                post(async |State(to): State<Self>, Json(which)| {
+                    to.windows.work(which, Want::Keep).await
                 }),
             )
             .route(
                 "/api/window/close",
                 post(async |State(to): State<Self>, Json(which)| {
-                    editor::work(&to.events, which, false).await
+                    to.windows.work(which, Want::Close).await
                 }),
             )
             .layer(middleware::from_fn_with_state(self.keys.clone(), only_some))
@@ -176,6 +184,7 @@ impl Mixer {
             keys: keys.clone(),
             status: self.status.clone(),
             events: self.events.clone(),
+            windows: Windows::new(self.events.clone()),
         };
         let router = self.desk.router(keys, &[], beside.router());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -221,10 +230,12 @@ mod tests {
             crashes: 0,
             counts: None,
         };
+        let events = mpsc::channel().0;
         let beside = Beside {
             keys: Keys::new("a-key-that-only-this-test-has".into(), None).unwrap(),
             status: watch::channel(status).1,
-            events: mpsc::channel().0,
+            windows: Windows::new(events.clone()),
+            events,
         };
         assert_eq!(beside.stop().status(), StatusCode::SERVICE_UNAVAILABLE);
         for on in [true, false] {

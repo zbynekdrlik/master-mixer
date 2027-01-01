@@ -1275,7 +1275,7 @@ async fn whoever_wants_a_window_that_is_not_there_is_told() {
     let stage = Stage::new();
     let hall = Hall::new(&stage).await;
     hall.hand.until_ready().await;
-    for what in ["open", "close"] {
+    for what in ["open", "keep", "close"] {
         // One that is no plug-in.
         for device in ["gate", "nothing"] {
             let wanted = (404, format!("strip voice has no plug-in {device}"));
@@ -1286,6 +1286,8 @@ async fn whoever_wants_a_window_that_is_not_there_is_told() {
     // The plug-in for tests has none as it is here.
     let answer = window(&hall.address, "open", "eq").await;
     assert!(answer.0 == 503 && !answer.1.is_empty(), "{answer:?}");
+    let closed = (410, "its window is not open any more".to_owned());
+    assert_eq!(window(&hall.address, "keep", "eq").await, closed);
     assert_eq!(ask(&hall.address, "POST /api/off", "").await.0, 200);
     let wanted = (503, "the plug-ins are not loaded".to_owned());
     assert_eq!(window(&hall.address, "open", "eq").await, wanted);
@@ -1353,6 +1355,7 @@ async fn a_surface_is_told_which_window_was_opened() {
     Hand::new(&address).await.until_ready().await;
     let (number, opened) = window(&address, "open", "eq").await;
     assert_eq!(number, 200, "{opened}");
+    assert_eq!(window(&address, "keep", "eq").await, (200, opened.clone()));
     let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
     let handle = opened["handle"].as_u64().unwrap();
     // It is there, and of the process that it is said to be of.
@@ -1367,6 +1370,18 @@ async fn a_surface_is_told_which_window_was_opened() {
         process
     };
     assert_eq!(opened["process"], of(handle));
+    assert_ne!(of(handle), 0);
+    // Nobody says that it is still wanted.
+    let end = Instant::now() + LONG;
+    while of(handle) != 0 {
+        assert!(Instant::now() < end, "it stays");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let closed = (410, "its window is not open any more".to_owned());
+    assert_eq!(window(&address, "keep", "eq").await, closed);
+    let (_, opened) = window(&address, "open", "eq").await;
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    let handle = opened["handle"].as_u64().unwrap();
     assert_ne!(of(handle), 0);
     assert_eq!(window(&address, "close", "eq").await, (200, "null".into()));
     assert_eq!(of(handle), 0);

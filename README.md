@@ -18,7 +18,7 @@ A release is a zip with the program and the scripts of [`wstack-install`](https:
   ```
 
 - `site\hall.toml`, the set-up file: which strips there are, what they hear and where they go;
-- `data\settings.json`, the settings: `mm-import` takes them out of a copy of the set. The mixer never writes it: each version writes a file of its own beside it (`settings.0.3.1.json`) and begins with the newest of them all that it can use, so one that is put back finds something;
+- `data\settings.json`, the settings: `mm-import` takes them out of a copy of the set. The mixer never writes it: each version writes a file of its own beside it (`settings.0.3.2.json`) and begins with the newest of them all that it can use, so one that is put back finds something;
 - `site\keys.json`, who is let in: `{"write": "…", "read": "…"}`.
 
 It runs as the desktop's user, as plug-ins have windows, so it is silent after a restart until that user is logged on: Windows has to do that by itself (`AutoAdminLogon`).
@@ -50,7 +50,10 @@ Enable-ScheduledTask -TaskPath '\master-mixer\' -TaskName server | Start-Schedul
 
 The same callers open the window of a plug-in, to show and work it elsewhere, and close it:
 `POST /api/window/open` and `/api/window/close` with `{"strip": "…", "device": "…"}` as JSON. Opening
-answers with `{"handle": …, "process": …}`, the window and the process that it belongs to.
+answers with `{"handle": …, "process": …}`, the window and the process that it belongs to. One
+window is open at a time: opening another one closes it, whatever strip that is of. Who shows one
+sends the same to `/api/window/keep` every few seconds, because 10 seconds after the last word it is
+closed. The answer is that of opening, or 410 when it is not open any more.
 
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).
