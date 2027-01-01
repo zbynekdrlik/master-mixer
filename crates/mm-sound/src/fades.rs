@@ -92,7 +92,10 @@ impl Fades {
                 Told::Goes if !stands => Ok(()),
                 Told::Is(at) if !stands && blocks >= at + glides => {
                     *told = Told::Goes;
-                    controls.fade(strip, fade.to, rest)
+                    // A shorter one would be a click. Without a time it is none.
+                    let long = Duration::from_millis(GLIDES_MS.into())..;
+                    let rest = Some(rest).filter(|rest| long.contains(rest));
+                    controls.fade(strip, fade.to, rest.unwrap_or_default())
                 }
                 // It is on its way there, which every further word would begin anew.
                 Told::Is(_) if !stands && !rest.is_zero() => Ok(()),
@@ -195,6 +198,40 @@ mod tests {
                 is_there(&heard[..10], from, to, 5);
                 is_there(&heard, from, to, 44);
             }
+        }
+    }
+
+    /// However little of it is left when the sound gets it, and whenever it is looked at.
+    #[test]
+    fn no_fade_is_so_short_that_it_clicks() {
+        for (ms, first) in (1..=35).flat_map(|ms| (0..10).map(move |first| (ms, first))) {
+            let mut played = Played::new(1);
+            // Before the fader and after the mute, of the one strip there is.
+            let mut ears = played.listeners.take().unwrap().loudness.remove(1);
+            let mut fades = Fades::new(96_000, BLOCK);
+            let began = Instant::now();
+            played.pass(8);
+            let fade = Fade {
+                from: 0.0,
+                to: -60.0,
+                long: Duration::from_millis(ms),
+                began,
+            };
+            fades.begin("s1".into(), fade);
+            let mut sound = vec![0.0; 2 * 96_000];
+            let mut heard = 0;
+            for nth in 0..8 {
+                let at = began + Duration::from_millis(first) + LOOK * nth;
+                fades.look(&mut played.controls, at);
+                played.pass(all(nth));
+                heard += ears.take(&mut sound[heard..]);
+            }
+            let left: Vec<f32> = sound[..heard].iter().step_by(2).copied().collect();
+            let steps = left.windows(2).map(|two| (two[1] - two[0]).abs() / 0.05);
+            let steepest = steps.fold(0.0, f32::max);
+            assert!(steepest < 0.01, "{steepest} in {ms} ms, seen after {first}");
+            let last = 20.0 * (left[left.len() - 1] / 0.05).log10();
+            assert!((last + 60.0).abs() < 0.1, "{last} after {ms} ms");
         }
     }
 
