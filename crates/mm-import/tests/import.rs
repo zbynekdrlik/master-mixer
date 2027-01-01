@@ -544,7 +544,7 @@ fn what_is_open_can_be_heard() {
     let open = |change: &dyn Fn(&mut Set)| {
         let mut set = set();
         change(&mut set);
-        mm_import::open(&set).contains(&"tracks 3".to_owned())
+        mm_import::heard(&set)["tracks 3"] == ["it is open"]
     };
     // It plays nowhere and sends nothing.
     assert!(!open(&|_| {}));
@@ -566,6 +566,29 @@ fn what_is_open_can_be_heard() {
             set.sends_before_fader = vec![true];
         }));
     }
+}
+
+#[test]
+fn a_device_of_max_is_named_once_and_also_without_a_name() {
+    let max = |path: &str| {
+        let file = "PatchSlot/Value/MxPatchRef/FileRef/RelativePath";
+        own("MxDeviceAudioEffect", &[(file, path)])
+    };
+    let mut set = set();
+    let chains = vec![
+        chain("Here", true, vec![max("b.amxd"), off(max("off.amxd"))]),
+        chain("Old", false, vec![max("old.amxd")]),
+    ];
+    set.tracks[3].devices = vec![
+        max("x/b.amxd"),
+        own("MxDeviceAudioEffect", &[]),
+        rack(chains),
+        plugin("dfb", &[1]),
+    ];
+    assert_eq!(
+        mm_import::heard(&set)["tracks 3"],
+        ["a device of Max is on in it", "b.amxd is on in it"]
+    );
 }
 
 #[test]

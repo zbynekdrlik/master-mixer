@@ -9,7 +9,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use mm_import::{ImportError, import, open};
+use mm_import::{ImportError, heard, import};
 use mm_set::Set;
 use mm_site::{Site, SiteError};
 
@@ -45,14 +45,13 @@ fn run(set: &Path, site: &Path, left_out: &Path) -> Result<String, Box<dyn Error
     let set = std::fs::read(set).map_err(|error| format!("{}: {error}", set.display()))?;
     let set = Set::read(&set)?;
     let settings = import(&set, &site, &left_out)?;
-    let open = open(&set);
+    let heard = heard(&set);
     for (address, reason) in &left_out {
-        let open = if open.contains(address) {
-            ", and it is open in this copy"
-        } else {
-            ""
-        };
-        eprintln!("left out{open}: {address}: {reason}");
+        let ways = heard.get(address).map(|ways| ways.join(", "));
+        match ways.filter(|ways| !ways.is_empty()) {
+            Some(ways) => eprintln!("left out: {address}: {reason}. In this copy {ways}"),
+            None => eprintln!("left out: {address}: {reason}"),
+        }
     }
     Ok(serde_json::to_string_pretty(&settings)?)
 }

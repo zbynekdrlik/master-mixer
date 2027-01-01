@@ -199,14 +199,15 @@ impl Set {
         })
     }
 
-    /// Whether something of a track can be heard: it is open, and plays
-    /// somewhere or sends to a return.
+    /// Whether something of a track is heard by Live's own ways: it plays
+    /// somewhere or sends to a return, and is open there. Live takes what is sent
+    /// before the fader before the mute as well.
     #[must_use]
     pub fn is_open(&self, track: &Track) -> bool {
-        let up = track.fader_db.is_some();
-        let sends = track.sends_db.iter().zip(&self.sends_before_fader);
-        let mut sends = sends.filter(|(db, before)| db.is_some() && (up || **before));
-        !track.muted && ((up && track.output != "AudioOut/None") || sends.next().is_some())
+        let up = track.fader_db.is_some() && !track.muted;
+        let mut sends = track.sends_db.iter().zip(&self.sends_before_fader);
+        (up && track.output != "AudioOut/None")
+            || sends.any(|(db, before)| db.is_some() && (up || *before))
     }
 }
 

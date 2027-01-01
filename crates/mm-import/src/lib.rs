@@ -10,7 +10,7 @@ mod line;
 mod live;
 mod ways;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use mm_set::{Device, Kind, Monitoring, Set, Track, to_db};
@@ -92,13 +92,43 @@ pub fn import(
     }
 }
 
-/// The tracks, by their addresses, that can be heard as they stand in `set`. One
-/// of them that is left out is missing from the mixer's sound.
+/// By which ways each track can be heard as it stands in `set`, in words, by its
+/// address. When one is left out that has any, its sound may be missing.
+///
+/// A device of Max can send the sound on by itself, whatever the track's fader
+/// and mute do. What it does is not known here, so each that is on is named.
 #[must_use]
-pub fn open(set: &Set) -> Vec<String> {
-    let all = ways::addresses(set).into_iter();
-    let open = all.filter(|(_, track)| set.is_open(track));
-    open.map(|(address, _)| address).collect()
+pub fn heard(set: &Set) -> BTreeMap<String, Vec<String>> {
+    let ways = |track: &Track| {
+        let open = set.is_open(track).then(|| "it is open".to_owned());
+        let max = max_devices(track.heard());
+        let max = max.into_iter().map(|name| format!("{name} is on in it"));
+        open.into_iter().chain(max).collect()
+    };
+    let tracks = ways::addresses(set).into_iter();
+    tracks
+        .map(|(address, track)| (address, ways(track)))
+        .collect()
+}
+
+/// The names of the devices of Max that are on, also in the chains that are heard.
+fn max_devices<'a>(devices: impl Iterator<Item = &'a Device>) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for device in devices.filter(|device| device.on) {
+        match &device.kind {
+            Kind::Rack(chains) => {
+                let heard = chains.iter().filter(|chain| chain.heard);
+                names.extend(heard.flat_map(|chain| max_devices(chain.devices.iter())));
+            }
+            Kind::Own { tag, values } if tag.starts_with("MxDevice") => {
+                let file = values.get("PatchSlot/Value/MxPatchRef/FileRef/RelativePath");
+                let name = file.and_then(|file| file.rsplit('/').next());
+                names.insert(name.unwrap_or("a device of Max").to_owned());
+            }
+            Kind::Own { .. } | Kind::Plugin(_) => {}
+        }
+    }
+    names
 }
 
 /// Tracks nobody thought of, and names of tracks that are not there.
