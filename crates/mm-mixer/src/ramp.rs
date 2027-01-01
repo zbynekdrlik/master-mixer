@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use mm_settings::FADER_DB;
 use wstack_mixer::Level;
 
+use crate::due::Beat;
+
 /// How often it is looked where they are.
 pub const STEP: Duration = Duration::from_millis(10);
 /// How many of them surfaces hear of: one in so many.
@@ -37,7 +39,7 @@ struct Ramp {
 #[derive(Default)]
 pub struct Ramps {
     all: BTreeMap<String, Ramp>,
-    next: Option<Instant>,
+    beat: Beat,
 }
 
 /// Where a fader is now.
@@ -73,7 +75,7 @@ impl Ramps {
             is_known: false,
         };
         self.all.insert(strip.to_owned(), ramp);
-        self.next = Some(now);
+        self.beat.begin(now);
     }
 
     /// Somebody else has the fader now.
@@ -90,15 +92,14 @@ impl Ramps {
 
     /// When there is something to do for them again.
     pub fn due(&self) -> Option<Instant> {
-        self.next.filter(|_| !self.all.is_empty())
+        self.beat.next().filter(|_| !self.all.is_empty())
     }
 
     /// Where they all are, when it is time for it.
     pub fn step(&mut self, now: Instant) -> Vec<At> {
-        if self.due().is_none_or(|due| now < due) {
+        if !self.beat.is_now(now, STEP) {
             return Vec::new();
         }
-        self.next = Some(now + STEP);
         let all = self.all.iter_mut().map(|(strip, ramp)| {
             let (passed, ms) = (
                 (now - ramp.began).as_secs_f64() * 1000.0,

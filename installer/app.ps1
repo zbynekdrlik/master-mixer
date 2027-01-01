@@ -1,0 +1,55 @@
+# What wstack-install installs of the mixer. Plain ASCII, as Windows PowerShell 5.1 reads it.
+#   app\<version>  the program, which only administrators may change
+#   site           this computer (computer.toml), the set-up file (hall.toml) and the keys (keys.json)
+#   data           the settings, and whether the mixer is switched on
+#   logs           what the program says, and the installation
+# A new one is switched off: it is installed beside the program that plays in the hall until then.
+@{
+    Name = 'master-mixer'
+    Programs = @(
+        # The sound and the plug-ins are further processes of it, and end with it. It closes the
+        # outputs, releases the card and writes the settings before it ends.
+        @{
+            Task = 'server'; Exe = 'mm-mixer.exe'; Listens = 'LocalSubnet'; GraceS = 15
+            Arguments = '--root "{root}"'
+        }
+    )
+    Port = @{ File = 'site\computer.toml'; Key = 'port'; Default = 8500 }
+    Folders = @{ 'site' = 'User'; 'data' = 'User'; 'logs' = 'User' }
+    Prepare = {
+        param($App)
+        foreach ($name in 'computer.toml', 'hall.toml', 'keys.json') {
+            $file = Join-Path $App.Root "site\$name"
+            if (-not (Test-Path $file)) { throw "there is no $file" }
+        }
+    }
+    # A version that is not heard where the one before was does not work, nor one without plug-ins that
+    # were heard. One that was not heard before either, because it is off or has no card, is no worse.
+    BeforeStop = {
+        param($App)
+        $status = Invoke-RestMethod (Get-Address $App '/api/status') -TimeoutSec 3
+        $App | Add-Member Before $status -Force
+        Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
+    }
+    Works = {
+        param($App, $Status)
+        $before = $App.PSObject.Properties['Before']
+        if (-not $before -or -not $before.Value.plays) { return }
+        $past = @($Status.passed_by | Where-Object { $_ -notin $before.Value.passed_by })
+        $worse = if (-not $Status.plays) { "it played before, and now: $($Status.because)" }
+        elseif ($past) { "the plug-ins that are not heard any more are in: $($past -join ', ')" }
+        # A plug-in may fail at the first sound, and the status says that up to half a second later.
+        if ($worse -or -not $App.PSObject.Properties['WellSince']) {
+            $App | Add-Member WellSince (Get-Date) -Force
+        }
+        if ($worse) { return $worse }
+        if ((Get-Date) -lt $App.WellSince.AddSeconds(5)) { 'it has not played for 5 s yet' }
+    }
+    # Opening all plug-ins takes a while.
+    WaitS = 120
+    Update = @{
+        Release = 'https://api.github.com/repos/zbynekdrlik/master-mixer/releases/latest'
+        File = 'master-mixer-windows-{version}.zip'
+        Hours = 3, 5
+    }
+}

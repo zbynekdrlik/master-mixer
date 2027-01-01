@@ -29,7 +29,11 @@ impl Played {
         let strips = (1..=strips).map(|nth| {
             format!("[[strip]]\nid = \"s{nth}\"\nname = \"S\"\nkind = \"input\"\ncard = [{nth}]\n")
         });
-        let strips: String = strips.collect();
+        Self::with(&strips.collect::<String>())
+    }
+
+    /// With these, as they stand in a set-up file.
+    pub fn with(strips: &str) -> Self {
         let site = format!("name = \"Test\"\nrate = 96000\nblock = {BLOCK}\n{strips}");
         let site = Site::parse(&site).unwrap();
         let strip = StripSettings {

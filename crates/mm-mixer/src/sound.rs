@@ -151,6 +151,7 @@ mod tests {
             program: data.join(program),
             set_up: "".into(),
             settings: "".into(),
+            on: "".into(),
             plugins: Vec::new(),
             card: Card::Clock {
                 hears: 0.0,

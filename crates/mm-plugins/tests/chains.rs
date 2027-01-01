@@ -6,14 +6,14 @@
     reason = "a test may fail this way"
 )]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use astack_host::DirectChain;
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
-use mm_plugins::{Look, PluginError, Plugins, enter, open};
+use mm_plugins::{Look, PluginError, Plugins, State, enter, open};
 use mm_settings::PluginState;
 use mm_site::Site;
 
@@ -34,6 +34,8 @@ fn main() -> ExitCode {
     a_chain_that_is_off_harms_nothing();
     #[cfg(target_os = "linux")]
     nothing_is_left_of_what_was_opened();
+    a_window_is_opened_and_closed();
+    one_that_cannot_be_loaded_is_passed_by();
     what_is_not_there_is_told();
     println!("ok");
     ExitCode::SUCCESS
@@ -67,18 +69,19 @@ fn chain(name: &str) -> Chain {
 fn opened(folder: &Path, name: &str) -> Result<Plugins, PluginError> {
     let file = astack_testplug::install(folder).unwrap();
     let files = [(name.to_owned(), file)];
-    open(
-        &std::env::current_exe().unwrap(),
-        &[chain(name)],
-        &files,
-        &site(),
-    )
+    running(&[chain(name)], &files)
+}
+
+fn running(chains: &[Chain], files: &[(String, PathBuf)]) -> Result<Plugins, PluginError> {
+    let mut plugins = open(&std::env::current_exe().unwrap(), chains, files, &site())?;
+    plugins.wait()?;
+    Ok(plugins)
 }
 
 fn sound_goes_through_and_is_counted() {
     let folder = tempfile::tempdir().unwrap();
     let chains = [chain("astack-testplug")];
-    let plugins = opened(folder.path(), "astack-testplug").unwrap();
+    let mut plugins = opened(folder.path(), "astack-testplug").unwrap();
     let names: Vec<(&str, usize)> = (plugins.names())
         .map(|(strip, names)| (strip, names.len()))
         .collect();
@@ -109,8 +112,8 @@ fn sound_goes_through_and_is_counted() {
     let look: Vec<_> = plugins.look().collect();
     assert_eq!((look.len(), look[0].strip), (1, "voice"));
     assert_eq!(
-        (look[0].devices, look[0].passed_by),
-        (&["filter".to_owned(), "eq".to_owned()][..], None)
+        (look[0].devices, &look[0].state),
+        (&["filter".to_owned(), "eq".to_owned()][..], &State::Runs)
     );
     // Gone: the voice goes on at the level that the chain says.
     play(CRASH);
@@ -140,7 +143,7 @@ fn every_strip_has_its_own_chain() {
     let chains = [voice, band];
     let file = astack_testplug::install(folder.path()).unwrap();
     let files = [("astack-testplug".to_owned(), file)];
-    let plugins = open(&std::env::current_exe().unwrap(), &chains, &files, &site()).unwrap();
+    let mut plugins = running(&chains, &files).unwrap();
     let mut inside = enter(&chains, &plugins.doors()).unwrap();
     let mut play = |nth: usize, value: f64| {
         let (sound, chain): (_, &mut DirectChain) = ([value; BLOCK], &mut inside[nth]);
@@ -158,7 +161,7 @@ fn every_strip_has_its_own_chain() {
     play(1, CRASH);
     let end = Instant::now() + LONG;
     let crashed = loop {
-        let passed_by = |look: &Look<'_>| look.passed_by.is_some();
+        let passed_by = |look: &Look<'_>| matches!(look.state, State::PassedBy(_));
         if let Some(look) = plugins.look().find(passed_by) {
             break look.strip.to_owned();
         }
@@ -183,7 +186,7 @@ fn each_plug_in_is_switched_by_itself() {
     let chains = [voice, behind];
     let file = astack_testplug::install(folder.path()).unwrap();
     let files = [("astack-testplug".to_owned(), file)];
-    let plugins = open(&std::env::current_exe().unwrap(), &chains, &files, &site()).unwrap();
+    let plugins = running(&chains, &files).unwrap();
     let mut inside = enter(&chains, &plugins.doors()).unwrap();
     let mut play =
         |patience| [0, 1].map(|nth: usize| through_within(&mut inside[nth], 0.8, patience));
@@ -245,7 +248,6 @@ fn a_chain_that_is_off_harms_nothing() {
     let folder = tempfile::tempdir().unwrap();
     let file = astack_testplug::install(folder.path()).unwrap();
     let files = [("astack-testplug".to_owned(), file)];
-    let program = std::env::current_exe().unwrap();
     // Off from the beginning, and while it plays.
     for is_first in [true, false] {
         let mut chain = chain("astack-testplug");
@@ -254,7 +256,7 @@ fn a_chain_that_is_off_harms_nothing() {
             .iter_mut()
             .for_each(|plugin| plugin.on = !is_first);
         let chains = [chain];
-        let plugins = open(&program, &chains, &files, &site()).unwrap();
+        let plugins = running(&chains, &files).unwrap();
         let mut inside = enter(&chains, &plugins.doors()).unwrap();
         if !is_first {
             until(&mut inside[0], 0.1);
@@ -289,8 +291,7 @@ fn one_that_hangs_holds_nobody_up() {
         ..voice.clone()
     };
     let chains = [band, voice];
-    let program = std::env::current_exe().unwrap();
-    let plugins = open(&program, &chains, &files, &site()).unwrap();
+    let plugins = running(&chains, &files).unwrap();
     let mut inside = enter(&chains, &plugins.doors()).unwrap();
     until(&mut inside[0], 0.1);
     until(&mut inside[1], 0.1);
@@ -321,7 +322,7 @@ fn one_that_hangs_holds_nobody_up() {
 fn nothing_is_left_of_what_was_opened() {
     for is_switched in [false, true] {
         let folder = tempfile::tempdir().unwrap();
-        let plugins = opened(folder.path(), "astack-testplug").unwrap();
+        let mut plugins = opened(folder.path(), "astack-testplug").unwrap();
         let started = plugins.look().flat_map(|look| look.events);
         let mut processes = started.filter_map(|event| match event {
             astack_host::Event::Started { process, .. } => Some(process),
@@ -356,6 +357,59 @@ fn library(plugin: &Path) -> std::path::PathBuf {
     library(&found.next().unwrap())
 }
 
+fn a_window_is_opened_and_closed() {
+    let folder = tempfile::tempdir().unwrap();
+    let plugins = opened(folder.path(), "astack-testplug").unwrap();
+    for (strip, device) in [("voice", "none"), ("none", "eq")] {
+        assert!(plugins.editor(strip, device).is_none());
+    }
+    let eq = plugins.editor("voice", "eq").unwrap();
+    // The plug-in for tests has none as it is here, and to close none is no mistake.
+    let why = eq.show(true).err().unwrap().to_string();
+    assert!(!why.contains("do not run"), "{why}");
+    assert_eq!(eq.show(false).unwrap(), None);
+    drop(plugins);
+    let why = eq.show(true).err().unwrap().to_string();
+    assert_eq!(why, "the plug-ins do not run just now");
+}
+
+fn one_that_cannot_be_loaded_is_passed_by() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let away = folder.path().join("away");
+    let band = Chain {
+        strip: "band".to_owned(),
+        ..chain("other")
+    };
+    let chains = [chain("astack-testplug"), band];
+    let files = [
+        ("astack-testplug".to_owned(), file),
+        ("other".to_owned(), away),
+    ];
+    let program = std::env::current_exe().unwrap();
+    let mut plugins = open(&program, &chains, &files, &site()).unwrap();
+    // Nobody waits for them, and the sound goes through as it can.
+    let mut inside = enter(&chains, &plugins.doors()).unwrap();
+    let states = |plugins: &mut Plugins| plugins.look().map(|look| look.state).collect::<Vec<_>>();
+    assert_eq!(states(&mut plugins)[0], State::Starts);
+    assert!(!plugins.are_known());
+    until(&mut inside[1], 0.08);
+    until(&mut inside[0], 0.1);
+    let end = Instant::now() + LONG;
+    while !plugins.are_known() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let told = states(&mut plugins);
+    let State::PassedBy(why) = &told[1] else {
+        panic!("{told:?}");
+    };
+    assert!(why.starts_with("they cannot be loaded: ") && why.contains("away"));
+    assert_eq!(told[0], State::Runs);
+    let why = plugins.wait().unwrap_err().to_string();
+    assert!(why.starts_with("band: other, other: "), "{why}");
+}
+
 fn what_is_not_there_is_told() {
     let folder = tempfile::tempdir().unwrap();
     let chains = [chain("astack")];
@@ -365,11 +419,9 @@ fn what_is_not_there_is_told() {
     assert_eq!(why.to_string(), "where is the plug-in astack?");
     // A part of its name is not its name.
     let why = opened(folder.path(), "astack").err().unwrap().to_string();
-    let told = "voice: astack, astack: the file has astack-testplug ";
-    assert!(
-        why.starts_with(told) && why.ends_with(", not astack"),
-        "{why}"
-    );
+    let is_told = why.starts_with("voice: astack, astack: the plug-in in ")
+        && why.ends_with(" is astack-testplug, not astack");
+    assert!(is_told, "{why}");
     let why = enter(&chains, &[]).err().unwrap().to_string();
     assert_eq!(why, "0 chains of plug-ins are open, and there are 1");
 }

@@ -1,25 +1,33 @@
 //! The thread through which everything goes: what surfaces want, what the sound says,
 //! and the faders on their way.
 
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use astack_host::Door;
 use mm_mix::Plan;
-use mm_plugins::Plugins;
+use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, Settings, What};
-use mm_site::{Site, Tap};
+use mm_site::{Site, Sort, Tap};
 use mm_sound::{FromSound, Start, ToSound};
 use tokio::sync::mpsc::UnboundedReceiver;
-use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
+use tokio::sync::{oneshot, watch};
+use wstack_keep::{For, replace};
+use wstack_mixer::serve::{Block, Desk, Job, No, PlayStep, RampStep, Step};
 use wstack_mixer::{DeviceState, End, Reason, Value, Write};
 
 use crate::due::{after, is_due};
+use crate::editor::{NoWindow, Which};
 use crate::kept::Kept;
+use crate::plays::Plays;
 use crate::ramp::{ForSound, Ramps};
 use crate::sound::Sound;
-use crate::{MixerError, Setup, desk, lock};
+use crate::{MixerError, Setup, Status, desk, lock};
 
 /// The sound tells levels 30 times a second. After so long without a word it hangs.
 const SILENT: Duration = Duration::from_secs(2);
@@ -34,6 +42,14 @@ const LIVED: Duration = Duration::from_secs(5);
 const AGAIN: Duration = Duration::from_secs(1);
 /// How often it is looked whether the plug-ins are heard.
 const LOOK: Duration = Duration::from_millis(500);
+/// When plug-ins that are nowhere are looked for again.
+const LOAD: Duration = Duration::from_secs(10);
+/// How long the sound waits for plug-ins that are loaded. Without them a microphone is
+/// heard without its filter, and turned down for it.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// How often it is looked whether they are there.
+const SOON: Duration = Duration::from_millis(20);
+const OFF: &str = "the mixer is switched off";
 
 pub(crate) enum Event {
     /// The start with this number said something.
@@ -44,6 +60,11 @@ pub(crate) enum Event {
     Gone(u64, String),
     /// Somebody wants something.
     Job(Job),
+    /// It is to play or not. It is answered when that is so; the sound may take a while
+    /// to begin.
+    Switch(bool, oneshot::Sender<Result<(), String>>),
+    /// Somebody wants the window of a plug-in.
+    Editor(Which, oneshot::Sender<Result<Editor, NoWindow>>),
     End,
 }
 
@@ -54,11 +75,17 @@ pub(crate) struct Server {
     site: Site,
     settings: Settings,
     kept: Kept,
-    plugins: Plugins,
+    /// None while it is off.
+    plugins: Option<Plugins>,
+    /// The sound begins then, also without them.
+    patience: Instant,
     pub desk: Desk,
+    /// It is switched on, among others.
+    pub status: watch::Sender<Status>,
     /// The version of the list of strips.
     list: u64,
     ramps: Ramps,
+    plays: Plays,
     /// The places whose sound somebody wants.
     wanted: Vec<Tap>,
     pub events: Sender<Event>,
@@ -68,7 +95,7 @@ pub(crate) struct Server {
     look: Instant,
 }
 
-/// The child, or when there is one again.
+/// The child, or when there is one again. It is asked then whether the plug-ins are there.
 enum Child {
     Runs {
         sound: Sound,
@@ -82,6 +109,8 @@ enum Child {
     /// use.
     Ends(Instant, JoinHandle<()>),
     Comes(Instant),
+    /// It is off.
+    Waits,
 }
 
 impl Child {
@@ -92,12 +121,20 @@ impl Child {
             sound.say(word);
         }
     }
+
+    /// Waits until it is gone, and ends it if nobody does yet.
+    fn finish(self) {
+        if let Self::Ends(_, thread) = self {
+            // How it ended is in the log.
+            drop(thread.join());
+        }
+    }
 }
 
 impl Server {
-    /// Reads the files and loads the plug-ins. What surfaces want comes out of the
-    /// second one, and everything that is to be done is sent to the first one's
-    /// `events`, whose end is the third one.
+    /// Reads the files. What surfaces want comes out of the second one, and everything
+    /// that is to be done is sent to the first one's `events`, whose end is the third
+    /// one.
     pub fn new(
         setup: Setup,
     ) -> Result<(Self, UnboundedReceiver<Job>, Receiver<Event>), MixerError> {
@@ -105,11 +142,19 @@ impl Server {
             .map_err(|error| MixerError::File(setup.set_up.clone(), error))?;
         let site = Site::parse(&set_up)?;
         let (keep, settings) = crate::open(&setup.settings)?;
-        let chains = Plan::new(&site, &settings, &[])?.chains();
-        let plugins = mm_plugins::open(&setup.program, &chains, &setup.plugins, &site)?;
-        for (strip, names) in plugins.names() {
-            tracing::info!(strip, plugins = names.join(", "), "loaded");
-        }
+        // What does not fit is told now, and not when somebody switches it on.
+        Plan::new(&site, &settings, &[])?;
+        let status = Status {
+            version: env!("CARGO_PKG_VERSION"),
+            on: is_on(&setup.on)?,
+            plays: false,
+            because: None,
+            passed_by: BTreeSet::new(),
+            unsaved: None,
+        };
+        let status = watch::Sender::new(status);
+        let tells = status.clone();
+        let tell = move |why| tells.send_modify(|status| status.unsaved = why);
         let (desk, jobs) = Desk::new("master-mixer", env!("CARGO_PKG_VERSION"));
         let (events, queue) = mpsc::channel();
         let server = Self {
@@ -117,11 +162,14 @@ impl Server {
             set_up,
             site,
             settings,
-            kept: Kept::new(keep)?,
-            plugins,
+            kept: Kept::new(keep, tell)?,
+            plugins: None,
+            patience: Instant::now(),
             desk,
+            status,
             list: 0,
             ramps: Ramps::default(),
+            plays: Plays::default(),
             wanted: Vec::new(),
             events,
             child: Arc::default(),
@@ -134,25 +182,54 @@ impl Server {
     /// Tells surfaces what there is and how it stands.
     fn listed(mut self) -> Result<Self, MixerError> {
         let strips = desk::strips(&self.site);
-        self.desk.ready(Err("the sound is started".into()));
+        let is_on = self.status.borrow().on;
+        self.tell(Err(if is_on { "the sound is started" } else { OFF }.into()));
         let list = self.desk.list(&self.site.name, strips);
         self.list = list.map_err(MixerError::List)?;
         for (strip, settings) in &self.settings.strips {
             self.desk.now(strip, |now| *now = desk::now(settings));
         }
+        self.tell_plugins(&if is_on { DeviceState::Starts } else { off() });
         Ok(self)
     }
 
+    /// Whether it is heard, or why not.
+    fn tell(&self, ready: Result<(), String>) {
+        self.desk.ready(ready.clone());
+        self.status.send_modify(|status| {
+            status.plays = ready.is_ok();
+            status.because = ready.err();
+        });
+    }
+
+    /// The same of each.
+    fn tell_plugins(&self, state: &DeviceState) {
+        for strip in &self.site.strips {
+            self.desk.now(&strip.id, |now| {
+                for device in &strip.devices {
+                    if let (Sort::Plugin(_), Some(now)) =
+                        (&device.sort, now.devices.get_mut(&device.id))
+                    {
+                        now.state = state.clone();
+                    }
+                }
+            });
+        }
+    }
+
     pub fn run(mut self, queue: &Receiver<Event>) {
-        let mut child = Child::Comes(Instant::now());
+        let is_on = self.status.borrow().on;
+        let mut child = if is_on {
+            Child::Comes(Instant::now())
+        } else {
+            tracing::info!(OFF);
+            Child::Waits
+        };
         while self.turn(&mut child, queue) {}
         // First the settings: the sound may take its time to end, and whoever waits for
         // this may not.
         drop(self.kept);
-        if let Child::Ends(_, thread) = child {
-            // It cannot fail, and whoever looks for the sound sees it in the log.
-            drop(thread.join());
-        }
+        child.finish();
     }
 
     /// Does what is due, and the next thing that somebody wants or says. At the end it
@@ -162,6 +239,9 @@ impl Server {
             *child = self.begin();
         }
         self.move_faders(child, Instant::now());
+        for word in self.plays.step(Instant::now()) {
+            child.say(word);
+        }
         if is_due(self.look) {
             self.look = after(LOOK);
             self.look_at_plugins();
@@ -170,13 +250,20 @@ impl Server {
             Child::Runs { speaks, .. } => *speaks,
             Child::Ends(..) => self.look,
             Child::Comes(at) => *at,
+            Child::Waits => self.look,
         };
-        let next = (self.ramps.due().into_iter()).fold(next.min(self.look), Instant::min);
+        let due = self.ramps.due().into_iter().chain(self.plays.due());
+        let next = due.fold(next.min(self.look), Instant::min);
         match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
             // Of one that was ended already.
             Ok(Event::Said(from, _) | Event::Ended(from) | Event::Gone(from, _))
                 if from != self.starts => {}
             Ok(Event::Job(job)) => self.work(job, child),
+            Ok(Event::Switch(on, done)) => {
+                // Who asked may be gone.
+                let _ = done.send(self.switch(on, child));
+            }
+            Ok(Event::Editor(which, to)) => drop(to.send(self.editor(which))),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
                 if let Child::Runs {
@@ -184,7 +271,7 @@ impl Server {
                 } = child
                 {
                     (*speaks, *is_late) = (after(SILENT), false);
-                    self.heard(word);
+                    self.heard(word, child);
                 }
             }
             Ok(Event::Ended(_)) => self.end(child),
@@ -211,6 +298,68 @@ impl Server {
         true
     }
 
+    fn editor(&self, which: Which) -> Result<Editor, NoWindow> {
+        let plugins = self.plugins.as_ref().ok_or(NoWindow::NotLoaded)?;
+        let editor = plugins.editor(&which.strip, &which.device);
+        editor.ok_or(NoWindow::Unknown(which))
+    }
+
+    /// Says why it will be otherwise after a restart.
+    fn switch(&mut self, on: bool, child: &mut Child) -> Result<(), String> {
+        let was = self.status.borrow().on;
+        tracing::info!(on, was, "switched");
+        self.status.send_modify(|status| status.on = on);
+        if on && !was {
+            self.tell(Err("the sound is started".into()));
+            self.tell_plugins(&DeviceState::Starts);
+            *child = Child::Comes(Instant::now());
+        } else if was && !on {
+            // The sound closes the outputs and releases the card, and then the plug-ins
+            // end. Those whose window is opened just now end when that is over.
+            std::mem::replace(child, Child::Waits).finish();
+            self.plugins = None;
+            self.look_at_plugins();
+            drop(self.plays.fail(OFF));
+            lock(&self.child).process = None;
+            self.tell(Err(OFF.into()));
+            self.tell_plugins(&off());
+        }
+        let text = if on { "true" } else { "false" };
+        replace(&self.setup.on, text.as_bytes(), For::Everybody).map_err(|error| {
+            let why = format!("{}: {error}", self.setup.on.display());
+            tracing::error!(why, "the switch is not kept");
+            why
+        })
+    }
+
+    /// The way to the plug-ins, when the sound may begin: when every chain runs or is known
+    /// not to, or when they had their time. Else when it is to be asked again.
+    fn doors(&mut self) -> Result<Vec<Door>, Instant> {
+        if self.plugins.is_none() {
+            self.tell(Err("the plug-ins are loaded".into()));
+            self.patience = after(PATIENCE);
+            let opened = self.open().map_err(|error| {
+                tracing::error!(%error, "the plug-ins cannot be loaded");
+                self.tell(Err(format!("the plug-ins cannot be loaded: {error}")));
+                after(LOAD)
+            })?;
+            self.plugins = Some(opened);
+            self.look_at_plugins();
+        }
+        let is_time = is_due(self.patience);
+        let doors = (self.plugins.as_mut())
+            .and_then(|plugins| (plugins.are_known() || is_time).then(|| plugins.doors()));
+        doors.ok_or_else(|| after(SOON))
+    }
+
+    fn open(&self) -> Result<Plugins, MixerError> {
+        let chains = Plan::new(&self.site, &self.settings, &[])?.chains();
+        let Setup {
+            program, plugins, ..
+        } = &self.setup;
+        Ok(mm_plugins::open(program, &chains, plugins, &self.site)?)
+    }
+
     fn work(&mut self, job: Job, child: &Child) {
         match job {
             // The surface was told that nobody answers, so it must not be done late.
@@ -226,6 +375,7 @@ impl Server {
                 tracing::info!(places = ?wanted.sound, "what is listened to");
                 child.say(ToSound::Listen(self.wanted.clone()));
             }
+            Job::Play(play) => self.play(play, child),
             // It is ours.
             Job::List(_) => {}
         }
@@ -252,7 +402,9 @@ impl Server {
                 What::FaderDb(_) => self.ramps.end(&change.strip),
                 // The sound passes over those that are plug-ins.
                 What::Device { id, set } => {
-                    self.plugins.switch(&change.strip, id, set.on);
+                    if let Some(plugins) = &self.plugins {
+                        plugins.switch(&change.strip, id, set.on);
+                    }
                 }
                 _ => {}
             }
@@ -283,6 +435,19 @@ impl Server {
         let from = desk::level(from.and_then(|strip| strip.fader_db));
         self.ramps.begin(strip, from, *to, *ms, by, Instant::now());
         ramp.started();
+    }
+
+    /// While nothing is heard nobody can play, as the sound would only wait.
+    fn play(&mut self, play: PlayStep, child: &Child) {
+        let because = self.status.borrow().because.clone();
+        tracing::info!(wanted = ?play.wanted(), ?because, "a surface plays");
+        match because {
+            None => child.say(self.plays.begin(play, Instant::now())),
+            Some(message) => play.refused(No {
+                code: Reason::Unavailable,
+                message,
+            }),
+        }
     }
 
     fn move_faders(&mut self, child: &Child, now: Instant) {
@@ -320,12 +485,18 @@ impl Server {
     }
 
     fn begin(&mut self) -> Child {
+        let doors = match self.doors() {
+            Ok(doors) => doors,
+            Err(at) => return Child::Comes(at),
+        };
+        // Before it is said that it plays.
+        self.look_at_plugins();
         self.starts += 1;
         let starts = self.starts;
         let start = Start {
             set_up: self.set_up.clone(),
             settings: self.settings.clone(),
-            doors: self.plugins.doors(),
+            doors,
             card: self.setup.card.clone(),
         };
         let since = Instant::now();
@@ -348,15 +519,14 @@ impl Server {
             }
             Err(error) => {
                 tracing::error!(%error, "the sound cannot be started");
-                self.desk
-                    .ready(Err(format!("the sound cannot be started: {error}")));
+                self.tell(Err(format!("the sound cannot be started: {error}")));
                 Child::Comes(after(AGAIN))
             }
         }
     }
 
     /// The sound is heard no more, and there will be another one.
-    fn end(&self, child: &mut Child) {
+    fn end(&mut self, child: &mut Child) {
         match std::mem::replace(child, Child::Comes(Instant::now())) {
             Child::Runs { sound, since, .. } => {
                 let thread = sound.gone(self.starts, self.events.clone());
@@ -365,11 +535,12 @@ impl Server {
             other => return *child = other,
         }
         lock(&self.child).process = None;
-        self.desk
-            .ready(Err("the sound ended and is started again".into()));
+        let why = "the sound ended and is started again";
+        drop(self.plays.fail(why));
+        self.tell(Err(why.into()));
     }
 
-    fn heard(&self, word: FromSound) {
+    fn heard(&mut self, word: FromSound, child: &Child) {
         match word {
             FromSound::Levels(levels) => {
                 self.desk.peaks(self.list, &desk::peaks(&levels));
@@ -391,23 +562,35 @@ impl Server {
                 let place = heard.at.place.to_string();
                 self.desk.sound(&heard.at.strip, &place, &block);
             }
+            FromSound::Playing(all) => self.plays.heard(&all),
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
                 let because = now.because.unwrap_or_else(|| "the card is opened".into());
-                self.desk.ready(now.plays.then_some(()).ok_or(because));
+                // Else what it has of them would be heard whenever the card is back.
+                if !now.plays {
+                    for stop in self.plays.fail(&because) {
+                        child.say(stop);
+                    }
+                }
+                self.tell(now.plays.then_some(()).ok_or(because));
             }
         }
     }
 
-    fn look_at_plugins(&self) {
-        for look in self.plugins.look() {
+    fn look_at_plugins(&mut self) {
+        let mut past = BTreeSet::new();
+        for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
                 tracing::warn!(strip = look.strip, %event, "the plug-ins");
             }
-            let state = match look.passed_by {
-                Some(why) => DeviceState::PassedBy(why.into()),
-                None => DeviceState::Runs,
+            let state = match look.state {
+                State::Runs => DeviceState::Runs,
+                State::Starts => DeviceState::Starts,
+                State::PassedBy(why) => DeviceState::PassedBy(why),
             };
+            if state != DeviceState::Runs {
+                past.insert(look.strip.to_owned());
+            }
             self.desk.now(look.strip, |now| {
                 for id in look.devices {
                     if let Some(device) = now.devices.get_mut(id) {
@@ -416,7 +599,25 @@ impl Server {
                 }
             });
         }
+        self.status.send_if_modified(|status| {
+            let is_new = status.passed_by != past;
+            status.passed_by = past;
+            is_new
+        });
     }
+}
+
+fn off() -> DeviceState {
+    DeviceState::PassedBy(OFF.into())
+}
+
+/// Nobody has switched a new one on.
+fn is_on(file: &Path) -> Result<bool, MixerError> {
+    let text = match std::fs::read_to_string(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        text => text.map_err(|error| MixerError::File(file.to_owned(), error))?,
+    };
+    (text.trim().parse()).map_err(|_| MixerError::NoSwitch(file.to_owned()))
 }
 
 /// When it is started again, if it was started then.
@@ -433,7 +634,6 @@ fn comes(since: Instant) -> Child {
 #[allow(clippy::unwrap_used, reason = "a test may fail this way")]
 mod tests {
     use std::net::SocketAddr;
-    use std::path::Path;
 
     use tokio::time::timeout;
     use wstack_mixer::follow::Surface;
@@ -456,16 +656,60 @@ mod tests {
         };
         let settings = format!(r#"{{"strips":{{{}}}}}"#, strips.map(of).join(","));
         std::fs::write(folder.join("settings.json"), settings).unwrap();
+        std::fs::write(folder.join("on.json"), "true\n").unwrap();
         Setup {
             program: program.to_owned(),
             set_up: folder.join("hall.toml"),
             settings: folder.join("settings.json"),
+            on: folder.join("on.json"),
             plugins: Vec::new(),
             card: mm_sound::Card::Clock {
                 hears: 0.5,
                 opens_ms: 0,
             },
             log: Some(folder.to_owned()),
+        }
+    }
+
+    fn replace_in(file: &Path, from: &str, to: &str) {
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(file, text.replacen(from, to, 1)).unwrap();
+    }
+
+    /// The same with a plug-in in the voice.
+    #[cfg(unix)]
+    fn with_eq(folder: &Path, program: &Path) -> Setup {
+        let mut setup = setup(folder, program);
+        let file = astack_testplug::install(folder).unwrap();
+        setup.plugins = vec![("astack-testplug".into(), file)];
+        let eq =
+            "card = [1]\ndevices = [{ id = \"eq\", plugin = \"astack-testplug\", without_db = 0 }]";
+        replace_in(&setup.set_up, "card = [1]", eq);
+        let eq = r#""devices":{"eq":{"on":true,"values":{"plugin":"AAAA"}}}"#;
+        replace_in(&setup.settings, r#""devices":{}"#, eq);
+        setup
+    }
+
+    /// The same with a strip that a surface can play into.
+    fn with_song(folder: &Path, program: &Path) -> Setup {
+        let setup = setup(folder, program);
+        let song =
+            "[[strip]]\nid = \"song\"\nname = \"S\"\nkind = \"input\"\nplayer = true\n\n[[strip]]";
+        replace_in(&setup.set_up, "[[strip]]", song);
+        let song =
+            r#"{"song":{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{}},"voice""#;
+        replace_in(&setup.settings, r#"{"voice""#, song);
+        setup
+    }
+
+    fn song(set_up: u64) -> wstack_mixer::Play {
+        wstack_mixer::Play {
+            set_up,
+            strip: "song".into(),
+            by: "test".into(),
+            rate: 48_000,
+            channels: 2,
         }
     }
 
@@ -540,9 +784,77 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn what_is_played_goes_on_to_the_sound_when_it_is_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_song(folder.path(), Path::new(""));
+        let (server, mut jobs, _queue) = Server::new(setup).unwrap();
+        let surface = surface(&server.desk).await;
+        let mut plays = Plays::default();
+        let began = Instant::now();
+        assert_eq!(plays.due(), None);
+        let (playing, ()) = tokio::join!(surface.play(song(server.list), 0), async {
+            let job = loop {
+                let job = timeout(LONG, jobs.recv()).await.unwrap();
+                if let Some(Job::Play(job)) = job {
+                    break job;
+                }
+            };
+            let word = plays.begin(job, began);
+            assert!(matches!(word, ToSound::Play { strip, play: 1 } if strip == "song"));
+        });
+        assert_eq!(plays.due(), Some(began));
+        assert!(plays.step(began).is_empty());
+        assert_eq!(plays.due(), Some(began + Duration::from_millis(20)));
+        let mut playing = playing.unwrap();
+        playing.send(&[0.5; 4]).await.unwrap();
+        // Until it has come. It is not looked at before it is time.
+        for nth in 1.. {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let now = began + Duration::from_millis(20) * nth;
+            assert!(plays.step(now - Duration::from_millis(1)).is_empty());
+            let words = plays.step(now);
+            if let [ToSound::Feed { strip, samples }] = &words[..] {
+                assert_eq!((strip.as_str(), &samples[..]), ("song", &[0.5; 4][..]));
+                break;
+            }
+            assert!(nth < 2000, "{words:?}");
+        }
+        assert!(matches!(&plays.fail("gone")[..], [ToSound::Stop { .. }]));
+        assert_eq!(plays.due(), None);
+    }
+
     /// It says nothing. What is said to it comes into `heard` in the folder.
     #[cfg(unix)]
     const QUIET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/quiet.sh");
+
+    /// One of them may hang.
+    #[cfg(unix)]
+    #[test]
+    fn plug_ins_are_waited_for_and_not_for_ever() {
+        let folder = tempfile::tempdir().unwrap();
+        let hangs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/hangs.sh");
+        let setup = with_eq(folder.path(), Path::new(hangs));
+        let (mut server, _jobs, _queue) = Server::new(setup).unwrap();
+        for _ in 0..2 {
+            let at = server.doors().unwrap_err();
+            assert!(at <= after(SOON));
+            assert!(!is_due(server.patience) && server.patience <= after(PATIENCE));
+        }
+        let now = server.status.borrow().clone();
+        assert_eq!(now.because.unwrap(), "the plug-ins are loaded");
+        assert_eq!(now.passed_by, ["voice".into()].into());
+        server.patience = Instant::now();
+        assert_eq!(server.doors().unwrap().len(), 1);
+        // Whoever follows it hears of what is new only.
+        let status = server.status.subscribe();
+        server.look_at_plugins();
+        assert!(!status.has_changed().unwrap());
+        server.switch(false, &mut Child::Waits).unwrap();
+        assert!(status.borrow().passed_by.is_empty());
+        // The next time they have as long again.
+        assert!(server.doors().is_err() && !is_due(server.patience));
+    }
 
     #[cfg(unix)]
     #[test]
@@ -551,6 +863,10 @@ mod tests {
         let setup = setup(folder.path(), Path::new(QUIET));
         let (mut server, _jobs, queue) = Server::new(setup).unwrap();
         let mut child = Child::Comes(Instant::now());
+        let end = Instant::now() + LONG;
+        while !matches!(child, Child::Runs { .. }) {
+            assert!(Instant::now() < end && server.turn(&mut child, &queue));
+        }
         // It is long ago that it had to say something, and it did.
         let stood_still = |child: &mut Child| match child {
             Child::Runs { speaks, .. } => *speaks = Instant::now(),
@@ -591,24 +907,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_server_that_ends_leaves_no_sound_behind() {
-        let folder = tempfile::tempdir().unwrap();
-        let setup = setup(folder.path(), Path::new(STAYS));
-        let (server, _jobs, queue) = Server::new(setup).unwrap();
-        let (events, child) = (server.events.clone(), Arc::clone(&server.child));
-        let thread = std::thread::spawn(move || server.run(&queue));
-        let end = Instant::now() + LONG;
-        // Until it is heard no more. It is there yet, with the card.
-        while lock(&child).starts == 0 || lock(&child).process.is_some() {
-            assert!(Instant::now() < end);
-            std::thread::sleep(Duration::from_millis(1));
+    fn whoever_ends_it_or_switches_it_off_leaves_no_sound_behind() {
+        for is_switched in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let setup = setup(folder.path(), Path::new(STAYS));
+            let (server, _jobs, queue) = Server::new(setup).unwrap();
+            let (events, child) = (server.events.clone(), Arc::clone(&server.child));
+            let thread = std::thread::spawn(move || server.run(&queue));
+            let end = Instant::now() + LONG;
+            // Until it is heard no more. It is there yet, with the card.
+            while lock(&child).starts == 0 || lock(&child).process.is_some() {
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let first = std::fs::read_to_string(folder.path().join("process"));
+            let process = format!("/proc/{}", first.unwrap().trim());
+            assert!(Path::new(&process).exists());
+            if is_switched {
+                let (done, is_done) = oneshot::channel();
+                events.send(Event::Switch(false, done)).unwrap();
+                assert_eq!(is_done.blocking_recv().unwrap(), Ok(()));
+                assert!(!Path::new(&process).exists());
+            }
+            events.send(Event::End).unwrap();
+            thread.join().unwrap();
+            assert!(!Path::new(&process).exists());
+            assert_eq!(lock(&child).starts, 1);
         }
-        let first = std::fs::read_to_string(folder.path().join("process"));
-        let process = format!("/proc/{}", first.unwrap().trim());
-        assert!(Path::new(&process).exists());
-        events.send(Event::End).unwrap();
-        thread.join().unwrap();
-        assert!(!Path::new(&process).exists());
     }
 
     #[cfg(unix)]
@@ -677,7 +1002,8 @@ mod tests {
         let heard = folder.path().join("heard");
         let end = Instant::now() + LONG;
         let words = loop {
-            let words = std::fs::read_to_string(&heard).unwrap();
+            // Its program makes the file, and may not have come to that.
+            let words = std::fs::read_to_string(&heard).unwrap_or_default();
             if words.lines().count() == 3 {
                 break words;
             }
@@ -700,6 +1026,58 @@ mod tests {
         let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
         assert!(timeout(Duration::from_millis(300), ready).await.is_err());
         until(true, 2);
+        events.send(Event::End).unwrap();
+        thread.join().unwrap();
+    }
+
+    /// Else what was on its way would be heard whenever the card is back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nobody_plays_into_a_sound_that_is_not_heard() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_song(folder.path(), Path::new(QUIET));
+        let (server, mut jobs, queue) = Server::new(setup).unwrap();
+        let events = server.events.clone();
+        let (surface, list) = (surface(&server.desk).await, server.list);
+        let thread = std::thread::spawn(move || server.run(&queue));
+        let asked = events.clone();
+        tokio::spawn(async move {
+            while let Some(job) = jobs.recv().await {
+                asked.send(Event::Job(job)).unwrap();
+            }
+        });
+        let stands = |plays, because: Option<&str>| {
+            let because = because.map(str::to_owned);
+            let now = mm_sound::Now {
+                plays,
+                because,
+                ..mm_sound::Now::default()
+            };
+            events.send(Event::Said(1, FromSound::Now(now))).unwrap();
+        };
+        let heard = || std::fs::read_to_string(folder.path().join("heard")).unwrap_or_default();
+        let until = async |word: &str| {
+            let end = Instant::now() + LONG;
+            while !heard().contains(word) {
+                assert!(Instant::now() < end, "{word}: {}", heard());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        until("start").await;
+        stands(true, None);
+        let mut seen = surface.seen();
+        let ready = seen.wait_for(|seen| seen.state.as_ref().is_some_and(|s| s.mixer.ready));
+        drop(timeout(LONG, ready).await.unwrap().unwrap());
+        let mut playing = surface.play(song(list), 0).await.unwrap();
+        playing.send(&[0.5; 960]).await.unwrap();
+        until(r#"{"feed":"#).await;
+        stands(false, Some("the card is gone"));
+        let mut head = playing.head();
+        let ended = head.wait_for(|head| head.end.is_some());
+        let end = timeout(LONG, ended).await.unwrap().unwrap().end.clone();
+        let gone = wstack_mixer::PlayEnd::Failed("the card is gone".into());
+        assert_eq!(end, Some(gone));
+        until(r#"{"stop":{"strip":"song"}}"#).await;
         events.send(Event::End).unwrap();
         thread.join().unwrap();
     }

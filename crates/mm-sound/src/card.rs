@@ -10,19 +10,23 @@ use dstack_asio::{Channels, Device, MakeProcess, Runner, Status};
 use mm_site::Site;
 
 use crate::clock::Clock;
-use crate::hall::{Cables, Hall, Home};
+use crate::hall::{Cables, Curtain, Hall, Home};
 use crate::watched::{Call, Watched};
 use crate::wire::Card;
 
 /// How long the driver may take to release the card at the end.
 const ENDS: Duration = Duration::from_secs(2);
 const LOOKS: u32 = 200;
+/// How long it is waited at most until the outputs are closed. It takes 10 ms, and where
+/// nothing is played they never do.
+const CLOSES: Duration = Duration::from_millis(200);
 
 /// The card, until it is dropped.
 pub(crate) struct Played {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     call: Call,
+    pub curtain: Curtain,
     thread: JoinHandle<()>,
 }
 
@@ -32,14 +36,18 @@ impl Played {
         let site = site.clone();
         let (rate, block) = (site.rate, site.block);
         let channels = cables.channels.clone();
-        let make: MakeProcess =
-            Box::new(move |opened| Ok(Box::new(Hall::leave(&home, &cables, &site, opened)?)));
+        let curtain = Curtain::default();
+        let falls = curtain.clone();
+        let make: MakeProcess = Box::new(move |opened| {
+            let hall = Hall::leave(&home, &cables, &site, opened, &falls)?;
+            Ok(Box::new(hall))
+        });
         match card {
-            Card::Asio(driver) => Self::of(asio, driver, channels, make),
+            Card::Asio(driver) => Self::of(asio, driver, channels, make, curtain),
             Card::Clock { hears, opens_ms } => {
                 let opens = Duration::from_millis(opens_ms.into());
                 let clock = move || Clock::new(rate, block, hears, opens);
-                Self::of(clock, "clock".into(), channels, make)
+                Self::of(clock, "clock".into(), channels, make, curtain)
             }
         }
     }
@@ -50,6 +58,7 @@ impl Played {
         driver: String,
         channels: Channels,
         make: MakeProcess,
+        curtain: Curtain,
     ) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let call = Call::default();
@@ -70,6 +79,7 @@ impl Played {
             stop,
             status: status.recv().map_err(io::Error::other)?,
             call,
+            curtain,
             thread,
         })
     }
@@ -95,21 +105,26 @@ fn asio() -> impl Device {
 }
 
 impl Drop for Played {
-    /// Waits until the card is released. A driver that hangs never does that, and ends
-    /// with the process.
+    /// Closes the outputs, and then waits until the card is released. A driver that hangs
+    /// never does that, and ends with the process.
     fn drop(&mut self) {
+        self.curtain.close();
+        is_so_within(CLOSES, || self.curtain.is_closed());
         self.stop.store(true, Ordering::Relaxed);
-        let is_released = (0..LOOKS).any(|_| {
-            let is_finished = self.thread.is_finished();
-            if !is_finished {
-                std::thread::sleep(ENDS / LOOKS);
-            }
-            is_finished
-        });
-        if !is_released {
+        if !is_so_within(ENDS, || self.thread.is_finished()) {
             tracing::error!("the driver does not release the card");
         }
     }
+}
+
+fn is_so_within(long: Duration, is_so: impl Fn() -> bool) -> bool {
+    (0..LOOKS).any(|_| {
+        let is_so = is_so();
+        if !is_so {
+            std::thread::sleep(long / LOOKS);
+        }
+        is_so
+    })
 }
 
 #[cfg(test)]
@@ -167,7 +182,13 @@ mod tests {
         let make: MakeProcess = Box::new(|_| Err("nothing is played".into()));
         let released = Arc::new(AtomicBool::new(false));
         let device = Hangs(comes, Arc::clone(&released));
-        let played = Played::of(move || device, "test".into(), channels, make);
+        let played = Played::of(
+            move || device,
+            "test".into(),
+            channels,
+            make,
+            Curtain::default(),
+        );
         (played.unwrap(), released)
     }
 

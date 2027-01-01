@@ -19,12 +19,17 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    pub fn new(keep: Keep) -> std::io::Result<Self> {
+    /// `tell` is told why the settings cannot be written, and nothing when they are in
+    /// the file again.
+    pub fn new(
+        keep: Keep,
+        tell: impl Fn(Option<String>) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (changes, changed) = mpsc::channel();
         let thread = std::thread::Builder::new().name("settings".into());
         Ok(Self {
             changes: Some(changes),
-            thread: Some(thread.spawn(move || write(keep, &changed))?),
+            thread: Some(thread.spawn(move || write(keep, &changed, tell))?),
         })
     }
 
@@ -45,7 +50,7 @@ impl Drop for Kept {
     }
 }
 
-fn write(mut keep: Keep, changed: &Receiver<Settings>) {
+fn write(mut keep: Keep, changed: &Receiver<Settings>, tell: impl Fn(Option<String>)) {
     let mut last = None;
     loop {
         let now = Instant::now();
@@ -58,8 +63,12 @@ fn write(mut keep: Keep, changed: &Receiver<Settings>) {
             }
             Err(ended) => ended == RecvTimeoutError::Disconnected,
         };
-        if let Some(Err(error)) = (last.as_ref()).map(|last| keep.write(last, Instant::now())) {
-            tracing::error!(%error, "the settings were not written");
+        if let Some(last) = &last {
+            let written = keep.write(last, Instant::now());
+            if let Err(error) = &written {
+                tracing::error!(%error, "the settings were not written");
+            }
+            tell(written.err().map(|error| error.to_string()));
         }
         if is_end {
             return;
@@ -83,12 +92,35 @@ mod tests {
             most: QUIET,
         };
         let (keep, _) = Keep::open::<Settings>(file.clone(), pace).unwrap();
-        let kept = Kept::new(keep).unwrap();
+        let kept = Kept::new(keep, |_| {}).unwrap();
         let settings = Settings::default();
         kept.changed(&settings);
         drop(kept);
         let written = std::fs::read(file).unwrap();
         let written: Settings = serde_json::from_slice(&written).unwrap();
         assert_eq!(written, settings);
+    }
+
+    #[test]
+    fn it_is_told_as_long_as_they_cannot_be_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().join("data");
+        std::fs::create_dir(&folder).unwrap();
+        let pace = Pace {
+            rest: Duration::from_millis(10),
+            most: QUIET,
+        };
+        let (keep, _) = Keep::open::<Settings>(folder.join("settings.json"), pace).unwrap();
+        let (tell, told) = mpsc::channel();
+        let kept = Kept::new(keep, move |why| drop(tell.send(why))).unwrap();
+        let next = || told.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        kept.changed(&Settings::default());
+        assert!(next().is_some());
+        std::fs::create_dir(&folder).unwrap();
+        // It is tried again by itself, and some tries may have been on their way.
+        assert!((0..1000).any(|_| next().is_none()));
+        drop(kept);
+        assert!(folder.join("settings.json").exists());
     }
 }

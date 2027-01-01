@@ -16,6 +16,7 @@ astack-core.workspace = true
 astack-host.workspace = true
 mm-mix = { path = "../mm-mix" }
 mm-site = { path = "../mm-site" }
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
 

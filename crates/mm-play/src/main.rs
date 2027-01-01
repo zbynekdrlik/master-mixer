@@ -110,7 +110,8 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let plan = Plan::new(&site, &settings, &args.places)?;
     let chains = plan.chains();
     let program = std::env::current_exe()?;
-    let plugins = mm_plugins::open(&program, &chains, &args.plugins, &site)?;
+    let mut plugins = mm_plugins::open(&program, &chains, &args.plugins, &site)?;
+    plugins.wait()?;
     for (strip, names) in plugins.names() {
         println!("{strip}: {}", names.join(", "));
     }
