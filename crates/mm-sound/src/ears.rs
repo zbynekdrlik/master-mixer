@@ -122,6 +122,8 @@ impl Listening {
             if wanted.is_some() == sound.count.is_some() {
                 continue;
             }
+            // What waits is from before.
+            sound.ears.take(&mut self.room);
             if let Err(error) = controls.listen(nth, wanted.is_some()) {
                 tracing::error!(%error, "a listener does not take that");
                 continue;
