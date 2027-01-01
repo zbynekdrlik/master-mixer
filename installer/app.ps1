@@ -23,18 +23,21 @@
             if (-not (Test-Path $file)) { throw "there is no $file" }
         }
     }
-    # A version that is not heard where the one before was does not work. One that was not heard before
-    # either, because it is off or has no card, is no worse.
+    # A version that is not heard where the one before was does not work, nor one without plug-ins that
+    # were heard. One that was not heard before either, because it is off or has no card, is no worse.
     BeforeStop = {
         param($App)
         $status = Invoke-RestMethod (Get-Address $App '/api/status') -TimeoutSec 3
-        $App | Add-Member Played ([bool]$status.plays) -Force
+        $App | Add-Member Before $status -Force
         Invoke-RestMethod (Get-Address $App '/api/stop') -Method Post -TimeoutSec 10
     }
     Works = {
         param($App, $Status)
-        $played = $App.PSObject.Properties['Played']
-        if ($played -and $played.Value -and -not $Status.plays) { "it played before, and now: $($Status.because)" }
+        $before = $App.PSObject.Properties['Before']
+        if (-not $before -or -not $before.Value.plays) { return }
+        if (-not $Status.plays) { return "it played before, and now: $($Status.because)" }
+        $past = @($Status.passed_by | Where-Object { $_ -notin $before.Value.passed_by })
+        if ($past) { "the plug-ins that are not heard any more are in: $($past -join ', ')" }
     }
     # Opening all plug-ins takes a while.
     WaitS = 120

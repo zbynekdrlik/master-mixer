@@ -28,7 +28,7 @@ Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer r
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays
 Invoke-RestMethod http://127.0.0.1:8500/api/off -Method Post     # answered when the card is free again
-Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, and why the settings are not on the disk
+Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, and why the settings are not on the disk
 ```
 
 It stays on or off over every end and every update.

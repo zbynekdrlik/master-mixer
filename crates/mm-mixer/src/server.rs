@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mm_mix::Plan;
-use mm_plugins::{Editor, Plugins};
+use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, Settings, What};
 use mm_site::{Site, Sort, Tap};
 use mm_sound::{FromSound, Start, ToSound};
@@ -40,8 +40,13 @@ const LIVED: Duration = Duration::from_secs(5);
 const AGAIN: Duration = Duration::from_secs(1);
 /// How often it is looked whether the plug-ins are heard.
 const LOOK: Duration = Duration::from_millis(500);
-/// When plug-ins that could not be loaded are loaded again.
+/// When plug-ins that are nowhere are looked for again.
 const LOAD: Duration = Duration::from_secs(10);
+/// How long the sound waits for plug-ins that are loaded. Without them a microphone is
+/// heard without its filter, and turned down for it.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// How often it is looked whether they are there.
+const SOON: Duration = Duration::from_millis(20);
 const OFF: &str = "the mixer is switched off";
 
 pub(crate) enum Event {
@@ -53,8 +58,6 @@ pub(crate) enum Event {
     Gone(u64, String),
     /// Somebody wants something.
     Job(Job),
-    /// The plug-ins were loaded with these settings, or could not be.
-    Loaded(Box<Settings>, Result<Plugins, MixerError>),
     /// It is to play or not. It is answered when that is so; the sound may take a while
     /// to begin.
     Switch(bool, oneshot::Sender<Result<(), String>>),
@@ -70,10 +73,10 @@ pub(crate) struct Server {
     site: Site,
     settings: Settings,
     kept: Kept,
-    /// None as long as they are not loaded, and while it is off.
+    /// None while it is off.
     plugins: Option<Plugins>,
-    /// A thread loads them.
-    loads: bool,
+    /// The sound begins then, also without them.
+    patience: Instant,
     pub desk: Desk,
     /// It is switched on, among others.
     pub status: watch::Sender<Status>,
@@ -90,7 +93,7 @@ pub(crate) struct Server {
     look: Instant,
 }
 
-/// The child, or when there is one again. Without plug-ins they are loaded first.
+/// The child, or when there is one again. It is asked then whether the plug-ins are there.
 enum Child {
     Runs {
         sound: Sound,
@@ -104,7 +107,7 @@ enum Child {
     /// use.
     Ends(Instant, JoinHandle<()>),
     Comes(Instant),
-    /// It is off, or the plug-ins are being loaded.
+    /// It is off.
     Waits,
 }
 
@@ -144,6 +147,7 @@ impl Server {
             on: is_on(&setup.on)?,
             plays: false,
             because: None,
+            passed_by: Vec::new(),
             unsaved: None,
         };
         let status = watch::Sender::new(status);
@@ -158,7 +162,7 @@ impl Server {
             settings,
             kept: Kept::new(keep, tell)?,
             plugins: None,
-            loads: false,
+            patience: Instant::now(),
             desk,
             status,
             list: 0,
@@ -253,7 +257,6 @@ impl Server {
             Ok(Event::Said(from, _) | Event::Ended(from) | Event::Gone(from, _))
                 if from != self.starts => {}
             Ok(Event::Job(job)) => self.work(job, child),
-            Ok(Event::Loaded(with, plugins)) => self.loaded(&with, plugins, child),
             Ok(Event::Switch(on, done)) => {
                 // Who asked may be gone.
                 let _ = done.send(self.switch(on, child));
@@ -326,63 +329,34 @@ impl Server {
         })
     }
 
-    /// In a thread, as it takes seconds: faders are moved meanwhile.
-    fn load(&mut self) {
-        self.tell(Err("the plug-ins are loaded".into()));
-        // One that was switched off and on again may have them on their way.
-        if self.loads {
-            return;
-        }
-        self.loads = true;
-        let (setup, site) = (self.setup.clone(), self.site.clone());
-        let (settings, events) = (Box::new(self.settings.clone()), self.events.clone());
-        std::thread::spawn(move || {
-            let open = || {
-                let chains = Plan::new(&site, &settings, &[])?.chains();
-                let Setup {
-                    program, plugins, ..
-                } = &setup;
-                Ok(mm_plugins::open(program, &chains, plugins, &site)?)
-            };
-            let plugins = open();
-            // When the server is gone, they end here.
-            let _ = events.send(Event::Loaded(settings, plugins));
-        });
-    }
-
-    fn loaded(&mut self, with: &Settings, all: Result<Plugins, MixerError>, child: &mut Child) {
-        self.loads = false;
-        if !self.status.borrow().on {
-            return;
-        }
-        let plugins = match all {
-            Ok(plugins) => plugins,
-            Err(error) => {
-                tracing::error!(%error, "the plug-ins cannot be loaded");
-                self.tell(Err(format!("the plug-ins cannot be loaded: {error}")));
-                *child = Child::Comes(after(LOAD));
-                return;
+    /// The plug-ins, when the sound may begin: when every chain runs or is known not to,
+    /// or when they had their time. Else when it is to be asked again.
+    fn plugins(&mut self) -> Result<&mut Plugins, Instant> {
+        let plugins = match self.plugins.take() {
+            Some(plugins) => plugins,
+            None => {
+                self.tell(Err("the plug-ins are loaded".into()));
+                self.patience = after(PATIENCE);
+                self.open().map_err(|error| {
+                    tracing::error!(%error, "the plug-ins cannot be loaded");
+                    self.tell(Err(format!("the plug-ins cannot be loaded: {error}")));
+                    after(LOAD)
+                })?
             }
         };
-        for (strip, names) in plugins.names() {
-            tracing::info!(strip, plugins = names.join(", "), "loaded");
+        let plugins = self.plugins.insert(plugins);
+        if plugins.are_known() || is_due(self.patience) {
+            return Ok(plugins);
         }
-        // Somebody may have switched one meanwhile.
-        for (id, strip) in &self.settings.strips {
-            for (device, set) in &strip.devices {
-                let before = with
-                    .strips
-                    .get(id)
-                    .and_then(|strip| strip.devices.get(device));
-                if before.is_none_or(|before| before.on != set.on) {
-                    plugins.switch(id, device, set.on);
-                }
-            }
-        }
-        self.plugins = Some(plugins);
-        // And it is told how they are.
-        self.look = Instant::now();
-        *child = Child::Comes(self.look);
+        Err(after(SOON))
+    }
+
+    fn open(&self) -> Result<Plugins, MixerError> {
+        let chains = Plan::new(&self.site, &self.settings, &[])?.chains();
+        let Setup {
+            program, plugins, ..
+        } = &self.setup;
+        Ok(mm_plugins::open(program, &chains, plugins, &self.site)?)
     }
 
     fn work(&mut self, job: Job, child: &Child) {
@@ -510,16 +484,18 @@ impl Server {
     }
 
     fn begin(&mut self) -> Child {
-        let Some(plugins) = &self.plugins else {
-            self.load();
-            return Child::Waits;
+        let doors = match self.plugins() {
+            Ok(plugins) => plugins.doors(),
+            Err(at) => return Child::Comes(at),
         };
+        // Before it is said that it plays.
+        self.look_at_plugins();
         self.starts += 1;
         let starts = self.starts;
         let start = Start {
             set_up: self.set_up.clone(),
             settings: self.settings.clone(),
-            doors: plugins.doors(),
+            doors,
             card: self.setup.card.clone(),
         };
         let since = Instant::now();
@@ -600,15 +576,20 @@ impl Server {
         }
     }
 
-    fn look_at_plugins(&self) {
-        for look in self.plugins.iter().flat_map(Plugins::look) {
+    fn look_at_plugins(&mut self) {
+        let mut past = Vec::new();
+        for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
                 tracing::warn!(strip = look.strip, %event, "the plug-ins");
             }
-            let state = match look.passed_by {
-                Some(why) => DeviceState::PassedBy(why.into()),
-                None => DeviceState::Runs,
+            let state = match look.state {
+                State::Runs => DeviceState::Runs,
+                State::Starts => DeviceState::Starts,
+                State::PassedBy(why) => DeviceState::PassedBy(why),
             };
+            if state != DeviceState::Runs && !past.iter().any(|strip| strip == look.strip) {
+                past.push(look.strip.to_owned());
+            }
             self.desk.now(look.strip, |now| {
                 for id in look.devices {
                     if let Some(device) = now.devices.get_mut(id) {
@@ -617,6 +598,11 @@ impl Server {
                 }
             });
         }
+        self.status.send_if_modified(|status| {
+            let is_new = status.passed_by != past;
+            status.passed_by = past;
+            is_new
+        });
     }
 }
 
@@ -684,19 +670,33 @@ mod tests {
         }
     }
 
+    fn replace_in(file: &Path, from: &str, to: &str) {
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(file, text.replacen(from, to, 1)).unwrap();
+    }
+
+    /// The same with a plug-in in the voice.
+    #[cfg(unix)]
+    fn with_eq(folder: &Path, program: &Path) -> Setup {
+        let mut setup = setup(folder, program);
+        setup.plugins = vec![("EQ".into(), folder.join("eq.vst3"))];
+        let eq = "card = [1]\ndevices = [{ id = \"eq\", plugin = \"EQ\" }]";
+        replace_in(&setup.set_up, "card = [1]", eq);
+        let eq = r#""devices":{"eq":{"on":true,"values":{"plugin":"AAAA"}}}"#;
+        replace_in(&setup.settings, r#""devices":{}"#, eq);
+        setup
+    }
+
     /// The same with a strip that a surface can play into.
     fn with_song(folder: &Path, program: &Path) -> Setup {
         let setup = setup(folder, program);
-        let add = |file: &str, from: &str, to: &str| {
-            let text = std::fs::read_to_string(folder.join(file)).unwrap();
-            std::fs::write(folder.join(file), text.replacen(from, to, 1)).unwrap();
-        };
         let song =
             "[[strip]]\nid = \"song\"\nname = \"S\"\nkind = \"input\"\nplayer = true\n\n[[strip]]";
-        add("hall.toml", "[[strip]]", song);
+        replace_in(&setup.set_up, "[[strip]]", song);
         let song =
             r#"{"song":{"trim_db":0,"pan":0,"fader_db":0,"muted":false,"devices":{}},"voice""#;
-        add("settings.json", r#"{"voice""#, song);
+        replace_in(&setup.settings, r#"{"voice""#, song);
         setup
     }
 
@@ -824,6 +824,30 @@ mod tests {
     /// It says nothing. What is said to it comes into `heard` in the folder.
     #[cfg(unix)]
     const QUIET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/quiet.sh");
+
+    /// One of them may hang.
+    #[cfg(unix)]
+    #[test]
+    fn plug_ins_are_waited_for_and_not_for_ever() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("hangs");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&program, mode).unwrap();
+        let (mut server, _jobs, _queue) = Server::new(with_eq(folder.path(), &program)).unwrap();
+        for _ in 0..2 {
+            let at = server.plugins().err().unwrap();
+            assert!(at <= after(SOON));
+            assert!(!is_due(server.patience) && server.patience <= after(PATIENCE));
+        }
+        let because = server.status.borrow().because.clone();
+        assert_eq!(because.unwrap(), "the plug-ins are loaded");
+        server.patience = Instant::now();
+        let plugins = server.plugins().unwrap();
+        assert!(!plugins.are_known());
+        server.look_at_plugins();
+        assert_eq!(server.status.borrow().passed_by, ["voice"]);
+    }
 
     #[cfg(unix)]
     #[test]

@@ -118,6 +118,9 @@ pub struct Status {
     pub plays: bool,
     /// Why not.
     pub because: Option<String>,
+    /// The strips with plug-ins that are not heard just now, each at the level that the
+    /// set-up file has for that. What happened is told with the plug-ins.
+    pub passed_by: Vec<String>,
     /// Why the settings are not in their file. After a restart the hall would sound as it
     /// did before.
     pub unsaved: Option<String>,
@@ -140,9 +143,9 @@ impl Mixer {
     ///
     /// # Errors
     ///
-    /// Fails for files that are not there or do not fit. A plug-in that cannot be loaded
-    /// and a card that is not there are no errors: it is tried again and again, and
-    /// surfaces are told why it does not play.
+    /// Fails for files that are not there or do not fit. A card that is not there is no
+    /// error: it is tried again and again, and surfaces are told why it does not play. Nor
+    /// is a plug-in that cannot be loaded: the rest is heard without it.
     pub fn start(setup: Setup) -> Result<Self, MixerError> {
         let (server, mut jobs, queue) = Server::new(setup)?;
         let (desk, events) = (server.desk.clone(), server.events.clone());

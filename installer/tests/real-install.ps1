@@ -133,12 +133,22 @@ from = "voice@after-mute"
     Assert ((Get-CurrentVersion $app) -eq $version) 'the version before is the current one'
     Wait-Until 'and it plays' { Test-Plays }
 
-    Write-Host '=== A version that answers and is not heard'
+    Write-Host '=== What is worse than before'
+    $how = { param($Plays, $PassedBy) [pscustomobject]@{ plays = $Plays; because = 'no card'; passed_by = @($PassedBy) } }
+    $works = { param($Before, $Now) & $app.Works ([pscustomobject]@{ Before = $Before }) $Now }
+    Assert (-not (& $app.Works ([pscustomobject]@{}) (& $how $false))) 'nothing, for the first one'
+    Assert (-not (& $works (& $how $false) (& $how $false))) 'nothing, for one that was not heard'
+    Assert ((& $works (& $how $true) (& $how $false)) -eq 'it played before, and now: no card') 'silence'
+    Assert (-not (& $works (& $how $true 'a', 'b') (& $how $true 'b'))) 'nothing, when the same plug-ins are missing'
+    Assert ((& $works (& $how $true 'b') (& $how $true 'a', 'b')) -match ' in: a$') 'a plug-in less'
+
+    Write-Host '=== A version that plays without a plug-in'
     Rename-Item $vst 'gone.vst3'
     Assert ((Install $Package) -ne 0) 'it does not count as installed'
-    Assert ((Get-Said) -match 'it played before, and now: the plug-ins') 'and the log says why'
+    Assert ((Get-Said) -match 'not heard any more are in: voice') 'and the log says why'
+    Assert (Test-Plays) 'but the rest is heard all the same'
     Rename-Item "$root\site\gone.vst3" 'astack-testplug.vst3'
-    Wait-Until 'with the plug-in it plays by itself' { Test-Plays }
+    Wait-Until 'the plug-in is heard by itself when it is there again' { $s = Get-Status; $s -and $s.plays -and -not $s.passed_by } 120
 
     Write-Host '=== Switched off, it stays so'
     Assert (-not (Invoke-RestMethod "$api/off" -Method Post).on) 'it is off'

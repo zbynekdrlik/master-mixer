@@ -1047,7 +1047,7 @@ async fn it_has_nothing_until_it_is_switched_on() {
     let status = status(&hall.address).await;
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
-        "unsaved": null,
+        "passed_by": [], "unsaved": null,
     });
     assert_eq!(status, wanted);
     // Once more changes nothing.

@@ -22,18 +22,15 @@ const LOOK: Duration = Duration::from_millis(20);
 const LOOKS: usize = 250;
 /// How often it is looked at the end whether nothing is switched any more.
 const ENDS: usize = 100;
+const AGAIN: &str = "their process is started again";
 
 /// Why a chain is not there.
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
     #[error("where is the plug-in {0}?")]
     NoFile(String),
-    #[error("{chain}: the file has {has}, not {wanted}")]
-    Other {
-        chain: String,
-        has: String,
-        wanted: String,
-    },
+    #[error("{0}: {1}")]
+    NotLoaded(String, String),
     #[error("{0}: {1}")]
     Host(String, HostError),
     #[error("{0}: {1}")]
@@ -59,6 +56,33 @@ struct Kept {
     door: Door,
     keeper: Arc<Keeper>,
     switches: Switches,
+    /// What it said since the last look.
+    events: Vec<Event>,
+    /// Its plug-ins ran once.
+    ran: bool,
+    /// Why they could not be loaded the last time, as long as they do not run.
+    why: Option<String>,
+}
+
+impl Kept {
+    fn hear(&mut self) {
+        for event in self.keeper.events() {
+            match &event {
+                Event::Started { .. } | Event::Back { .. } => {
+                    (self.ran, self.why) = (true, None);
+                    let plugins = self.keeper.names().join(", ");
+                    tracing::info!(chain = self.name, plugins, "loaded");
+                }
+                Event::Failed {
+                    how: Failure::NotStarted,
+                    reason,
+                    ..
+                } => self.why = Some(reason.clone()),
+                _ => {}
+            }
+            self.events.push(event);
+        }
+    }
 }
 
 /// A window on the desktop of this computer.
@@ -106,19 +130,29 @@ impl Editor {
 pub struct Look<'a> {
     pub strip: &'a str,
     pub devices: &'a [String],
+    /// What happened since the last look.
     pub events: Vec<Event>,
-    /// Why the sound went past them, if it did since the last look. That may be over
-    /// already: one that is started again is back within a second.
-    pub passed_by: Option<&'static str>,
+    pub state: State,
 }
 
-/// Starts all chains. `files` says where each plug-in is installed, and `program` is
-/// one that calls [`astack_host::run_if_helper`] first of all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Runs,
+    /// Its plug-ins are loaded for the first time.
+    Starts,
+    /// Why the sound went past them since the last look. That may be over already: one
+    /// that is started again is back within a second.
+    PassedBy(String),
+}
+
+/// Starts all chains, and waits for none. One whose plug-ins cannot be loaded, or are not
+/// those that the set-up file names, is tried again and again. `files` says where each
+/// plug-in is installed, and `program` is one that calls [`astack_host::run_if_helper`]
+/// first of all.
 ///
 /// # Errors
 ///
-/// Fails for a plug-in that cannot be loaded or is not the one that the set-up file
-/// names.
+/// Fails for a plug-in that is nowhere.
 pub fn open(
     program: &Path,
     chains: &[Chain],
@@ -145,22 +179,11 @@ pub fn open(
                 let off = plugins.filter(|(_, plugin)| !plugin.on);
                 off.map(|(place, _)| place).collect()
             },
-            names: Vec::new(),
+            names: (chain.plugins.iter().map(|plugin| plugin.name.clone())).collect(),
             variables: Vec::new(),
         };
-        let (door, keeper) = Door::open(program, &plugins, &direct)
+        let (door, keeper) = Door::open_at_once(program, &plugins, &direct)
             .map_err(|error| PluginError::Host(chain.to_string(), error))?;
-        for (name, plugin) in keeper.names().iter().zip(&chain.plugins) {
-            // Behind its name is its version.
-            let is_it = (name.rsplit_once(' ')).map_or(name.as_str(), |(name, _)| name);
-            if is_it != plugin.name {
-                return Err(PluginError::Other {
-                    chain: chain.to_string(),
-                    has: name.clone(),
-                    wanted: plugin.name.clone(),
-                });
-            }
-        }
         let keeper = Arc::new(keeper);
         let on = chain.plugins.iter().map(|plugin| plugin.on).collect();
         let switches = Switches::new(chain.to_string(), &keeper, on);
@@ -171,6 +194,9 @@ pub fn open(
             door,
             keeper,
             switches: switches.map_err(PluginError::Thread)?,
+            events: Vec::new(),
+            ran: false,
+            why: None,
         })
     });
     Ok(Plugins {
@@ -211,7 +237,32 @@ impl Plugins {
         self.all.iter().map(|kept| kept.door.clone()).collect()
     }
 
-    /// Of each chain its strip, and the plug-ins as they call themselves.
+    /// Whether every chain has run, or is known not to.
+    pub fn are_known(&mut self) -> bool {
+        self.all.iter_mut().for_each(Kept::hear);
+        (self.all.iter()).all(|kept| kept.ran || kept.why.is_some())
+    }
+
+    /// Waits until all chains run.
+    ///
+    /// # Errors
+    ///
+    /// Fails as soon as the plug-ins of one cannot be loaded.
+    pub fn wait(&mut self) -> Result<(), PluginError> {
+        loop {
+            let is_over = self.are_known();
+            let why = (self.all.iter()).find_map(|kept| Some((&kept.name, kept.why.as_ref()?)));
+            if let Some((chain, why)) = why {
+                return Err(PluginError::NotLoaded(chain.clone(), why.clone()));
+            }
+            if is_over {
+                return Ok(());
+            }
+            std::thread::sleep(LOOK);
+        }
+    }
+
+    /// Of each chain its strip, and the plug-ins that run as they call themselves.
     pub fn names(&self) -> impl Iterator<Item = (&str, &[String])> {
         (self.all.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
     }
@@ -244,14 +295,22 @@ impl Plugins {
     }
 
     /// What became of each chain since the last call.
-    pub fn look(&self) -> impl Iterator<Item = Look<'_>> {
-        self.all.iter().map(|kept| {
-            let events: Vec<Event> = kept.keeper.events().collect();
+    pub fn look(&mut self) -> impl Iterator<Item = Look<'_>> {
+        self.all.iter_mut().map(|kept| {
+            kept.hear();
+            let events = std::mem::take(&mut kept.events);
+            let past = passed_by(&kept.keeper.status(), &events);
+            let state = match (&kept.why, kept.ran, past) {
+                (Some(why), ..) => State::PassedBy(format!("they cannot be loaded: {why}")),
+                (None, false, _) => State::Starts,
+                (None, true, Some(past)) => State::PassedBy(past.into()),
+                (None, true, None) => State::Runs,
+            };
             Look {
                 strip: &kept.strip,
                 devices: &kept.devices,
-                passed_by: passed_by(&kept.keeper.status(), &events),
                 events,
+                state,
             }
         })
     }
@@ -303,10 +362,9 @@ fn passed_by(status: &Status, events: &[Event]) -> Option<&'static str> {
         };
         Some(*how == Failure::TooSlow)
     };
-    let again = "their process is started again";
     let rest = "they did not keep up and rest";
     match (status, events.iter().rev().find_map(is_slow)) {
-        (Status { process: None, .. }, _) | (_, Some(false)) => Some(again),
+        (Status { process: None, .. }, _) | (_, Some(false)) => Some(AGAIN),
         (Status { resting: true, .. }, _) | (_, Some(true)) => Some(rest),
         _ => None,
     }
@@ -337,7 +395,7 @@ mod tests {
             again_in: Duration::ZERO,
         };
         let back = || Event::Back { process: 2 };
-        let again = Some("their process is started again");
+        let again = Some(AGAIN);
         let rest = Some("they did not keep up and rest");
         for (process, resting, events, wanted) in [
             (Some(1), false, vec![], None),
