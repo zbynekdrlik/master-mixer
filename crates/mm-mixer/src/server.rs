@@ -12,11 +12,11 @@ use mm_site::{Site, Tap};
 use mm_sound::{FromSound, Start, ToSound};
 use tokio::sync::mpsc::UnboundedReceiver;
 use wstack_mixer::serve::{Block, Desk, Job, No, RampStep, Step};
-use wstack_mixer::{DeviceState, End, Loudness, Reason, Rule, Value, Write};
+use wstack_mixer::{DeviceState, End, Reason, Rule, Value, Write};
 
 use crate::due::{after, is_due};
 use crate::kept::Kept;
-use crate::ramp::Ramps;
+use crate::ramp::{ForSound, Ramps};
 use crate::sound::Sound;
 use crate::{MixerError, Setup, desk, lock};
 
@@ -239,7 +239,11 @@ impl Server {
                     self.settings = before;
                     return step.refused(place, &no);
                 }
-                Err(no) => each.push(Err(no)),
+                Err(no) => {
+                    let (strip, why) = (&write.strip, &no.message);
+                    tracing::warn!(by = step.by, strip, why, "a write was refused");
+                    each.push(Err(no));
+                }
             }
         }
         for change in &changes {
@@ -277,11 +281,11 @@ impl Server {
     }
 
     fn move_faders(&mut self, child: &Child, now: Instant) {
-        let mut changes = Vec::new();
-        for at in self.ramps.step(now) {
-            let fader_db = desk::fader_db(at.level);
+        let all = self.ramps.step(now);
+        let has_moved = !all.is_empty();
+        for at in all {
             if let Some(strip) = self.settings.strips.get_mut(&at.strip) {
-                strip.fader_db = fader_db;
+                strip.fader_db = desk::fader_db(at.level);
             }
             if at.is_told {
                 self.desk.now(&at.strip, |now| {
@@ -291,13 +295,20 @@ impl Server {
                     }
                 });
             }
-            changes.push(Change {
-                strip: at.strip,
-                what: What::FaderDb(fader_db),
-            });
+            match at.sound {
+                Some(ForSound::Is(level)) => child.say(ToSound::Change(vec![Change {
+                    strip: at.strip,
+                    what: What::FaderDb(desk::fader_db(level)),
+                }])),
+                Some(ForSound::Goes(db, ms)) => child.say(ToSound::Fade {
+                    strip: at.strip,
+                    db,
+                    ms,
+                }),
+                None => {}
+            }
         }
-        if !changes.is_empty() {
-            child.say(ToSound::Change(changes));
+        if has_moved {
             self.kept.changed(&self.settings);
         }
     }
@@ -316,6 +327,7 @@ impl Server {
             Ok(sound) => {
                 sound.say(ToSound::Start(Box::new(start)));
                 sound.say(ToSound::Listen(self.wanted.clone()));
+                self.ramps.untold();
                 tracing::info!(process = sound.id(), starts, "the sound was started");
                 *lock(&self.child) = crate::Child {
                     process: Some(sound.id()),
@@ -356,7 +368,7 @@ impl Server {
                 self.desk.peaks(self.list, &desk::peaks(&levels));
             }
             FromSound::Loud(loud) => {
-                let places: Vec<Loudness> = loud.into_iter().map(desk::loudness).collect();
+                let places = desk::loudness(loud, self.site.strips.len());
                 self.desk.loudness(self.list, &places);
             }
             FromSound::Heard(heard) => {
@@ -381,13 +393,16 @@ impl Server {
     }
 
     fn look_at_plugins(&self) {
-        for (strip, event) in self.plugins.events() {
-            tracing::warn!(strip, %event, "the plug-ins");
-        }
-        for (strip, devices, why) in self.plugins.passed_by() {
-            let state = why.map_or(DeviceState::Runs, |why| DeviceState::PassedBy(why.into()));
-            self.desk.now(strip, |now| {
-                for id in devices {
+        for look in self.plugins.look() {
+            for event in &look.events {
+                tracing::warn!(strip = look.strip, %event, "the plug-ins");
+            }
+            let state = match look.passed_by {
+                Some(why) => DeviceState::PassedBy(why.into()),
+                None => DeviceState::Runs,
+            };
+            self.desk.now(look.strip, |now| {
+                for id in look.devices {
                     if let Some(device) = now.devices.get_mut(id) {
                         device.state = state.clone();
                     }

@@ -1,7 +1,7 @@
 //! Between this mixer and what surfaces say: the set-up file as a list of strips, the
 //! settings as its state, and a write as a change.
 
-use mm_mix::LOUDNESS;
+use mm_mix::{LOUDNESS, SOUNDS};
 use mm_settings::{Change, FADER_DB, Settings, StripSettings, TRIM_DB, What};
 use mm_site::{Own, Place, Site, Sort, Source, Strip, StripKind};
 use mm_sound::Loud;
@@ -31,21 +31,21 @@ pub fn strips(site: &Site) -> Vec<wstack_mixer::Strip> {
         into: into(site, strip),
         meter_at: Some("after the mute".into()),
         loudness: LOUDNESS.iter().map(Place::to_string).collect(),
-        sound: PLACES.into_iter().map(place).collect(),
+        sound: SOUNDS.iter().map(place).collect(),
         devices: strip.devices.iter().map(device).collect(),
     });
     all.collect()
 }
 
 /// Where a strip can be heard. In a chain there is nothing to be had.
-const PLACES: [(Place, &str); 4] = [
-    (Place::In, "As it comes in"),
-    (Place::BeforeFader, "Before the fader"),
-    (Place::AfterFader, "After the fader"),
-    (Place::AfterMute, "After the mute"),
-];
-
-fn place((place, name): (Place, &str)) -> wstack_mixer::Place {
+fn place(place: &Place) -> wstack_mixer::Place {
+    let name = match place {
+        Place::In => "As it comes in",
+        Place::Behind(device) => device,
+        Place::BeforeFader => "Before the fader",
+        Place::AfterFader => "After the fader",
+        Place::AfterMute => "After the mute",
+    };
     wstack_mixer::Place {
         id: place.to_string(),
         name: name.to_owned(),
@@ -150,12 +150,20 @@ fn cannot(why: &str) -> No {
     }
 }
 
-/// Silence has no end downwards.
-pub fn loudness(loud: Loud) -> Loudness {
-    Loudness {
+/// Of every strip. Silence has no end downwards, and what is not known is no number.
+pub fn loudness(loud: Option<Vec<Loud>>, strips: usize) -> Vec<Loudness> {
+    let known = |loud: Loud| Loudness {
         short: loud.short.unwrap_or(f32::NEG_INFINITY),
         voice: loud.voice.unwrap_or(f32::NEG_INFINITY),
-    }
+    };
+    let unknown = || {
+        let place = Loudness {
+            short: f32::NAN,
+            voice: f32::NAN,
+        };
+        vec![place; strips * LOUDNESS.len()]
+    };
+    loud.map_or_else(unknown, |loud| loud.into_iter().map(known).collect())
 }
 
 /// As surfaces want it: in dB of full scale, one strip after the other.
@@ -267,9 +275,14 @@ mod tests {
             told.len() == 4 && told.iter().zip(&wanted).all(close),
             "{told:?}"
         );
-        let loud = |short, voice| loudness(Loud { short, voice });
-        let [short, voice] = [loud(Some(-20.0), None), loud(None, Some(-30.0))];
-        assert_eq!((short.short, short.voice), (-20.0, silence));
-        assert_eq!((voice.short, voice.voice), (silence, -30.0));
+        let loud = [(Some(-20.0), None), (None, Some(-30.0))];
+        let loud = loud.map(|(short, voice)| Loud { short, voice });
+        let told = loudness(Some(loud.into()), 1);
+        let told: Vec<_> = told.iter().map(|loud| (loud.short, loud.voice)).collect();
+        assert_eq!(told, [(-20.0, silence), (silence, -30.0)]);
+        // Nobody may take for silence what is not known.
+        let unknown = loudness(None, 3);
+        let is_unknown = |loud: &Loudness| loud.short.is_nan() && loud.voice.is_nan();
+        assert!(unknown.len() == 6 && unknown.iter().all(is_unknown));
     }
 }

@@ -1,16 +1,14 @@
 //! A mixer that is ready to play.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use astack_dynamics::{Compressor, Gate};
-use astack_graph::{
-    Change, ChangeError, Control, DeviceId, Engine, Feed, ListenerId, OutputId, StripId,
-};
+use astack_graph::{Change, ChangeError, Control, DeviceId, Engine, Feed, OutputId, StripId};
 use mm_settings::{DeviceSettings, Values, What};
-use mm_site::Tap;
 
 use crate::level::Level;
-use crate::listen::{Listeners, fixed};
+use crate::listen::{Listener, Listeners};
 use crate::pilot::Pilot;
 
 /// Its parts, each for a thread.
@@ -42,8 +40,8 @@ pub struct Controls {
     pub(crate) own: BTreeMap<(String, String), Handle>,
     /// The chains of plug-ins, with what they are called.
     pub(crate) chains: Vec<(String, DeviceId)>,
-    /// Who can be given the sound of any place.
-    pub(crate) sounds: Vec<ListenerId>,
+    /// The near ends of [`Listeners::sounds`].
+    pub(crate) sounds: Vec<Listener>,
 }
 
 impl Controls {
@@ -82,30 +80,36 @@ impl Controls {
         next.give()
     }
 
-    /// Gives one of the listeners for sounds ([`Listeners::sounds`]) the sound of a
-    /// place, or silence. It goes out and in again within 10 ms.
+    /// Moves a fader evenly in dB, in this time. The next [`What::FaderDb`] of this strip
+    /// ends it where it is.
     ///
     /// # Errors
     ///
-    /// Fails for a listener and for a place that are not there, such as one behind a
-    /// device.
-    pub fn listen(&mut self, sound: usize, at: Option<&Tap>) -> Result<(), ChangeError> {
-        let listener = self.sounds.get(sound);
-        let listener = *listener.ok_or_else(|| ChangeError::Unknown(format!("sound {sound}")))?;
-        let place = |tap: &Tap| {
-            let place = self.strip(&tap.strip).zip(fixed(&tap.place));
-            let place = place.map(|(strip, place)| strip.at(place));
-            place.ok_or_else(|| ChangeError::Unknown(tap.to_string()))
-        };
-        let at = at.map(place).transpose()?;
-        self.graph.change().listen(listener, at).give()
+    /// Fails for a strip that is not there and for a level that is too high.
+    pub fn fade(&mut self, strip: &str, db: f64, time: Duration) -> Result<(), ChangeError> {
+        let id = self.strip(strip);
+        let id = id.ok_or_else(|| ChangeError::Unknown(strip.to_owned()))?;
+        self.graph.change().fade(id, db, time).give()
+    }
+
+    /// Whether one of [`Listeners::sounds`] gets the sound of its place. It comes in
+    /// and goes out within 5 ms.
+    ///
+    /// # Errors
+    ///
+    /// Fails for one that is not there.
+    pub fn listen(&mut self, nth: usize, is_wanted: bool) -> Result<(), ChangeError> {
+        let listener = self.sounds.get(nth);
+        let listener = listener.ok_or_else(|| ChangeError::Unknown(format!("sound {nth}")))?;
+        let at = is_wanted.then_some(listener.at);
+        self.graph.change().listen(listener.id, at).give()
     }
 
     /// Frames that one of them had no room for, as nobody took them.
     #[must_use]
-    pub fn unheard(&self, sound: usize) -> u64 {
-        let listener = self.sounds.get(sound);
-        listener.map_or(0, |listener| self.graph.unheard(*listener))
+    pub fn unheard(&self, nth: usize) -> u64 {
+        let listener = self.sounds.get(nth);
+        listener.map_or(0, |listener| self.graph.unheard(listener.id))
     }
 
     /// The strips into which sound came that is none, and the devices that made

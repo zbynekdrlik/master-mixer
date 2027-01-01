@@ -10,10 +10,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use astack_host::{DirectChain, Event};
+use astack_host::DirectChain;
 use astack_testplug::{CRASH, Settings};
 use mm_mix::{Chain, Hosted};
-use mm_plugins::{PluginError, Plugins, enter, open};
+use mm_plugins::{Look, PluginError, Plugins, enter, open};
 use mm_settings::PluginState;
 use mm_site::Site;
 
@@ -99,9 +99,12 @@ fn sound_goes_through_and_is_counted() {
         "{heard:?}"
     );
     assert_eq!(plugins.problems(20), [""; 0]);
-    let passed_by: Vec<_> = plugins.passed_by().collect();
-    let devices = ["filter".to_owned(), "eq".to_owned()];
-    assert_eq!(passed_by, [("voice", devices.as_slice(), None)]);
+    let look: Vec<_> = plugins.look().collect();
+    assert_eq!((look.len(), look[0].strip), (1, "voice"));
+    assert_eq!(
+        (look[0].devices, look[0].passed_by),
+        (&["filter".to_owned(), "eq".to_owned()][..], None)
+    );
     // Gone: the voice goes on at the level that the chain says.
     play(CRASH);
     play(0.8);
@@ -148,12 +151,9 @@ fn every_strip_has_its_own_chain() {
     play(1, CRASH);
     let end = Instant::now() + LONG;
     let crashed = loop {
-        let mut events = plugins
-            .events()
-            .map(|(strip, event)| (strip.to_owned(), event));
-        let is_crash = |event: &Event| matches!(event, Event::Failed { .. });
-        if let Some((strip, _)) = events.find(|(_, event)| is_crash(event)) {
-            break strip;
+        let passed_by = |look: &Look<'_>| look.passed_by.is_some();
+        if let Some(look) = plugins.look().find(passed_by) {
+            break look.strip.to_owned();
         }
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(5));

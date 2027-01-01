@@ -1,12 +1,17 @@
 //! The sound of places, for a thread beside the one with the sound.
 
 use astack_graph::{Change, Ears, Layout, ListenerId, StripId};
-use mm_site::Place;
+use mm_site::{Place, Tap};
 
 /// Where the loudness of each strip is measured.
 pub const LOUDNESS: [Place; 2] = [Place::BeforeFader, Place::AfterMute];
-/// So many places can be listened to at once, whatever they are.
-pub const SOUNDS: usize = 8;
+/// Where each strip can be heard.
+pub const SOUNDS: [Place; 4] = [
+    Place::In,
+    Place::BeforeFader,
+    Place::AfterFader,
+    Place::AfterMute,
+];
 /// How long the sound waits for whoever listens.
 const WAITS_MS: u32 = 200;
 
@@ -14,43 +19,59 @@ const WAITS_MS: u32 = 200;
 pub struct Listeners {
     /// The sound at each place of [`LOUDNESS`] of the first strip, then of the next.
     pub loudness: Vec<Ears>,
-    /// What [`Controls::listen`](crate::Controls::listen) gives them.
-    pub sounds: Vec<Ears>,
+    /// The same for [`SOUNDS`]. Each one hears its place and no other, and only as long
+    /// as [`Controls::listen`](crate::Controls::listen) wants it.
+    pub sounds: Vec<(Tap, Ears)>,
 }
 
 /// Makes them, and what turns their ears.
 pub(crate) struct Listening {
     pub listeners: Listeners,
-    loudness: Vec<(ListenerId, StripId, Place)>,
-    pub sounds: Vec<ListenerId>,
+    loudness: Vec<Listener>,
+    pub sounds: Vec<Listener>,
+}
+
+/// The near end of one, and the place it is for.
+pub(crate) struct Listener {
+    pub id: ListenerId,
+    pub at: astack_graph::Tap,
 }
 
 impl Listening {
-    pub fn new(layout: &mut Layout, rate: u32, strips: impl Iterator<Item = StripId>) -> Self {
+    /// Of each strip its id in the set-up file and the one in the graph.
+    pub fn new(layout: &mut Layout, rate: u32, strips: &[(&str, StripId)]) -> Self {
         let frames = (rate * WAITS_MS / 1000) as usize;
-        let places = strips.flat_map(|strip| LOUDNESS.map(|place| (strip, place)));
-        let (mut loudness, mut ears) = (Vec::new(), Vec::new());
-        for (strip, place) in places {
-            let (id, far) = layout.listener(frames);
-            loudness.push((id, strip, place));
-            ears.push(far);
-        }
-        let sounds = (0..SOUNDS).map(|_| layout.listener(frames));
-        let (ids, sounds) = sounds.unzip();
+        let mut all = |places: &[Place]| -> (Vec<Listener>, Vec<(Tap, Ears)>) {
+            let places = strips.iter().flat_map(|strip| {
+                let fixed = |place: &Place| Some((*strip, place.clone(), fixed(place)?));
+                places.iter().filter_map(fixed).collect::<Vec<_>>()
+            });
+            let listeners = places.map(|((name, strip), place, at)| {
+                let (id, ears) = layout.listener(frames);
+                let tap = Tap {
+                    strip: name.to_owned(),
+                    place,
+                };
+                let at = strip.at(at);
+                (Listener { id, at }, (tap, ears))
+            });
+            listeners.unzip()
+        };
+        let (loudness, loud) = all(&LOUDNESS);
+        let (sounds, ears) = all(&SOUNDS);
         Self {
             listeners: Listeners {
-                loudness: ears,
-                sounds,
+                loudness: loud.into_iter().map(|(_, ears)| ears).collect(),
+                sounds: ears,
             },
             loudness,
-            sounds: ids,
+            sounds,
         }
     }
 
     pub fn begin<'a>(&self, change: Change<'a>) -> Change<'a> {
-        let all = self.loudness.iter();
-        all.fold(change, |change, (listener, strip, place)| {
-            change.listen(*listener, fixed(place).map(|place| strip.at(place)))
+        (self.loudness.iter()).fold(change, |change, listener| {
+            change.listen(listener.id, Some(listener.at))
         })
     }
 }

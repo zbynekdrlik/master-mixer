@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use astack_host::{
-    Direct, DirectChain, Door, Event, HostError, Keeper, Plugin, Room, RoomError, SavedState,
-    Status,
+    Direct, DirectChain, Door, Event, Failure, HostError, Keeper, Plugin, Room, RoomError,
+    SavedState, Status,
 };
 use mm_mix::Chain;
 use mm_site::Site;
@@ -45,6 +45,16 @@ struct Kept {
     devices: Vec<String>,
     door: Door,
     keeper: Keeper,
+}
+
+/// How a chain is.
+pub struct Look<'a> {
+    pub strip: &'a str,
+    pub devices: &'a [String],
+    pub events: Vec<Event>,
+    /// Why the sound went past them, if it did since the last look. That may be over
+    /// already: one that is started again is back within a second.
+    pub passed_by: Option<&'static str>,
 }
 
 /// Starts all chains. `files` says where each plug-in is installed, and `program` is
@@ -138,20 +148,16 @@ impl Plugins {
         (self.0.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
     }
 
-    /// Of each chain its strip and its devices, and why the sound goes past them just
-    /// now, if it does.
-    pub fn passed_by(&self) -> impl Iterator<Item = (&str, &[String], Option<&'static str>)> {
+    /// What became of each chain since the last call.
+    pub fn look(&self) -> impl Iterator<Item = Look<'_>> {
         self.0.iter().map(|kept| {
-            let why = passed_by(&kept.keeper.status());
-            (kept.strip.as_str(), kept.devices.as_slice(), why)
-        })
-    }
-
-    /// What happened since the last call, each with the strip it happened in.
-    pub fn events(&self) -> impl Iterator<Item = (&str, Event)> {
-        (self.0.iter()).flat_map(|kept| {
-            let events = kept.keeper.events();
-            events.map(|event| (kept.strip.as_str(), event))
+            let events: Vec<Event> = kept.keeper.events().collect();
+            Look {
+                strip: &kept.strip,
+                devices: &kept.devices,
+                passed_by: passed_by(&kept.keeper.status(), &events),
+                events,
+            }
         })
     }
 
@@ -176,10 +182,19 @@ impl Plugins {
     }
 }
 
-fn passed_by(status: &Status) -> Option<&'static str> {
-    match status {
-        Status { process: None, .. } => Some("their process is started again"),
-        Status { resting: true, .. } => Some("they did not keep up and rest"),
+fn passed_by(status: &Status, events: &[Event]) -> Option<&'static str> {
+    let is_slow = |event: &Event| {
+        let how = match event {
+            Event::Failed { how, .. } => how,
+            _ => return None,
+        };
+        Some(*how == Failure::TooSlow)
+    };
+    let again = "their process is started again";
+    let rest = "they did not keep up and rest";
+    match (status, events.iter().rev().find_map(is_slow)) {
+        (Status { process: None, .. }, _) | (_, Some(false)) => Some(again),
+        (Status { resting: true, .. }, _) | (_, Some(true)) => Some(rest),
         _ => None,
     }
 }
@@ -202,11 +217,27 @@ mod tests {
             resting,
             ..Status::default()
         };
-        assert_eq!(passed_by(&status(Some(1), false)), None);
-        let gone = passed_by(&status(None, true));
-        assert_eq!(gone, Some("their process is started again"));
-        let rests = passed_by(&status(Some(1), true));
-        assert_eq!(rests, Some("they did not keep up and rest"));
+        let failed = |how| Event::Failed {
+            how,
+            plugin: None,
+            reason: "it does not come back".into(),
+            again_in: Duration::ZERO,
+        };
+        let back = || Event::Back { process: 2 };
+        let again = Some("their process is started again");
+        let rest = Some("they did not keep up and rest");
+        for (process, resting, events, wanted) in [
+            (Some(1), false, vec![], None),
+            (Some(1), false, vec![Event::Missed { quanta: 1 }], None),
+            (None, true, vec![], again),
+            (Some(1), true, vec![], rest),
+            // It is over already.
+            (Some(2), false, vec![failed(Failure::Hung), back()], again),
+            (Some(1), false, vec![failed(Failure::TooSlow)], rest),
+        ] {
+            let told = passed_by(&status(process, resting), &events);
+            assert_eq!(told, wanted, "{process:?} {resting} {events:?}");
+        }
     }
 
     #[test]

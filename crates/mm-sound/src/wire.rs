@@ -15,6 +15,13 @@ pub enum ToSound {
     Change(Vec<Change>),
     /// The sound of these places is wanted, and of no other.
     Listen(Vec<Tap>),
+    /// A fader goes to this level in this time, evenly in dB. The next change of it
+    /// ends that.
+    Fade {
+        strip: String,
+        db: f64,
+        ms: u32,
+    },
 }
 
 /// What to play.
@@ -47,13 +54,14 @@ pub enum FromSound {
     /// At once when it plays or stops, and what it counts once a second at most.
     Now(Now),
     /// How loud it is at each place of [`mm_mix::LOUDNESS`] of the first strip, then
-    /// of the next. 5 times a second.
-    Loud(Vec<Loud>),
+    /// of the next. 5 times a second. None when that is not known: in the first three
+    /// seconds, and while nothing is played.
+    Loud(Option<Vec<Loud>>),
     /// The sound of a place that is wanted, about 100 times a second.
     Heard(Heard),
 }
 
-/// In LUFS, over the last three seconds. None is silence, and the first three seconds.
+/// In LUFS, over the last three seconds. None is silence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Loud {
     pub short: Option<f32>,

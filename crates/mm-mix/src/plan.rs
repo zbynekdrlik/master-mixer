@@ -177,8 +177,11 @@ impl<'a> Plan<'a> {
         }
 
         let order = self.site.strips.iter();
-        let order = order.filter_map(|strip| strips.get(&strip.id).copied());
-        let listening = Listening::new(&mut layout, rate, order);
+        let order = order.filter_map(|strip| {
+            let id = strips.get(&strip.id).copied();
+            Some((strip.id.as_str(), id?))
+        });
+        let listening = Listening::new(&mut layout, rate, &order.collect::<Vec<_>>());
         let (engine, mut graph) = layout.build()?;
         let mut change = listening.begin(graph.change());
         for (name, settings) in &self.settings.strips {

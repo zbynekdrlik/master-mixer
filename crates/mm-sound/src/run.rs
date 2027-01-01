@@ -119,7 +119,7 @@ fn follow(
         }
         let at = Instant::now();
         due = at + TAKES;
-        for word in listening.take(&mut controls) {
+        for word in listening.take(&controls) {
             tell(to, &word)?;
         }
         takes += 1;
@@ -150,9 +150,12 @@ fn asked(controls: &mut Controls, listening: &mut Listening, line: &str) {
     let done = match serde_json::from_str(line) {
         Ok(ToSound::Change(changes)) => controls.change(&changes).map_err(|e| e.to_string()),
         Ok(ToSound::Listen(places)) => {
-            listening.want(controls, places);
+            listening.want(controls, &places);
             Ok(())
         }
+        Ok(ToSound::Fade { strip, db, ms }) => controls
+            .fade(&strip, db, Duration::from_millis(ms.into()))
+            .map_err(|error| error.to_string()),
         Ok(ToSound::Start(_)) => Err("it plays already".to_owned()),
         Err(error) => Err(error.to_string()),
     };

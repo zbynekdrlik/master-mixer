@@ -168,7 +168,7 @@ fn loudness_is_told_before_the_fader_and_after_the_mute() {
     first.settings.strips.get_mut("voice").unwrap().fader_db = Some(-10.0);
     let mut played = Played::new(&ToSound::Start(Box::new(first)));
     let loud = played.until(|word| match word {
-        FromSound::Loud(loud) => loud[0].short.is_some().then_some(loud),
+        FromSound::Loud(loud) => loud,
         _ => None,
     });
     let [before, after, bus, hall] = [0, 1, 2, 3].map(|nth| loud[nth].short.unwrap());
@@ -180,6 +180,45 @@ fn loudness_is_told_before_the_fader_and_after_the_mute() {
         "{loud:?}"
     );
     assert!(loud[0].voice.is_some());
+}
+
+#[test]
+fn a_fader_goes_to_its_level_by_itself() {
+    let mut played = Played::new(&ToSound::Start(Box::new(start(Card::Clock { hears: 0.5 }))));
+    played.until_levels([[0.5; 2]; 2]);
+    let places = vec!["voice@after-fader".parse().unwrap()];
+    played.say(&serde_json::to_string(&ToSound::Listen(places)).unwrap());
+    let heard = |word| match word {
+        FromSound::Heard(heard) => Some(heard),
+        _ => None,
+    };
+    drop(played.until(heard));
+    let fade = |strip: &str, db| ToSound::Fade {
+        strip: strip.into(),
+        db,
+        ms: 300,
+    };
+    for fade in [fade("nobody", 0.0), fade("voice", -30.0)] {
+        played.say(&serde_json::to_string(&fade).unwrap());
+    }
+    // Nobody says anything more, and no step is heard on its way: 1 dB is 1 ms.
+    let (mut before, mut steps, mut ends) = (None, 0, false);
+    while !ends {
+        let heard = played.until(heard);
+        let highs: Vec<f32> = heard.samples.iter().map(|sample| sample.abs()).collect();
+        for high in highs.iter().step_by(2) {
+            let before = before.replace(*high).unwrap_or(*high);
+            assert!(
+                *high <= before + 1e-6 && *high > before * 0.998,
+                "{before} {high}"
+            );
+            steps += usize::from(*high < before);
+        }
+        ends = highs
+            .iter()
+            .all(|high| (high - 0.5 * 0.031_623).abs() < 1e-4);
+    }
+    assert!(steps > 20_000, "{steps}");
 }
 
 #[test]
