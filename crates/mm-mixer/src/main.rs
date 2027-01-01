@@ -10,6 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use mm_mixer::{Mixer, Setup};
 use mm_sound::Card;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 const LOG: &str = "info";
 
@@ -128,12 +129,20 @@ fn play(setup: Setup, listen: SocketAddr, keys: &Path) -> Result<(), Box<dyn Err
     let listener = runtime.block_on(TcpListener::bind(listen))?;
     // Before anything is there that has to be written or released at the end.
     let told_to_end = runtime.block_on(async { mm_mixer::told_to_end() })?;
-    let mixer = Mixer::start(setup)?;
+    // Beside this, as a plug-in may hang while it is loaded.
+    let (starts, started) = oneshot::channel();
+    std::thread::spawn(move || starts.send(Mixer::start(setup)).is_ok());
     runtime.block_on(async {
+        let serves = async {
+            let mixer = started.await??;
+            Ok(mixer.serve(listener, keys).await?)
+        };
         tokio::select! {
-            ended = mixer.serve(listener, keys) => ended?,
-            () = told_to_end => tracing::info!("the mixer is told to end"),
+            ended = serves => ended,
+            () = told_to_end => {
+                tracing::info!("the mixer is told to end");
+                Ok(())
+            }
         }
-        Ok(())
     })
 }

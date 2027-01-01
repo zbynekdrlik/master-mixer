@@ -29,6 +29,9 @@ wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
 wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
 wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0", features = ["serve"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 

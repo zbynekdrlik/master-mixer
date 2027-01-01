@@ -27,16 +27,35 @@ pub(crate) fn alone(command: &mut Command) {
 pub fn told_to_end() -> Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let (mut ends, mut breaks, mut closes) = (
+    let (mut ends, mut breaks) = (
         signal(SignalKind::terminate())?,
         signal(SignalKind::interrupt())?,
-        signal(SignalKind::hangup())?,
     );
+    // Whoever started it with nohup wants it to go on then.
+    let mut closes = (!is_ignored(libc::SIGHUP))
+        .then(|| signal(SignalKind::hangup()))
+        .transpose()?;
+    let closes = async move {
+        match &mut closes {
+            Some(closes) => closes.recv().await,
+            None => std::future::pending().await,
+        }
+    };
     Ok(async move {
         tokio::select! {
             _ = ends.recv() => {}
             _ = breaks.recv() => {}
-            _ = closes.recv() => {}
+            _ = closes => {}
         }
     })
+}
+
+#[allow(unsafe_code, reason = "Rust has no other way to ask")]
+fn is_ignored(signal: libc::c_int) -> bool {
+    // SAFETY: zeros are a valid one, nothing is set, and there is room for what is asked.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        let asked = libc::sigaction(signal, std::ptr::null(), &raw mut now);
+        asked == 0 && now.sa_sigaction == libc::SIG_IGN
+    }
 }
