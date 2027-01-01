@@ -100,7 +100,7 @@ pub fn import(
 #[must_use]
 pub fn heard(set: &Set) -> BTreeMap<String, Vec<String>> {
     let ways = |track: &Track| {
-        let open = set.is_open(track).then(|| "it is open".to_owned());
+        let open = is_open(set, track).then(|| "it is open".to_owned());
         let max = max_devices(track.heard());
         let max = max.into_iter().map(|name| format!("{name} is on in it"));
         open.into_iter().chain(max).collect()
@@ -109,6 +109,16 @@ pub fn heard(set: &Set) -> BTreeMap<String, Vec<String>> {
     tracks
         .map(|(address, track)| (address, ways(track)))
         .collect()
+}
+
+/// Whether something of a track is heard by Live's own ways: it plays somewhere
+/// or sends to a return, and is open there. Live takes what is sent before the
+/// fader before the mute as well.
+fn is_open(set: &Set, track: &Track) -> bool {
+    let up = track.fader_db.is_some() && !track.muted;
+    let mut sends = track.sends_db.iter().zip(&set.sends_before_fader);
+    (up && track.output != "AudioOut/None")
+        || sends.any(|(db, before)| db.is_some() && (up || *before))
 }
 
 /// The names of the devices of Max that are on, also in the chains that are heard.
