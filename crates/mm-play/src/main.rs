@@ -12,6 +12,7 @@
 #![deny(clippy::indexing_slicing)]
 
 mod files;
+mod length;
 mod pace;
 
 use std::error::Error;
@@ -26,13 +27,11 @@ use mm_settings::Settings;
 use mm_site::{Site, Source, Tap};
 
 use files::{Recorded, Written};
+use length::Length;
 use pace::Pace;
 
 /// A block that is not there by then never comes.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// So long it plays silence first, which is not written: what fades when a mixer
-/// starts has come to rest by then, and the first sound is heard as it is set.
-const SILENCE_MS: u64 = 50;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -106,12 +105,8 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         inputs.push(Recorded::open(file, strip, &site)?);
     }
     let longest = inputs.iter().map(Recorded::frames).max().unwrap_or(0);
-    let blocks = |frames: u64| frames.div_ceil(site.block as u64);
-    let silence = blocks(u64::from(site.rate) * SILENCE_MS / 1000);
-    let sound = blocks(longest + u64::from(args.tail) * u64::from(site.rate));
-    if sound * site.block as u64 > files::MOST_FRAMES {
-        return Err("that is more than a WAV file holds".into());
-    }
+    let length = Length::new(site.rate, site.block, longest, args.tail)
+        .ok_or("that is more than a WAV file holds")?;
     let plan = Plan::new(&site, &settings, &args.places)?;
     let chains = plan.chains();
     let program = std::env::current_exe()?;
@@ -132,13 +127,13 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir(&part).map_err(|error| format!("{}: {error}", part.display()))?;
     let mut written = Written::create(&part, &mixer, &args.places, site.rate)?;
 
-    let heard = Duration::from_secs_f64(site.block as f64 / f64::from(site.rate));
-    let mut pace = Pace::new(if args.fast { Duration::ZERO } else { heard });
+    let time = length::time(site.rate, site.block);
+    let mut pace = Pace::new(if args.fast { Duration::ZERO } else { time });
     let mut began = Instant::now();
-    for block in 0..silence + sound {
+    for block in 0..length.all() {
         pace.wait();
-        let is_sound = block >= silence;
-        if block == silence {
+        let is_sound = block >= length.silence;
+        if block == length.silence {
             began = Instant::now();
         }
         if is_sound {
@@ -157,10 +152,11 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     pace.wait();
     let took = began.elapsed().as_secs_f64();
     written.finish()?;
-    check(&mixer, &plugins, silence + sound)?;
+    check(&mixer, &plugins, length.all())?;
     std::fs::rename(&part, &args.to)
         .map_err(|error| format!("{} is whole, but keeps its name: {error}", part.display()))?;
-    println!("{sound} blocks in {took:.2} s, and every one went through all plug-ins");
+    let blocks = length.sound;
+    println!("{blocks} blocks in {took:.2} s, and every one went through all plug-ins");
     Ok(())
 }
 

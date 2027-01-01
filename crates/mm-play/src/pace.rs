@@ -36,17 +36,16 @@ mod tests {
 
     const BLOCK: Duration = Duration::from_millis(2);
 
-    /// How long 40 blocks take.
-    fn forty(pace: &mut Pace) -> Duration {
-        let began = Instant::now();
+    fn forty(pace: &mut Pace) {
         (0..40).for_each(|_| pace.wait());
-        began.elapsed()
     }
 
     #[test]
     fn a_block_waits_for_the_one_before_to_be_heard() {
+        let began = Instant::now();
         // The first one is due at once.
-        assert!(forty(&mut Pace::new(BLOCK)) >= 39 * BLOCK);
+        forty(&mut Pace::new(BLOCK));
+        assert!(began.elapsed() >= 39 * BLOCK);
     }
 
     #[test]
@@ -54,6 +53,8 @@ mod tests {
         let mut pace = Pace::new(BLOCK);
         pace.wait();
         std::thread::sleep(60 * BLOCK);
-        assert!(forty(&mut pace) >= 30 * BLOCK);
+        let began = Instant::now();
+        forty(&mut pace);
+        assert!(began.elapsed() >= 30 * BLOCK);
     }
 }

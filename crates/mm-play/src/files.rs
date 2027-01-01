@@ -84,10 +84,6 @@ impl Recorded {
     }
 }
 
-/// As many as a WAV file of one channel holds: it counts its bytes in 32 bits, and
-/// the head of ours has 68.
-pub const MOST_FRAMES: u64 = (u32::MAX as u64 - 100) / 4;
-
 type Writer = WavWriter<BufWriter<File>>;
 
 /// Files of one channel, as the comparison of two mixes wants them.
