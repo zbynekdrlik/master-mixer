@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use dstack_asio::{Reason, RunState, Status};
 use mm_mix::{Controls, Mixer, Plan, PlanError};
@@ -119,11 +119,7 @@ fn follow(
         }
         let at = Instant::now();
         due = at + TAKES;
-        let clocks = || crate::ears::Now {
-            steady: Instant::now(),
-            since_1970: SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default(),
-        };
-        for word in listening.take(&controls, clocks) {
+        for word in listening.take(&controls, crate::ears::Now::look) {
             tell(to, &word)?;
         }
         takes += 1;

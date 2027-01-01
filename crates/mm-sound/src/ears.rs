@@ -1,7 +1,7 @@
 //! Listening beside the thread of the sound: how loud each strip is, and the sound of
 //! the places that somebody wants to hear.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use astack_graph::Ears;
 use astack_loudness::LoudnessWindow;
@@ -20,6 +20,8 @@ const STANDS: Duration = Duration::from_millis(20);
 /// When everything comes later than it should by more than [`STANDS`] for so long, it is
 /// not whoever takes it that is late: the card left out some sound here and there.
 const LEFT_OUT: Duration = Duration::from_millis(500);
+/// Looking at two clocks takes less than one microsecond.
+const HELD_UP: Duration = Duration::from_micros(50);
 /// The clock of the card and that of the computer do not go alike. One part in so many
 /// is more than they ever differ.
 const DIFFER: u32 = 1000;
@@ -58,6 +60,19 @@ pub(crate) struct Now {
     pub since_1970: Duration,
 }
 
+impl Now {
+    pub fn look() -> Self {
+        let look = || {
+            let steady = Instant::now();
+            let since_1970 = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+            (steady.elapsed(), Self { steady, since_1970 })
+        };
+        // Whoever was held up in between has two moments and not one.
+        let (took, now) = look();
+        if took < HELD_UP { now } else { look().1 }
+    }
+}
+
 /// The frames of a place since it is listened to.
 #[derive(Debug, Default)]
 struct Count {
@@ -65,11 +80,11 @@ struct Count {
     frames: u64,
     /// For how many there was no room by then, ever.
     lost: u64,
-    /// When the first one was, since 1970.
-    began: Option<Duration>,
+    /// When the first one was.
+    began: Option<Instant>,
     /// Since when nothing comes, and since when everything comes late.
-    still: Option<Duration>,
-    late: Option<Duration>,
+    still: Option<Instant>,
+    late: Option<Instant>,
 }
 
 impl Listening {
@@ -120,7 +135,6 @@ impl Listening {
 
     /// Takes what came since the last time, and says what there is to tell of it.
     pub fn take(&mut self, controls: &Controls, mut now: impl FnMut() -> Now) -> Vec<FromSound> {
-        let now = now();
         let mut told = Vec::new();
         for place in &mut self.loudness {
             let samples = place.ears.take(&mut self.room);
@@ -135,7 +149,8 @@ impl Listening {
             let samples = self.room.get(..samples).unwrap_or_default();
             if let Some(count) = &mut sound.count {
                 let unheard = controls.unheard(nth);
-                let numbered = count.next(samples.len() as u64 / 2, self.rate, unheard, now);
+                // Not sooner: what came meanwhile would seem to come early.
+                let numbered = count.next(samples.len() as u64 / 2, self.rate, unheard, now());
                 told.extend(numbered.map(|(first, began)| {
                     FromSound::Heard(Heard {
                         at: sound.at.clone(),
@@ -172,16 +187,19 @@ impl Listening {
 
 impl Count {
     /// The number of the first of so many frames that came until now, and when the
-    /// frame with the number 0 was. `unheard` is how many frames this listener had no
+    /// frame with the number 0 was, since 1970. `unheard` is how many frames this listener had no
     /// room for, ever.
     fn next(&mut self, many: u64, rate: u32, unheard: u64, now: Now) -> Option<(u64, Duration)> {
-        let now = now.since_1970;
+        let Now {
+            steady: now,
+            since_1970,
+        } = now;
         if many == 0 {
             self.still.get_or_insert(now);
             return None;
         }
         let long = |frames: u64| Duration::from_secs_f64(frames as f64 / f64::from(rate));
-        let past = |since: Duration| now.saturating_sub(since);
+        let past = |since| now.saturating_duration_since(since);
         let stood = (self.still.take()).is_some_and(|since| past(since) > STANDS);
         // Lost is what came when all this was waiting already.
         let came = many + (unheard - self.lost);
@@ -189,7 +207,7 @@ impl Count {
         // Whatever comes late only makes this later.
         let seen = now.checked_sub(long(self.frames + came))?;
         let began = self.began.unwrap_or(seen);
-        let late = seen.saturating_sub(began);
+        let late = seen.saturating_duration_since(began);
         if late <= STANDS {
             self.late = None;
         }
@@ -203,7 +221,9 @@ impl Count {
         }
         let first = self.frames;
         self.frames += came;
-        Some((first, self.began?))
+        // Whoever sets the clock of the computer moves this, and no number.
+        let ago = now.saturating_duration_since(self.began?);
+        Some((first, since_1970.saturating_sub(ago)))
     }
 }
 

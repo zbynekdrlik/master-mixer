@@ -17,6 +17,13 @@ impl Call {
         (since.elapsed() >= long).then_some(name)
     }
 
+    fn within<T>(&self, name: &'static str, call: impl FnOnce() -> T) -> T {
+        self.is(Some(name));
+        let answer = call();
+        self.is(None);
+        answer
+    }
+
     fn is(&self, call: Option<&'static str>) {
         let call = call.map(|name| (name, Instant::now()));
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = call;
@@ -30,10 +37,7 @@ pub(crate) struct Watched<D> {
 
 impl<D: Device> Watched<D> {
     fn in_call<T>(&mut self, name: &'static str, call: impl FnOnce(&mut D) -> T) -> T {
-        self.call.is(Some(name));
-        let answer = call(&mut self.device);
-        self.call.is(None);
-        answer
+        self.call.within(name, || call(&mut self.device))
     }
 }
 
@@ -55,7 +59,7 @@ impl<D: Device> Device for Watched<D> {
     }
 
     fn latencies(&self) -> Started {
-        self.device.latencies()
+        self.call.within("latencies", || self.device.latencies())
     }
 
     fn close(&mut self) {
