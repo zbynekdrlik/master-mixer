@@ -128,7 +128,7 @@ fn follow(
             Err(RecvTimeoutError::Timeout) => {}
         }
         let at = Instant::now();
-        due = at + TAKES;
+        due = next(due, at);
         ways.fades.look(&mut controls, at);
         for word in listening.take(&controls, crate::ears::Now::look) {
             tell(to, &word)?;
@@ -156,6 +156,13 @@ fn follow(
             told = Some((at, now));
         }
     }
+}
+
+/// When the listeners are looked after again. Windows wakes a thread 64 times a second,
+/// so each time may come late, and what is late is not added up.
+fn next(due: Instant, at: Instant) -> Instant {
+    let _ = due;
+    at + TAKES
 }
 
 /// Whether `long` is over since the `last` time, which is `at` then.
@@ -297,6 +304,23 @@ mod tests {
             stands(&status, Vec::new(), 0),
             Err(SoundError::Fault)
         ));
+    }
+
+    #[test]
+    fn what_comes_late_is_not_added_up() {
+        let begun = Instant::now();
+        let mut due = begun;
+        for _ in 0..1000 {
+            // Windows wakes it at the next of its ticks.
+            let ticks = (due - begun).as_micros().div_ceil(15_625);
+            let at = begun + Duration::from_micros(15_625 * ticks as u64);
+            due = next(due, at);
+        }
+        let long = due - begun;
+        assert!(long < TAKES * 1100, "{long:?}");
+        // After a long stop it goes on from now.
+        let at = due + Duration::from_secs(9);
+        assert_eq!(next(due, at), at);
     }
 
     #[test]
