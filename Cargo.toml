@@ -11,13 +11,13 @@ repository = "https://github.com/zbynekdrlik/master-mixer"
 
 [workspace.dependencies]
 # What is done to the sound, all of astack from one tag.
-astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.23.0" }
-astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.23.0" }
-astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.23.0" }
-astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.23.0" }
-astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.23.0" }
-astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.23.0" }
-astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.23.0" }
+astack-core = { git = "https://github.com/zbynekdrlik/astack", rev = "9fd9f6e65d365bd636c7b709ca651c8ebf5549ac" }
+astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", rev = "9fd9f6e65d365bd636c7b709ca651c8ebf5549ac" }
+astack-graph = { git = "https://github.com/zbynekdrlik/astack", rev = "9fd9f6e65d365bd636c7b709ca651c8ebf5549ac" }
+astack-host = { git = "https://github.com/zbynekdrlik/astack", rev = "9fd9f6e65d365bd636c7b709ca651c8ebf5549ac" }
+astack-window = { git = "https://github.com/zbynekdrlik/astack", rev = "9fd9f6e65d365bd636c7b709ca651c8ebf5549ac" }
+astack-loudness = { git = "https://github.com/zbynekdrlik/astack", rev = "9fd9f6e65d365bd636c7b709ca651c8ebf5549ac" }
+astack-testplug = { git = "https://github.com/zbynekdrlik/astack", rev = "9fd9f6e65d365bd636c7b709ca651c8ebf5549ac" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
