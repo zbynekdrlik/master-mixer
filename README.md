@@ -30,7 +30,7 @@ Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer r
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays
 Invoke-RestMethod http://127.0.0.1:8500/api/off -Method Post     # answered when the card is free again
-Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, the plug-ins whose window did not give its settings, why what was set last is not on the disk, which settings it began with, how often the sound crashed, and how many blocks were late
+Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, the plug-ins whose window did not give its settings, why what was set last is not on the disk, which settings it began with, how often the sound crashed, which of their own settings plug-ins did not take, and how many blocks were late
 ```
 
 It stays on or off over every end and every update.
@@ -69,10 +69,23 @@ window is open at a time: opening another one closes it, whatever strip that is 
 sends the same to `/api/window/keep` every few seconds, because 10 seconds after the last word it is
 closed. The answer is that of opening, or 410 when it is not open any more.
 
-What somebody turned in a window is in the mixer's settings once the window is closed, whoever
-closed it, and also when the mixer is switched off or ended while it is open. It is loaded with them
-from then on. A crash of the plug-ins while it is open loses it. `unasked` in the status has the
-plug-ins that did not say how they are set. When the mixer was ended, only its log has them.
+What somebody turned in a window is in the mixer's settings five seconds later at most, and once the
+window is closed, whoever closed it, and also when the mixer is switched off or ended while it is
+open. It is loaded with them from then on. While the plug-in has a dialog open, as to choose a file,
+it does not say how it is set, and is asked again. `unasked` in the status has the plug-ins that did
+not say it in the end. When the mixer was ended, only its log has them.
+
+A plug-in whose device is off in the mixer is passed by, and works on. Where it has a setting with
+which it need not, the set-up file names that with `switch = "…"`, by its title: 1 is on and 0 is off.
+`mute = "…"` is the setting that is 1 while the strip is muted, for a plug-in that has to know: the
+mute is behind the devices. These two are the mixer's: what somebody turns on them in the window
+holds only until the next switch or mute, or until the plug-ins are loaded again. While a plug-in of
+the same chain has a dialog open, they arrive when it is closed. `unset` in the status has what a
+plug-in did not take, mostly as it has no setting with that title.
+
+Where a set-up file gets a `switch`, the set has to be taken over anew: the import takes from that
+setting whether the device is on, and before it took that from Live's own switch of the device, which
+may be on while the plug-in rests.
 
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).

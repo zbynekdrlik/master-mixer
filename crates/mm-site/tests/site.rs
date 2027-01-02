@@ -216,6 +216,33 @@ fn only_a_plug_in_may_be_gone_and_nothing_gets_louder_then() {
     );
 }
 
+#[test]
+fn a_plug_in_may_have_settings_for_its_switch_and_for_the_mute() {
+    let eq = "devices = [{ id = \"eq\", plugin = \"Pro-Q 4\" }]";
+    let with = |words: &str| eq.replace(" }]", &format!(", {words} }}]"));
+    let settings = |words: &str| {
+        let site = Site::parse(&SMALL.replace(eq, &with(words))).unwrap();
+        let eq = site.strip("room").unwrap().devices[0].clone();
+        (eq.switch, eq.mute)
+    };
+    let title = |title: &str| Some(title.to_owned());
+    assert_eq!(settings("without_db = 0"), (None, None));
+    assert_eq!(settings("switch = \"Amount\""), (title("Amount"), None));
+    let both = "switch = \"Amount\", mute = \"Muted\"";
+    assert_eq!(settings(both), (title("Amount"), title("Muted")));
+    assert_eq!(
+        problems(eq, &with("switch = \"Muted\", mute = \"Muted\"")),
+        ["strip room, device eq: switch and mute are the same setting"]
+    );
+    for word in ["switch", "mute"] {
+        let limiter = "own = \"limiter\"";
+        assert_eq!(
+            problems(limiter, &format!("{limiter}, {word} = \"On\"")),
+            ["strip ceiling, device limit: only a plug-in has settings for switch and mute"]
+        );
+    }
+}
+
 /// Else a microphone would be at full gain without its filter, and nobody had thought of it.
 #[test]
 fn an_input_says_how_loud_it_is_without_its_plug_ins() {

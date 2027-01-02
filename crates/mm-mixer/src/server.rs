@@ -67,8 +67,13 @@ pub(crate) enum Event {
     Editor(Which, oneshot::Sender<Result<Editor, NoWindow>>),
     /// The window of this plug-in is open, in this process. Only one is.
     Opened(Editor, u32),
-    /// It is there no more, and the plug-in is set like this.
-    Turned(Editor, Result<Option<PluginState>, HostError>),
+    /// The plug-in with the window is set like this.
+    Turned {
+        of: Editor,
+        saved: Result<Option<PluginState>, HostError>,
+        /// Its window is there no more.
+        is_over: bool,
+    },
     End,
 }
 
@@ -162,6 +167,7 @@ impl Server {
             because: None,
             passed_by: BTreeSet::new(),
             unasked: BTreeSet::new(),
+            unset: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
             settings: begun,
             crashes: 0,
@@ -290,7 +296,7 @@ impl Server {
                 self.opened = Some((of, process));
             }
             Ok(Event::Opened(..)) => {}
-            Ok(Event::Turned(of, saved)) => self.turned(&of, saved),
+            Ok(Event::Turned { of, saved, is_over }) => self.turned(&of, saved, is_over),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
                 if let Child::Runs {
@@ -330,9 +336,17 @@ impl Server {
     /// A plug-in has it already, and gets it again when it is loaded anew. One that was
     /// asked before the plug-ins were ended is told by its window too, and that counts no
     /// more: others may be loaded by then.
-    fn turned(&mut self, of: &Editor, saved: Result<Option<PluginState>, HostError>) {
-        if self.opened.take_if(|(is, _)| is == of).is_none() {
+    fn turned(
+        &mut self,
+        of: &Editor,
+        saved: Result<Option<PluginState>, HostError>,
+        is_over: bool,
+    ) {
+        if (self.opened.as_ref()).is_none_or(|(is, _)| is != of) {
             return;
+        }
+        if is_over {
+            self.opened = None;
         }
         let strip = self.settings.strips.get_mut(&of.strip);
         let device = strip.and_then(|strip| strip.devices.get_mut(&of.device));
@@ -340,10 +354,18 @@ impl Server {
         let name = of.to_string();
         match (is, saved) {
             (Some(Values::Plugin(is)), Ok(Some(state))) => {
-                tracing::info!(%of, "its window was open, and what it is set to is kept");
-                *is = state;
-                self.kept.changed(&self.settings);
+                if is_over {
+                    tracing::info!(%of, "its window was open, and what it is set to is kept");
+                }
+                if *is != state {
+                    *is = state;
+                    self.kept.changed(&self.settings);
+                }
                 (self.status).send_if_modified(|status| status.unasked.remove(&name));
+            }
+            // A dialog may be open, and it is asked again.
+            (_, Err(error)) if !is_over => {
+                tracing::info!(%of, %error, "it does not say yet how it is set");
             }
             (_, Err(error)) => {
                 tracing::error!(%of, %error, "what was turned in its window is not known");
@@ -358,7 +380,7 @@ impl Server {
         if let Some((of, process)) = self.opened.clone() {
             let asked = of.clone();
             let saved = in_time(move || asked.save(process));
-            self.turned(&of, saved.unwrap_or(Err(HostError::Down)));
+            self.turned(&of, saved.unwrap_or(Err(HostError::Down)), true);
         }
     }
 
@@ -485,6 +507,11 @@ impl Server {
             tracing::info!(by = step.by, strip = change.strip, what = ?change.what, "set");
             match &change.what {
                 What::FaderDb(_) => self.ramps.end(&change.strip),
+                What::Muted(is_muted) => {
+                    if let Some(plugins) = &self.plugins {
+                        plugins.mute(&change.strip, *is_muted);
+                    }
+                }
                 // The sound passes over those that are plug-ins.
                 What::Device { id, set } => {
                     if let Some(plugins) = &self.plugins {
@@ -681,12 +708,13 @@ impl Server {
     /// The status first, here and in [`tell`](Self::tell): whoever hears something at a
     /// surface and looks there has to find it.
     fn look_at_plugins(&mut self) {
-        let mut past = BTreeSet::new();
+        let (mut past, mut unset) = (BTreeSet::new(), BTreeSet::new());
         let mut looks = Vec::new();
         for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
                 tracing::warn!(strip = look.strip, %event, "the plug-ins");
             }
+            unset.extend((look.unset.iter()).map(|unset| format!("{}: {unset}", look.strip)));
             let state = match look.state {
                 State::Runs => DeviceState::Runs,
                 State::Starts => DeviceState::Starts,
@@ -698,8 +726,13 @@ impl Server {
             looks.push((look.strip, look.devices, state));
         }
         self.status.send_if_modified(|status| {
-            let is_new = status.passed_by != past;
-            status.passed_by = past;
+            let now = (past, unset);
+            let before = (
+                std::mem::take(&mut status.passed_by),
+                std::mem::take(&mut status.unset),
+            );
+            let is_new = before != now;
+            (status.passed_by, status.unset) = now;
             is_new
         });
         for (strip, devices, state) in looks {
@@ -1334,10 +1367,10 @@ mod tests {
         let (mut server, eq) = loaded(&setup);
         let before = server.settings.clone();
         // Nobody opened it, and it has nothing to say.
-        server.turned(&eq, state(b"turned"));
+        server.turned(&eq, state(b"turned"), true);
         for saved in [Ok(None), state(&[0; 3])] {
             server.opened = Some((eq.clone(), 1));
-            server.turned(&eq, saved);
+            server.turned(&eq, saved, true);
             assert!(server.opened.is_none());
         }
         assert_eq!(server.settings, before);
@@ -1347,11 +1380,46 @@ mod tests {
 
         let (mut server, eq) = loaded(&setup);
         server.opened = Some((eq.clone(), 1));
-        server.turned(&eq, state(b"turned"));
+        server.turned(&eq, state(b"turned"), true);
         let after = server.settings.clone();
         let eq = &after.strips["voice"].devices["eq"];
         let wanted = Values::Plugin(PluginState(b"turned".to_vec()));
         assert_eq!((eq.on, &eq.values), (true, &wanted));
+        drop(server);
+        assert_eq!(loaded(&setup).0.settings, after);
+    }
+
+    #[test]
+    fn what_is_turned_is_kept_while_the_window_is_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_eq(folder.path(), Path::new("none"));
+        let (mut server, eq) = loaded(&setup);
+        server.opened = Some((eq.clone(), 1));
+        let (events, queue) = mpsc::channel();
+        let turn = |server: &mut Server, saved| {
+            let (of, is_over) = (eq.clone(), false);
+            events.send(Event::Turned { of, saved, is_over }).unwrap();
+            assert!(server.turn(&mut Child::Waits, &queue));
+            assert!(server.opened == Some((eq.clone(), 1)));
+            assert!(server.status.borrow().unasked.is_empty());
+            server.settings.strips["voice"].devices["eq"].values.clone()
+        };
+        for turned in [b"once", b"more"] {
+            let wanted = PluginState(turned.to_vec());
+            let is = turn(&mut server, Ok(Some(wanted.clone())));
+            assert_eq!(is, Values::Plugin(wanted));
+        }
+        // While a dialog is open nothing is lost yet.
+        for error in [HostError::Busy, HostError::Down] {
+            let is = turn(&mut server, Err(error));
+            assert_eq!(is, Values::Plugin(PluginState(b"more".to_vec())));
+        }
+        let after = server.settings.clone();
+        // It may be open still when the window is over.
+        server.turned(&eq, Err(HostError::Busy), true);
+        assert!(server.opened.is_none());
+        assert_eq!(server.status.borrow().unasked.len(), 1);
+        assert_eq!(server.settings, after);
         drop(server);
         assert_eq!(loaded(&setup).0.settings, after);
     }
@@ -1366,7 +1434,7 @@ mod tests {
         drop(server.doors());
         let new = editor(&server);
         server.opened = Some((new.clone(), 1));
-        server.turned(&old, Ok(Some(PluginState(b"old".to_vec()))));
+        server.turned(&old, Ok(Some(PluginState(b"old".to_vec()))), true);
         assert_eq!(server.settings, before);
         assert!(server.opened.as_ref().is_some_and(|(is, _)| *is == new));
         // Nor is one open that came up while they were ended.
@@ -1396,7 +1464,7 @@ mod tests {
         assert_eq!(unasked(&server), ["voice: eq".to_owned()].into());
         // Until it is known again.
         server.opened = Some((eq.clone(), 1));
-        server.turned(&eq, Ok(Some(PluginState(vec![1]))));
+        server.turned(&eq, Ok(Some(PluginState(vec![1]))), true);
         assert!(unasked(&server).is_empty());
 
         let status = server.status.subscribe();

@@ -46,6 +46,24 @@ const MORE: &str = r#"{ id = "more", plugin = "More", without_db = 0 }"#;
 const GATE: &str = r#"{ id = "gate", own = "gate" }"#;
 
 #[test]
+fn a_chain_knows_what_its_plug_ins_are_told_and_whether_the_strip_is_muted() {
+    let filter = FILTER.replace(" }", ", switch = \"Amount\", mute = \"Muted\" }");
+    let site = voice(&format!("{EQ}, {filter}, {GATE}, {MORE}"));
+    let mut settings = plain(&site);
+    for is_muted in [false, true] {
+        settings.strips.get_mut("voice").unwrap().muted = is_muted;
+        let chains = chains(&site, &settings, &[]);
+        assert!(chains.iter().all(|chain| chain.is_muted == is_muted));
+        let told = chains.iter().flat_map(|chain| &chain.plugins);
+        let told: Vec<_> = told
+            .map(|plugin| (plugin.switch.as_deref(), plugin.mute.as_deref()))
+            .collect();
+        let filter = (Some("Amount"), Some("Muted"));
+        assert_eq!(told, [(None, None), filter, (None, None)]);
+    }
+}
+
+#[test]
 fn plug_ins_that_follow_each_other_are_one_chain() {
     let site = voice(&format!("{EQ}, {FILTER}, {GATE}, {MORE}"));
     let settings = plain(&site);

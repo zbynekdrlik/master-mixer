@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use astack_core::{Adjust, Insert};
-use astack_dynamics::GlueAttack;
+use astack_dynamics::{GlueAttack, SumLimiterSettings};
 use mm_mix::{Level, Mixer};
 use mm_settings::{Change, DeviceSettings, PluginState, Values, What};
 use mm_site::{Site, Tap};
@@ -458,6 +458,7 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
           { id = "comp", own = "compressor" },
           { id = "glue", own = "glue" },
           { id = "bands", own = "multiband" },
+          { id = "limit", own = "limiter" },
         ]
 
         [[strip]]
@@ -507,6 +508,10 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
     // What comes in is a steady level, which is in the low band.
     (bands.low.above_db, bands.low.above_ratio) = (-30.0, -0.5);
     let bands = Values::Multiband(bands);
+    let limiter = Values::Limiter(SumLimiterSettings {
+        gain_db: 3.0,
+        ceiling_db: -12.0,
+    });
     let steps = [
         vec![of("voice", What::TrimDb(-6.0)), of("voice", What::Pan(0.5))],
         vec![of("voice", What::FaderDb(Some(-10.0)))],
@@ -518,6 +523,8 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         vec![of("voice", device("bands", true, bands.clone()))],
         vec![of("voice", device("glue", false, Values::Glue(glue)))],
         vec![of("voice", device("bands", false, bands))],
+        vec![of("voice", device("limit", true, limiter.clone()))],
+        vec![of("voice", device("limit", false, limiter))],
         // It is not the mixer's to change: whoever hosts the plug-in switches it.
         vec![of(
             "voice",
@@ -548,7 +555,7 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
             .zip(&wanted)
             .all(|(a, b)| (a.1 - b.1).abs() < 1e-6);
         assert!(is_same, "step {nth}: {now:?} and not {wanted:?}");
-        assert_eq!(now == last, nth == 10, "step {nth}: {now:?} after {last:?}");
+        assert_eq!(now == last, nth == 12, "step {nth}: {now:?} after {last:?}");
         last = now;
     }
 }

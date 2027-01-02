@@ -102,6 +102,16 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
         {
             problems.push(format!("{who}: it has no second input for its key"));
         }
+        match (&device.switch, &device.mute, &device.sort) {
+            (None, None, _) => {}
+            (.., Sort::Own(_)) => problems.push(format!(
+                "{who}: only a plug-in has settings for switch and mute"
+            )),
+            (switch, mute, _) if switch == mute => {
+                problems.push(format!("{who}: switch and mute are the same setting"));
+            }
+            _ => {}
+        }
         if !(LOWEST_DB..=0.0).contains(&device.without_db) {
             problems.push(format!("{who}: without_db goes from {LOWEST_DB} to 0"));
         }

@@ -400,6 +400,25 @@ fn what_a_failed_run_left_is_told() {
     assert!(stage.path("out/out-05.wav").exists());
 }
 
+/// The sound would be that of another filter.
+#[test]
+fn a_setting_that_the_plug_in_does_not_have_is_no_result() {
+    let stage = Stage::new(0.5, 1.0);
+    stage.wav("voice.wav", RATE, 1, &[0; 128]);
+    let plugin = "plugin = \"astack-testplug\"";
+    for (title, is_known) in [("Cut", true), ("Muted", false)] {
+        let told = format!("{plugin}, mute = \"{title}\"");
+        std::fs::write(stage.path("hall.toml"), HALL.replacen(plugin, &told, 1)).unwrap();
+        let output = stage.play(&["--in", "voice=voice.wav", title]);
+        assert_eq!(output.status.success(), is_known, "{title}");
+        assert_eq!(stage.path(title).exists(), is_known, "{title}");
+        if !is_known {
+            let error = said(&output);
+            assert!(error.contains("no setting Muted"), "{error}");
+        }
+    }
+}
+
 #[test]
 fn another_plug_in_in_the_file_is_told() {
     let stage = Stage::new(0.5, 1.0);

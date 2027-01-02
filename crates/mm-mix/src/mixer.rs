@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use astack_dynamics::{Compressor, Gate, Glue, Multiband};
+use astack_dynamics::{Compressor, Gate, Glue, Multiband, SumLimiter};
 use astack_graph::{Change, ChangeError, Control, DeviceId, Engine, Feed, OutputId, StripId};
 use mm_settings::{DeviceSettings, Values, What};
 
@@ -187,6 +187,7 @@ pub(crate) enum Handle {
     Gate(DeviceId<Gate>),
     Compressor(DeviceId<Compressor>),
     Glue(DeviceId<Glue>),
+    Limiter(DeviceId<SumLimiter>),
     Multiband(DeviceId<Multiband>),
 }
 
@@ -200,6 +201,9 @@ impl Handle {
                 change.set(device, compressor, set.on)
             }
             (Self::Glue(device), Values::Glue(glue)) => change.set(device, glue, set.on),
+            (Self::Limiter(device), Values::Limiter(limiter)) => {
+                change.set(device, limiter, set.on)
+            }
             (Self::Multiband(device), Values::Multiband(bands)) => {
                 change.set(device, bands, set.on)
             }
@@ -213,6 +217,7 @@ impl Handle {
             Self::Gate(device) => control.broken(device),
             Self::Compressor(device) => control.broken(device),
             Self::Glue(device) => control.broken(device),
+            Self::Limiter(device) => control.broken(device),
             Self::Multiband(device) => control.broken(device),
         }
     }

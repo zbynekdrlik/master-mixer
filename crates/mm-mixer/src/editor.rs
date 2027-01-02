@@ -21,6 +21,9 @@ use crate::server::Event;
 /// So long a window stays when nobody says that it is still wanted.
 const STAYS: Duration = Duration::from_secs(10);
 
+/// So often its plug-in is asked how it is set, so that a crash loses no more than that.
+const ASKS: Duration = Duration::from_secs(5);
+
 /// Which plug-in.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,11 +109,16 @@ impl Windows {
         };
         let to = events.clone();
         // What somebody turned in it only the plug-in knows.
-        let over = move |of: &Editor, window: &Window| {
+        let ask = move |of: &Editor, window: &Window, is_over| {
             let saved = of.save(window.process);
-            let _ = to.send(Event::Turned(of.clone(), saved));
+            let of = of.clone();
+            let _ = to.send(Event::Turned { of, saved, is_over });
         };
-        std::thread::spawn(move || attend(&asked, STAYS, open, Editor::close, look, over));
+        let times = Times {
+            stays: STAYS,
+            asks: ASKS,
+        };
+        std::thread::spawn(move || attend(&asked, times, open, Editor::close, look, ask));
         Self { events, asks }
     }
 
@@ -136,7 +144,7 @@ impl Windows {
 }
 
 /// How a window is on the desktop. The plug-in is not asked: it does not answer while it
-/// has a dialog open, and would be ended for that.
+/// has a dialog open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Is {
     There,
@@ -160,23 +168,33 @@ struct Opened<T> {
     window: Window,
     /// It is closed then.
     until: Instant,
+    /// Its plug-in is asked then.
+    next: Instant,
+}
+
+/// How long a window stays when nobody wants it, and how often its plug-in is asked.
+#[derive(Clone, Copy)]
+struct Times {
+    stays: Duration,
+    asks: Duration,
 }
 
 /// Does what is asked, one after the other, so that there are never two windows. One that
-/// nobody wanted for so long is closed. `over` is called when a window is there no more,
-/// also when somebody closed it at the computer.
+/// nobody wanted for so long is closed. `ask` is called again and again while a window is
+/// open, and with `true` when it is there no more, also when somebody closed it at the
+/// computer.
 fn attend<T: PartialEq + Display>(
     asks: &Receiver<Ask<T>>,
-    stays: Duration,
+    times: Times,
     open: impl Fn(&T) -> Result<Window, HostError>,
     close: impl Fn(&T) -> Result<(), HostError>,
     look: impl Fn(&Window) -> Is,
-    over: impl Fn(&T, &Window),
+    ask: impl Fn(&T, &Window, bool),
 ) {
     let end = |Opened { of, window, .. }: &Opened<T>, why| {
         // When it is gone, its plug-ins may just be loading, and would answer only then.
         if look(window) == Is::Gone {
-            over(of, window);
+            ask(of, window, true);
             return Ok(());
         }
         let closed = close(of);
@@ -184,20 +202,28 @@ fn attend<T: PartialEq + Display>(
             Ok(()) => tracing::info!(%of, why, "the window of a plug-in is closed"),
             Err(error) => tracing::warn!(%of, why, %error, "no window is closed"),
         }
-        over(of, window);
+        ask(of, window, true);
         closed
     };
     let mut opened: Option<Opened<T>> = None;
     loop {
         let next = match &opened {
-            Some(is) => asks.recv_timeout(is.until.saturating_duration_since(Instant::now())),
+            Some(is) => {
+                let time = is.until.min(is.next);
+                asks.recv_timeout(time.saturating_duration_since(Instant::now()))
+            }
             None => asks.recv().map_err(RecvTimeoutError::from),
         };
         let Ask { of, want, answer } = match next {
             Ok(ask) => ask,
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(last) = opened.take() {
+                if let Some(last) = opened.take_if(|is| is.until <= Instant::now()) {
                     drop(end(&last, "nobody wants it any more"));
+                } else if let Some(is) = opened.take() {
+                    let is_over = look(&is.window) == Is::Gone;
+                    ask(&is.of, &is.window, is_over);
+                    let next = Instant::now() + times.asks;
+                    opened = (!is_over).then_some(Opened { next, ..is });
                 }
                 continue;
             }
@@ -211,7 +237,7 @@ fn attend<T: PartialEq + Display>(
         let same = opened.take_if(|is| is.of == of);
         let same = match same.map(|same| (look(&same.window), same)) {
             Some((Is::Gone, same)) => {
-                over(&same.of, &same.window);
+                ask(&same.of, &same.window, true);
                 None
             }
             same => same,
@@ -219,7 +245,7 @@ fn attend<T: PartialEq + Display>(
         let shown = match (want, same) {
             (Want::Open, Some((Is::There, same))) | (Want::Keep, Some((_, same))) => {
                 let shown = same.window.into();
-                let until = Instant::now() + stays;
+                let until = Instant::now() + times.stays;
                 opened = Some(Opened { until, ..same });
                 Ok(Some(shown))
             }
@@ -234,8 +260,14 @@ fn attend<T: PartialEq + Display>(
                 match open(&of) {
                     Ok(window) => {
                         tracing::info!(%of, ?window, "the window of a plug-in is opened");
-                        let until = Instant::now() + stays;
-                        opened = Some(Opened { of, window, until });
+                        let now = Instant::now();
+                        let (until, next) = (now + times.stays, now + times.asks);
+                        opened = Some(Opened {
+                            of,
+                            window,
+                            until,
+                            next,
+                        });
                         Ok(Some(window.into()))
                     }
                     Err(error) => {
@@ -276,7 +308,8 @@ mod tests {
     }
 
     impl Surface {
-        fn new(stays: Duration) -> Self {
+        fn new(stays: Duration, asks: Duration) -> Self {
+            let times = Times { stays, asks };
             let (asks, asked) = mpsc::channel();
             let desktop = Arc::<Mutex<Desktop>>::default();
             let there = Arc::clone(&desktop);
@@ -311,8 +344,11 @@ mod tests {
                 }
             };
             let there = Arc::clone(&desktop);
-            let over = move |of: &u64, _: &Window| there.lock().unwrap().asked.push((*of, "over"));
-            std::thread::spawn(move || attend(&asked, stays, open, close, look, over));
+            let ask = move |of: &u64, _: &Window, is_over| {
+                let what = if is_over { "over" } else { "ask" };
+                there.lock().unwrap().asked.push((*of, what));
+            };
+            std::thread::spawn(move || attend(&asked, times, open, close, look, ask));
             Self { asks, desktop }
         }
 
@@ -342,7 +378,7 @@ mod tests {
 
     #[test]
     fn one_window_is_open_at_a_time() {
-        let surface = Surface::new(LONG);
+        let surface = Surface::new(LONG, LONG);
         let closed = Err(NoWindow::Closed.to_string());
         assert_eq!(surface.ask(1, Want::Keep), closed);
         assert_eq!(surface.ask(1, Want::Close), Ok(0));
@@ -376,7 +412,7 @@ mod tests {
 
     #[test]
     fn one_that_is_gone_is_only_asked_how_it_is_set() {
-        let surface = Surface::new(LONG);
+        let surface = Surface::new(LONG, LONG);
         let closed = Err(NoWindow::Closed.to_string());
         for (want, told, asked) in [
             (Want::Keep, closed.clone(), vec![(1, "over")]),
@@ -397,7 +433,7 @@ mod tests {
 
     #[test]
     fn nothing_is_opened_for_somebody_who_is_gone() {
-        let surface = Surface::new(LONG);
+        let surface = Surface::new(LONG, LONG);
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
         let (answer, _) = oneshot::channel();
         let (of, want) = (2, Want::Open);
@@ -409,7 +445,8 @@ mod tests {
     #[test]
     fn a_window_that_nobody_wants_any_more_is_closed() {
         let stays = Duration::from_secs(3);
-        let surface = Surface::new(stays);
+        // It does not stay longer because the plug-in is asked.
+        let surface = Surface::new(stays, stays / 10);
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
         let opened = Instant::now();
         while opened.elapsed() < stays + stays / 4 {
@@ -423,13 +460,49 @@ mod tests {
             std::thread::sleep(stays / 100);
         }
         assert!(last.elapsed() >= stays, "{:?}", last.elapsed());
-        assert_eq!(surface.asked(), [(1, "open"), (1, "close"), (1, "over")]);
+        let mut asked = surface.asked();
+        asked.retain(|(_, what)| *what != "ask");
+        assert_eq!(asked, [(1, "open"), (1, "close"), (1, "over")]);
+        assert!(surface.ask(1, Want::Keep).is_err());
+    }
+
+    #[test]
+    fn a_plug_in_is_asked_again_and_again_while_its_window_is_open() {
+        let often = Duration::from_millis(50);
+        let surface = Surface::new(LONG, often);
+        let opened = Instant::now();
+        assert_eq!(surface.ask(1, Want::Open), Ok(1));
+        let until = |wanted: &[(u64, &str)]| {
+            let mut all = Vec::new();
+            while !all.ends_with(wanted) {
+                assert!(opened.elapsed() < LONG, "{all:?}");
+                // Those who want it do not keep it from that.
+                let _ = surface.ask(1, Want::Keep);
+                all.extend(surface.asked());
+                std::thread::sleep(often / 10);
+            }
+        };
+        until(&[(1, "ask"); 3]);
+        assert!(opened.elapsed() >= 3 * often, "{:?}", opened.elapsed());
+        surface.desktop.lock().unwrap().is_minimised = true;
+        until(&[(1, "ask"); 2]);
+        // Somebody closes it, and nobody says anything.
+        surface.clear();
+        let closed = Instant::now();
+        let mut all = Vec::new();
+        while !all.ends_with(&[(1, "over")]) {
+            assert!(closed.elapsed() < LONG, "{all:?}");
+            all.extend(surface.asked());
+            std::thread::sleep(often / 10);
+        }
+        std::thread::sleep(3 * often);
+        assert_eq!(surface.asked(), []);
         assert!(surface.ask(1, Want::Keep).is_err());
     }
 
     #[test]
     fn whoever_opens_one_that_is_minimised_gets_it_back() {
-        let surface = Surface::new(LONG);
+        let surface = Surface::new(LONG, LONG);
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
         surface.desktop.lock().unwrap().is_minimised = true;
         surface.asked();

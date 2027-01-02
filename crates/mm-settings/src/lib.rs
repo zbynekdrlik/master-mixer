@@ -10,7 +10,9 @@ mod state;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
-use astack_dynamics::{CompressorSettings, GateSettings, GlueSettings, MultibandSettings};
+use astack_dynamics::{
+    CompressorSettings, GateSettings, GlueSettings, MultibandSettings, SumLimiterSettings,
+};
 use mm_site::{Own, Site, Sort, Strip};
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +56,7 @@ pub enum Values {
     Gate(GateSettings),
     Compressor(CompressorSettings),
     Glue(GlueSettings),
+    Limiter(SumLimiterSettings),
     /// Much larger than the others.
     Multiband(Box<MultibandSettings>),
     Plugin(PluginState),
@@ -147,6 +150,7 @@ impl Values {
             Self::Gate(gate) => gate.check().err().map(|error| error.to_string()),
             Self::Compressor(compressor) => compressor.check().err().map(|error| error.to_string()),
             Self::Glue(glue) => glue.check().err().map(|error| error.to_string()),
+            Self::Limiter(limiter) => limiter.check().err().map(|error| error.to_string()),
             Self::Multiband(bands) => bands.check().err().map(|error| error.to_string()),
             // It would begin as it came from the shop.
             Self::Plugin(state) => {
@@ -162,6 +166,7 @@ impl Values {
                 | (Self::Gate(_), Sort::Own(Own::Gate))
                 | (Self::Compressor(_), Sort::Own(Own::Compressor))
                 | (Self::Glue(_), Sort::Own(Own::Glue))
+                | (Self::Limiter(_), Sort::Own(Own::Limiter))
                 | (Self::Multiband(_), Sort::Own(Own::Multiband))
                 | (Self::Plugin(_), Sort::Plugin(_))
         )

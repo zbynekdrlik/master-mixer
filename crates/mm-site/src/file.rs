@@ -49,6 +49,8 @@ struct DeviceLine {
     plugin: Option<String>,
     key: Option<Tap>,
     without_db: Option<f64>,
+    switch: Option<String>,
+    mute: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +147,8 @@ impl StripLines {
                 sort,
                 key: line.key,
                 without_db: line.without_db.unwrap_or(0.0),
+                switch: line.switch,
+                mute: line.mute,
             });
         }
         Strip {

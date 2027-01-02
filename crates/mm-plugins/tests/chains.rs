@@ -31,6 +31,8 @@ fn main() -> ExitCode {
     sound_goes_through_and_is_counted();
     every_strip_has_its_own_chain();
     each_plug_in_is_switched_by_itself();
+    one_hears_of_its_switch_and_of_the_mute();
+    a_setting_that_a_plug_in_does_not_have_is_told();
     #[cfg(unix)]
     one_that_hangs_holds_nobody_up();
     a_chain_that_is_off_harms_nothing();
@@ -59,12 +61,15 @@ fn chain(name: &str) -> Chain {
             .to_state(),
         ),
         on: true,
+        switch: None,
+        mute: None,
     };
     Chain {
         strip: "voice".to_owned(),
         plugins: vec![plugin("filter", 0.5), plugin("eq", 0.25)],
         key: None,
         without_db: -20.0,
+        is_muted: false,
     }
 }
 
@@ -219,6 +224,139 @@ fn each_plug_in_is_switched_by_itself() {
     drop(plugins);
     let heard = play(Duration::from_millis(50));
     assert!(is(heard, [0.08, 0.8]), "{heard:?}");
+}
+
+/// Each of two plug-ins has its cut, which takes all away: the first one for its switch, and
+/// the second one for the mute.
+fn one_hears_of_its_switch_and_of_the_mute() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let files = [("astack-testplug".to_owned(), file)];
+    let chain = |on: [bool; 2], is_muted| {
+        let mut chain = chain("astack-testplug");
+        for (plugin, on) in chain.plugins.iter_mut().zip(on) {
+            plugin.on = on;
+        }
+        chain.plugins[0].switch = Some("Cut".to_owned());
+        chain.plugins[1].mute = Some("Cut".to_owned());
+        [Chain { is_muted, ..chain }]
+    };
+    for (on, is_muted, wanted) in [
+        ([true, true], false, 0.0),
+        ([false, true], false, 0.2),
+        ([false, true], true, 0.0),
+        ([false, false], true, 0.8),
+    ] {
+        let chains = chain(on, is_muted);
+        let plugins = running(&chains, &files).unwrap();
+        let mut inside = enter(&chains, &plugins.doors()).unwrap();
+        // From the beginning, and not only after a while: before, nothing has come through yet.
+        for nth in 0..100 {
+            let heard = through(&mut inside[0], 0.8);
+            let is = (heard - wanted).abs() < 1e-6;
+            assert!(
+                is || nth < 50 && heard == 0.0,
+                "{on:?} {is_muted} {nth} {heard}"
+            );
+        }
+    }
+
+    let chains = chain([true, true], false);
+    let mut plugins = running(&chains, &files).unwrap();
+    let mut inside = enter(&chains, &plugins.doors()).unwrap();
+    until(&mut inside[0], 0.0);
+    assert!(plugins.switch("voice", "filter", false));
+    until(&mut inside[0], 0.2);
+    plugins.mute("voice", true);
+    until(&mut inside[0], 0.0);
+    plugins.mute("band", false);
+    // It is another process then, and is told all the same.
+    let process = process_of(&mut plugins, |event| match event {
+        Event::Started { process, .. } => Some(*process),
+        _ => None,
+    });
+    through(&mut inside[0], CRASH);
+    let next = process_of(&mut plugins, |event| match event {
+        Event::Back { process } => Some(*process),
+        _ => None,
+    });
+    assert_ne!(process, next);
+    until(&mut inside[0], 0.0);
+    plugins.mute("voice", false);
+    until(&mut inside[0], 0.2);
+    // That it is off it was told too, and not only passed by.
+    let filter = plugins.editor("voice", "filter").unwrap();
+    // It is passed by first, and told after that.
+    let until_cut = |wanted: f64| {
+        let end = Instant::now() + LONG;
+        loop {
+            let state = filter.save(next).unwrap().unwrap();
+            let cut = Settings::from_state(&state.0).unwrap().cut;
+            if cut == wanted {
+                return;
+            }
+            assert!(Instant::now() < end, "{cut}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    until_cut(0.0);
+    assert!(plugins.switch("voice", "filter", true));
+    until(&mut inside[0], 0.0);
+    until_cut(1.0);
+    assert!(plugins.look().all(|look| look.unset.is_empty()));
+    assert!(plugins.switch("voice", "filter", false));
+    until(&mut inside[0], 0.2);
+    until_cut(0.0);
+}
+
+/// The process that one of the events tells of.
+fn process_of(plugins: &mut Plugins, is: impl Fn(&Event) -> Option<u32>) -> u32 {
+    let end = Instant::now() + LONG;
+    loop {
+        let told = plugins
+            .look()
+            .find_map(|look| look.events.iter().find_map(&is));
+        if let Some(process) = told {
+            return process;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// It is passed by all the same when it is off.
+fn a_setting_that_a_plug_in_does_not_have_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let files = [("astack-testplug".to_owned(), file)];
+    let mut chains = [chain("astack-testplug")];
+    let filter = &mut chains[0].plugins[0];
+    filter.on = false;
+    (filter.switch, filter.mute) = (Some("Amount".to_owned()), Some("Cut".to_owned()));
+    let mut plugins = running(&chains, &files).unwrap();
+    let mut inside = enter(&chains, &plugins.doors()).unwrap();
+    until(&mut inside[0], 0.2);
+    let end = Instant::now() + LONG;
+    let unset = loop {
+        let look = plugins.look().next().unwrap();
+        assert_eq!(look.state, State::Runs);
+        if let [unset] = look.unset {
+            break unset.clone();
+        }
+        assert!(look.unset.is_empty() && Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        unset.starts_with("Amount of astack-testplug ") && unset.contains("no setting Amount"),
+        "{unset}"
+    );
+    // It stays known, also to whoever asks only at the end.
+    assert!(plugins.look().all(|look| look.unset.len() == 1));
+    let problems = plugins.problems(0);
+    assert!(
+        matches!(&problems[..], [.., last] if last.ends_with(&unset)),
+        "{problems:?}"
+    );
 }
 
 /// Plays a block of this value through a chain, and gives its last sample.

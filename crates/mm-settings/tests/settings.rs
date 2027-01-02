@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use astack_dynamics::{
     BandSettings, CompressorSettings, GateSettings, GlueAttack, GlueRelease, GlueSettings,
-    MultibandSettings,
+    MultibandSettings, SumLimiterSettings,
 };
 use mm_settings::{Change, DeviceSettings, PluginState, Settings, StripSettings, Values, What};
 use mm_site::Site;
@@ -32,6 +32,7 @@ fn site() -> Site {
           { id = "comp", own = "compressor" },
           { id = "glue", own = "glue" },
           { id = "bands", own = "multiband" },
+          { id = "limit", own = "limiter" },
           { id = "level", own = "gain" },
         ]
         "#,
@@ -85,12 +86,17 @@ fn voice() -> StripSettings {
         high: band(-25.0),
         gain_db: -5.0,
     };
+    let limiter = SumLimiterSettings {
+        gain_db: 4.0,
+        ceiling_db: -0.5,
+    };
     let values = [
         ("eq", Values::Plugin(PluginState(vec![0, 1, 254]))),
         ("gate", Values::Gate(gate)),
         ("comp", Values::Compressor(compressor)),
         ("glue", Values::Glue(glue)),
         ("bands", Values::Multiband(Box::new(bands))),
+        ("limit", Values::Limiter(limiter)),
         ("level", Values::GainDb(-6.0)),
     ];
     StripSettings {
@@ -139,7 +145,7 @@ fn the_files_are_as_they_were_written() {
             "below_ratio": 0.0, "attack_ms": 20.0, "release_ms": 200.0, "gain_db": 1.0,
         })
     };
-    // These two since 0.3.3, the others since 0.3.0.
+    // These two since 0.3.3, the limiter since 0.3.4, the others since 0.3.0.
     let bands = serde_json::json!({
         "low_hz": 200.0, "high_hz": 2500.0, "low": band(-12.0), "mid": band(-16.0),
         "high": band(-25.0), "gain_db": -5.0,
@@ -165,6 +171,7 @@ fn the_files_are_as_they_were_written() {
             "gate": {"on": true, "values": {"gate": gate}},
             "glue": {"on": true, "values": {"glue": glue}},
             "level": {"on": true, "values": {"gain-db": -6.0}},
+            "limit": {"on": true, "values": {"limiter": {"gain_db": 4.0, "ceiling_db": -0.5}}},
         },
     }}});
     let settings = settings(voice());
@@ -175,6 +182,7 @@ fn the_files_are_as_they_were_written() {
             | Values::Gate(_)
             | Values::Compressor(_)
             | Values::Glue(_)
+            | Values::Limiter(_)
             | Values::Multiband(_)
             | Values::Plugin(_) => {}
         }
@@ -262,6 +270,7 @@ fn a_device_out_of_range_is_told_with_its_name() {
                 Values::Gate(gate) => gate.attack_ms = 0.0,
                 Values::Compressor(compressor) => compressor.ratio = 0.5,
                 Values::Glue(glue) => glue.threshold_db = 1.0,
+                Values::Limiter(limiter) => limiter.ceiling_db = 1.0,
                 Values::Multiband(bands) => bands.mid.above_ratio = 0.5,
                 Values::GainDb(db) => *db = -36.0,
                 Values::Plugin(_) => assert_eq!(id, "eq"),
@@ -274,6 +283,7 @@ fn a_device_out_of_range_is_told_with_its_name() {
         "gate: an attack",
         "glue: a threshold",
         "level: a gain of -36 dB",
+        "limit: a ceiling",
     ];
     assert_eq!(told.len(), wanted.len(), "{told:?}");
     // By their names, as what is beyond is told without a set-up file.
@@ -310,7 +320,7 @@ fn what_is_missing_or_too_much_is_told() {
 
 #[test]
 fn settings_of_another_sort_of_device_are_told() {
-    for device in ["gate", "glue", "bands"] {
+    for device in ["gate", "glue", "bands", "limit"] {
         let told = problems(|voice| {
             let level = voice.devices["level"].clone();
             voice.devices.insert(device.to_owned(), level);
