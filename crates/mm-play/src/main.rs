@@ -45,7 +45,8 @@ struct Args {
     /// Where a plug-in is installed, by the name it has in the set-up file
     #[arg(long = "plugin", value_name = "NAME=FILE", value_parser = pair)]
     plugins: Vec<(String, PathBuf)>,
-    /// The sound of a strip: a WAV file with as many channels as it has
+    /// The sound of a strip: a WAV file with as many channels as it has, or with two that
+    /// are the same
     #[arg(long = "in", value_name = "STRIP=FILE", value_parser = pair, required = true)]
     inputs: Vec<(String, PathBuf)>,
     /// Writes the sound of this place too, as voice@after-fader
