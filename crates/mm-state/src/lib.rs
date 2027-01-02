@@ -3,6 +3,7 @@
 //! Its page and its icon are programs of their own, the page one in a browser, so there is nothing
 //! else in here.
 
+pub mod because;
 pub mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +73,7 @@ pub struct Status {
     pub on: bool,
     /// It is heard.
     pub plays: bool,
-    /// Why not.
+    /// Why not: one of [`because`], or what the card says.
     pub because: Option<String>,
     /// The strips with plug-ins that are not heard just now, each at the level that the
     /// set-up file has for that. What happened is told with the plug-ins.
@@ -124,4 +125,19 @@ pub struct Counts {
     pub resets: u64,
     /// What made sound that is none, and in how many blocks.
     pub broken: BTreeMap<String, u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_has_its_number_and_a_mistake_is_the_server_s() {
+        let now = Now {
+            rev: 7,
+            status: words::tests::plays_well(),
+        };
+        assert_eq!(now.rev(), 7);
+        assert_eq!(Why::Unknown.status(), 500);
+    }
 }

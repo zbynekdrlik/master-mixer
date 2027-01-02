@@ -9,9 +9,9 @@ pub enum Light {
     Green,
     /// It plays, and something is not as it should be.
     Yellow,
-    /// It is switched on and not heard.
+    /// It should be heard and is not, or keeps the card from Ableton.
     Red,
-    /// It is switched off, or does not answer.
+    /// It is switched off.
     Grey,
 }
 
@@ -32,26 +32,74 @@ pub struct View {
     pub line: String,
 }
 
-/// What is shown for `status`; `None` when the mixer does not answer.
-#[must_use]
-pub fn view(status: Option<&Status>) -> View {
-    let Some(status) = status else {
-        return View {
-            light: Light::Grey,
-            line: "master-mixer: neodpovedá".into(),
+/// What the menu offers to switch. What it means is in a line of its own behind it: one click too
+/// many must not silence the hall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switch {
+    pub words: &'static str,
+    pub sure: &'static str,
+    pub on: bool,
+}
+
+/// What is known of the mixer. One that is gone while it should play is silence in the hall, and
+/// must not look like one that is switched off.
+#[derive(Debug, Default)]
+pub struct Watch {
+    was_on: bool,
+}
+
+impl Watch {
+    /// What is shown for `status`; `None` when the mixer does not answer.
+    pub fn view(&mut self, status: Option<&Status>) -> View {
+        let Some(status) = status else {
+            return if self.was_on {
+                View {
+                    light: Light::Red,
+                    line: "master-mixer: neodpovedá, a bol zapnutý".into(),
+                }
+            } else {
+                View {
+                    light: Light::Grey,
+                    line: "master-mixer: neodpovedá".into(),
+                }
+            };
         };
-    };
-    let how = How::of(status);
-    let is_well = wrong(status).is_empty();
-    let light = match how {
-        How::Plays if is_well => Light::Green,
-        How::Plays => Light::Yellow,
-        How::Silent => Light::Red,
-        How::Off => Light::Grey,
-    };
-    let more = if is_well { "" } else { ", pozri stránku" };
-    let line = format!("master-mixer {}: {}{more}", status.version, how.short());
-    View { light, line }
+        self.was_on = status.on;
+        let how = How::of(status);
+        let is_well = wrong(status).is_empty();
+        let light = match how {
+            How::Plays if is_well => Light::Green,
+            How::Plays => Light::Yellow,
+            How::Silent | How::Stuck => Light::Red,
+            How::Ends | How::Off => Light::Grey,
+        };
+        let more = if is_well { "" } else { ", pozri stránku" };
+        let line = format!("master-mixer {}: {}{more}", status.version, how.short());
+        View { light, line }
+    }
+}
+
+/// Nothing while it does not answer, or is at it already.
+#[must_use]
+pub fn switch(status: Option<&Status>) -> Option<Switch> {
+    Some(match How::of(status?) {
+        How::Plays | How::Silent => Switch {
+            words: "Vypnúť mixer",
+            sure: "Áno, hala stíchne",
+            on: false,
+        },
+        How::Off => Switch {
+            words: "Zapnúť mixer",
+            sure: "Áno, master Ableton je zatvorený",
+            on: true,
+        },
+        How::Stuck => Switch {
+            words: "Vypnúť mixer znova",
+            sure: "Áno, uvoľniť zvukovú kartu",
+            on: false,
+        },
+        How::Ends => return None,
+    })
 }
 
 /// The icon is as wide and high as this.
@@ -71,6 +119,8 @@ pub fn picture(light: Light, x: u32, y: u32) -> Option<[u8; 3]> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use mm_state::because;
+
     use super::*;
 
     fn status(on: bool, plays: bool, crashes: u64) -> Status {
@@ -78,7 +128,7 @@ mod tests {
             version: "1.2.3".into(),
             on,
             plays,
-            because: None,
+            because: (!on && !plays).then(|| because::OFF.into()),
             passed_by: BTreeSet::new(),
             unasked: BTreeSet::new(),
             unset: BTreeSet::new(),
@@ -91,19 +141,48 @@ mod tests {
 
     #[test]
     fn the_light_and_the_line_say_how_it_is() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.view(None).light, Light::Grey);
         for (is, light, line) in [
             ((true, true, 0), Light::Green, "hrá"),
             ((true, true, 1), Light::Yellow, "hrá, pozri stránku"),
             ((true, false, 0), Light::Red, "nehrá"),
             ((true, false, 1), Light::Red, "nehrá, pozri stránku"),
+            ((false, true, 0), Light::Grey, "vypína sa"),
             ((false, false, 0), Light::Grey, "vypnutý"),
         ] {
             let (on, plays, crashes) = is;
             let line = format!("master-mixer 1.2.3: {line}");
-            let shown = view(Some(&status(on, plays, crashes)));
+            let shown = watch.view(Some(&status(on, plays, crashes)));
             assert_eq!(shown, View { light, line }, "{is:?}");
+            // Gone while it is off is nothing for the hall.
+            let light = if on { Light::Red } else { Light::Grey };
+            assert_eq!(watch.view(None).light, light, "{is:?}");
         }
-        assert_eq!(view(None).light, Light::Grey);
+        let mut stuck = status(false, false, 0);
+        stuck.because = Some(because::STUCK.into());
+        assert_eq!(watch.view(Some(&stuck)).light, Light::Red);
+    }
+
+    #[test]
+    fn what_is_offered_to_switch_is_what_it_says() {
+        let offered = |on, plays, why: Option<&str>| {
+            let because = why.map(str::to_owned);
+            let status = Status {
+                because,
+                ..status(on, plays, 0)
+            };
+            switch(Some(&status)).map(|switch| (switch.words, switch.sure, switch.on))
+        };
+        let off = Some(("Vypnúť mixer", "Áno, hala stíchne", false));
+        assert_eq!(offered(true, true, None), off);
+        assert_eq!(offered(true, false, Some("no card")), off);
+        let on = ("Zapnúť mixer", "Áno, master Ableton je zatvorený", true);
+        assert_eq!(offered(false, false, Some(because::OFF)), Some(on));
+        let again = offered(false, false, Some(because::STUCK));
+        assert!(again.is_some_and(|(words, _, on)| words.contains("znova") && !on));
+        assert_eq!(offered(false, true, None), None);
+        assert_eq!(switch(None), None);
     }
 
     #[test]

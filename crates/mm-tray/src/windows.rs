@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use mm_state::Status;
-use mm_tray::{FILE, Place, SIZE, picture, view};
+use mm_tray::{FILE, Place, SIZE, Watch, picture, switch};
 use wstack_tray::{Ended, Line, Picture, Shown, Tray, ask, copy, end, open, own_address};
 
 /// The mixer's icon in the taskbar
@@ -48,8 +48,10 @@ pub fn main() -> ExitCode {
 fn run(root: &Path) -> Result<Ended, Box<dyn Error>> {
     let place = Place::parse(&std::fs::read_to_string(root.join(FILE))?)?;
     let status = place.status();
-    let ended = Tray::new(NAME, shown(None)).click(Do::Open).run(
-        move || shown(ask(&status).ok().as_ref()),
+    let mut watch = Watch::default();
+    let first = shown(&mut watch, None);
+    let ended = Tray::new(NAME, first).click(Do::Open).run(
+        move || shown(&mut watch, ask(&status).ok().as_ref()),
         move |what| {
             match what {
                 Do::Open => open(&place.here()),
@@ -75,21 +77,13 @@ enum Do {
     End,
 }
 
-fn shown(status: Option<&Status>) -> Shown<Do> {
-    let now = view(status);
-    // In a menu of its own: one click too many must not silence the hall.
-    let switch = match status.map(|status| status.on) {
-        Some(true) => Line::More(
-            "Vypnúť mixer".into(),
-            vec![Line::Does("Áno, hala stíchne".into(), Do::Switch(false))],
-        ),
-        Some(false) => Line::More(
-            "Zapnúť mixer".into(),
-            vec![Line::Does(
-                "Áno, master Ableton je zatvorený".into(),
-                Do::Switch(true),
-            )],
-        ),
+fn shown(watch: &mut Watch, status: Option<&Status>) -> Shown<Do> {
+    let now = watch.view(status);
+    let switch = match switch(status) {
+        Some(switch) => {
+            let sure = Line::Does(switch.sure.into(), Do::Switch(switch.on));
+            Line::More(switch.words.into(), vec![sure])
+        }
         None => Line::Text("Zapnúť ani vypnúť sa teraz nedá".into()),
     };
     Shown {
@@ -102,7 +96,7 @@ fn shown(status: Option<&Status>) -> Shown<Do> {
             Line::Does("Skopírovať jej adresu".into(), Do::Copy),
             switch,
             Line::Gap,
-            Line::Does("Skryť ikonu (mixer hrá ďalej)".into(), Do::End),
+            Line::Does("Skryť ikonu (mixer beží ďalej)".into(), Do::End),
         ],
     }
 }

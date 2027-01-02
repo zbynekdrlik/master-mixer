@@ -1,23 +1,32 @@
 //! What the page and the icon in the taskbar say of a state.
 
-use crate::Status;
+use std::borrow::Cow;
+
+use crate::{Status, because};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
     Plays,
-    /// Somebody switched it off.
-    Off,
     /// It is switched on and not heard.
     Silent,
+    /// It was switched off, and its sound takes some seconds to end.
+    Ends,
+    Off,
+    /// It is switched off, and its sound did not end.
+    Stuck,
 }
 
 impl How {
     #[must_use]
     pub fn of(status: &Status) -> Self {
         match (status.on, status.plays) {
-            (false, _) => Self::Off,
             (true, true) => Self::Plays,
             (true, false) => Self::Silent,
+            (false, _) => match status.because.as_deref() {
+                Some(because::OFF) => Self::Off,
+                Some(because::STUCK) => Self::Stuck,
+                _ => Self::Ends,
+            },
         }
     }
 
@@ -25,30 +34,46 @@ impl How {
     pub fn short(self) -> &'static str {
         match self {
             Self::Plays => "hrá",
-            Self::Off => "vypnutý",
             Self::Silent => "nehrá",
+            Self::Ends => "vypína sa",
+            Self::Off => "vypnutý",
+            Self::Stuck => "vypnutý, ale zvuková karta nemusí byť voľná",
         }
     }
 }
 
 /// What is heard, or why nothing is.
 #[must_use]
-pub fn meaning(status: &Status) -> String {
-    match (How::of(status), &status.because) {
-        (How::Plays, _) => "Zvuk do haly ide cez tento mixer.".into(),
-        (How::Off, _) => "Zvuk do haly cez tento mixer nejde.".into(),
-        (How::Silent, Some(why)) => format!("Je zapnutý, ale nič z neho nepočuť: {why}"),
-        (How::Silent, None) => "Je zapnutý, ale nič z neho nepočuť.".into(),
-    }
+pub fn meaning(status: &Status) -> Cow<'static, str> {
+    let known = match How::of(status) {
+        How::Plays => "Zvuk do haly ide cez tento mixer.",
+        How::Ends => "Ešte pár sekúnd ho môže byť počuť. Ableton zapni, až keď bude vypnutý.",
+        How::Off => "Zvuk do haly cez tento mixer nejde.",
+        How::Stuck => {
+            "Jeho zvuk sa neukončil a môže držať zvukovú kartu, takže by ju Ableton nedostal. \
+             Vypni ho znova cez ikonu vedľa hodín."
+        }
+        How::Silent => match status.because.as_deref() {
+            Some(because::STARTS) => "Zapína sa, o chvíľu začne hrať.",
+            Some(because::LOADS) => "Načítava pluginy, potom začne hrať.",
+            Some(because::OPENS) => "Otvára zvukovú kartu, potom začne hrať.",
+            Some(because::AGAIN) => "Zvuk spadol a práve sa spúšťa znova.",
+            Some(why) => return format!("Je zapnutý, ale nič z neho nepočuť. Hlási: {why}").into(),
+            None => "Je zapnutý, ale nič z neho nepočuť.",
+        },
+    };
+    known.into()
 }
 
 /// What is not as it should be, each with what it means for the hall.
 #[must_use]
 pub fn wrong(status: &Status) -> Vec<String> {
     let mut all = Vec::new();
-    for strip in &status.passed_by {
+    // Until it plays nothing is heard of the others either.
+    for strip in status.passed_by.iter().filter(|_| status.plays) {
         all.push(format!(
-            "Stopa {strip} hrá bez svojich pluginov: načítavajú sa, alebo spadli."
+            "Pluginy stopy {strip} teraz nepočuť: načítavajú sa, alebo spadli. Stopa má zatiaľ \
+             náhradnú hlasitosť."
         ));
     }
     for unset in &status.unset {
@@ -84,12 +109,14 @@ pub fn wrong(status: &Status) -> Vec<String> {
     }
     let broken = status.counts.iter().flat_map(|counts| &counts.broken);
     for (what, blocks) in broken {
-        all.push(format!("{what} robí pokazený zvuk, blokov: {blocks}."));
+        all.push(format!(
+            "{what}: vyšiel z neho pokazený zvuk a mixer ho stlmil. Počet blokov: {blocks}."
+        ));
     }
     all
 }
 
-/// What may have been heard as a click, since the card was opened. Nothing without a sound.
+/// What may have been heard as a click. Nothing without a sound.
 #[must_use]
 pub fn numbers(status: &Status) -> Vec<(&'static str, u64)> {
     let counts = status.counts.iter();
@@ -97,20 +124,20 @@ pub fn numbers(status: &Status) -> Vec<(&'static str, u64)> {
         [
             ("Bloky, ktoré prišli neskoro", counts.late),
             ("Meškania, ktoré hlásila karta", counts.overloads),
-            ("Karta sa otvárala znova", counts.resets),
+            ("Koľkokrát sa karta otvárala znova", counts.resets),
         ]
     });
     each.collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
     use crate::{Begun, Counts};
 
-    fn plays() -> Status {
+    pub fn plays_well() -> Status {
         Status {
             version: "1.2.3".into(),
             on: true,
@@ -128,33 +155,64 @@ mod tests {
 
     #[test]
     fn it_plays_or_says_why_not() {
-        let mut status = plays();
-        assert_eq!(How::of(&status), How::Plays);
-        assert!(meaning(&status).contains("ide cez tento mixer"));
-        status.plays = false;
-        status.because = Some("the card is opened".into());
-        assert_eq!(How::of(&status), How::Silent);
-        assert!(meaning(&status).ends_with(": the card is opened"));
-        status.because = None;
-        assert!(meaning(&status).ends_with("nepočuť."));
-        // That nothing is heard is as it should be then, whatever there is as a reason.
-        status.on = false;
-        status.because = Some("it is switched off".into());
-        assert_eq!(How::of(&status), How::Off);
-        assert_eq!(meaning(&status), "Zvuk do haly cez tento mixer nejde.");
+        let is = |on, plays, because: Option<&str>| {
+            let because = because.map(str::to_owned);
+            let status = Status {
+                on,
+                plays,
+                because,
+                ..plays_well()
+            };
+            (How::of(&status), meaning(&status).into_owned())
+        };
+        let (how, says) = is(true, true, None);
+        assert_eq!(how, How::Plays);
+        assert!(says.contains("ide cez tento mixer"), "{says}");
+        // It is off when its sound has ended, and not before.
+        for (plays, why) in [(true, None), (false, Some(because::LOADS))] {
+            assert_eq!(is(false, plays, why).0, How::Ends);
+        }
+        let (_, says) = is(false, true, None);
+        assert!(says.contains("až keď bude vypnutý"), "{says}");
+        let (how, says) = is(false, false, Some(because::OFF));
+        assert_eq!(how, How::Off);
+        assert_eq!(says, "Zvuk do haly cez tento mixer nejde.");
+        // Whoever goes back to Ableton must not take that for the same.
+        let (how, says) = is(false, false, Some(because::STUCK));
+        assert_eq!(how, How::Stuck);
+        assert!(says.contains("môže držať zvukovú kartu"), "{says}");
+        // What takes a moment has words of its own, and the card's reason is said as it is.
+        let known = [
+            because::STARTS,
+            because::LOADS,
+            because::OPENS,
+            because::AGAIN,
+        ];
+        let said = known.map(|why| {
+            let (how, says) = is(true, false, Some(why));
+            assert!(how == How::Silent && !says.contains(why), "{says}");
+            says
+        });
+        assert_eq!(BTreeSet::from(said).len(), known.len());
+        let (_, says) = is(true, false, Some("no driver is called A"));
+        assert!(says.ends_with("Hlási: no driver is called A"), "{says}");
+        assert!(is(true, false, None).1.ends_with("nepočuť."));
+        let all = [How::Plays, How::Silent, How::Ends, How::Off, How::Stuck].map(How::short);
+        assert_eq!(BTreeSet::from(all).len(), 5);
+        assert!(all.iter().all(|short| short.len() > 2));
     }
 
     #[test]
     fn nothing_is_wrong_with_a_mixer_that_plays() {
-        assert_eq!(wrong(&plays()), Vec::<String>::new());
-        assert_eq!(numbers(&plays()), []);
+        assert_eq!(wrong(&plays_well()), Vec::<String>::new());
+        assert_eq!(numbers(&plays_well()), []);
     }
 
     /// Each thing that the mixer knows of is said, with its name or its reason.
     #[test]
     fn all_that_is_wrong_is_said() {
         let one = |name: &str| BTreeSet::from([name.to_owned()]);
-        let status = Status {
+        let mut status = Status {
             passed_by: one("a-strip"),
             unset: one("b-strip: it has no such title"),
             unasked: one("c-plug-in"),
@@ -171,9 +229,9 @@ mod tests {
                 resets: 3,
                 broken: [("g-strip".into(), 9)].into(),
             }),
-            ..plays()
+            ..plays_well()
         };
-        let wrong = wrong(&status);
+        let said = wrong(&status);
         let parts = [
             "a-strip",
             "b-strip: it has no such title",
@@ -184,12 +242,15 @@ mod tests {
             ": 7.",
             "g-strip",
         ];
-        assert_eq!(wrong.len(), parts.len());
-        for (said, part) in wrong.iter().zip(parts) {
+        assert_eq!(said.len(), parts.len());
+        for (said, part) in said.iter().zip(parts) {
             assert!(said.contains(part), "{said}");
         }
-        assert!(wrong.last().is_some_and(|said| said.ends_with(": 9.")));
+        assert!(said.last().is_some_and(|said| said.ends_with(": 9.")));
         let numbers = numbers(&status).into_iter().map(|(_, number)| number);
         assert_eq!(numbers.collect::<Vec<_>>(), [1, 2, 3]);
+        // While the plug-ins are loaded nothing is heard at all.
+        status.plays = false;
+        assert_eq!(wrong(&status), said[1..]);
     }
 }

@@ -3,4 +3,6 @@ exclude_globs = [
   "**/windows.rs",
   # What only a browser shows; e2e/ looks at it there. What the page says is in mm-state.
   "crates/mm-page/src/main.rs",
+  # It only begins what Windows has; its menu is in view.rs.
+  "crates/mm-tray/src/main.rs",
 ]

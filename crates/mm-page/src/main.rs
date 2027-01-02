@@ -66,8 +66,10 @@ fn Is(now: Arc<Now>) -> impl IntoView {
     let status: &Status = &now.status;
     let (class, head) = match How::of(status) {
         How::Plays => ("plays", "Mixer hrá"),
-        How::Off => ("off", "Mixer je vypnutý"),
         How::Silent => ("silent", "Mixer nehrá"),
+        How::Ends => ("ends", "Mixer sa vypína"),
+        How::Off => ("off", "Mixer je vypnutý"),
+        How::Stuck => ("stuck", "Mixer sa nevypol celkom"),
     };
     let wrong = wrong(status);
     let is_wrong = !wrong.is_empty();
@@ -77,7 +79,7 @@ fn Is(now: Arc<Now>) -> impl IntoView {
     view! {
         <section class=format!("state {class}") role="status">
             <p>{head}</p>
-            <p>{meaning(status)}</p>
+            <p>{meaning(status).into_owned()}</p>
         </section>
         <Show when=move || is_wrong>
             <section aria-label="Čo nie je v poriadku">
@@ -86,8 +88,8 @@ fn Is(now: Arc<Now>) -> impl IntoView {
             </section>
         </Show>
         <Show when=move || has_numbers>
-            <section aria-label="Od otvorenia karty">
-                <h2>"Od otvorenia karty"</h2>
+            <section aria-label="Zvuková karta">
+                <h2>"Zvuková karta"</h2>
                 <dl>
                     {numbers
                         .iter()

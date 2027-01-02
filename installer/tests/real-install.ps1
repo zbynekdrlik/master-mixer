@@ -133,8 +133,10 @@ from = "voice@after-mute"
     $said = Get-Said
     Assert ($said -match 'installing 99\.0\.0' -and $said -match "going back to $([regex]::Escape($version))") 'after it was tried'
     Assert ($said -notmatch 'stopping mm-mixer') 'the mixer ended by itself when it was asked'
+    Assert ($said -notmatch 'stopping master-mixer-tray') 'and so did its icon'
     Assert ((Get-CurrentVersion $app) -eq $version) 'the version before is the current one'
     Wait-Until 'and it plays' { Test-Plays }
+    Wait-Until 'with one icon' { @(Get-Ours $app 'master-mixer-tray.exe').Count -eq 1 }
 
     Write-Host '=== What is worse than before'
     # What the status says, and what is kept of it.

@@ -5,4 +5,4 @@ mod place;
 mod view;
 
 pub use place::{FILE, Place, SwitchError};
-pub use view::{Light, SIZE, View, picture, view};
+pub use view::{Light, SIZE, Switch, View, Watch, picture, switch};

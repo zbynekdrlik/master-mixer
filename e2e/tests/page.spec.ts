@@ -14,7 +14,7 @@ test('it says whether the mixer plays, as it is switched @phone', async ({ page,
   await mixer.post('on');
   await expect(state(page)).toContainText('Mixer hrá');
   await expect(state(page)).toContainText('ide cez tento mixer');
-  const numbers = page.getByRole('region', { name: 'Od otvorenia karty' });
+  const numbers = page.getByRole('region', { name: 'Zvuková karta' });
   await expect(numbers.getByRole('definition')).toHaveCount(3);
 
   await mixer.post('off');
@@ -30,7 +30,7 @@ test('it says what is not as it should be', async ({ page, mixer }) => {
   await page.goto('/');
   await expect(state(page)).toContainText('Mixer hrá');
   // The plug-in is not there, and the strip is heard without it.
-  await expect(wrong(page)).toHaveText([/^Stopa voice hrá bez svojich pluginov/]);
+  await expect(wrong(page)).toHaveText([/^Pluginy stopy voice teraz nepočuť/]);
   mixer.killSound();
   await expect(wrong(page).filter({ hasText: 'spadol a sám sa znova spustil, počet: 1.' })).toHaveCount(1);
   await expect(state(page)).toContainText('Mixer hrá');

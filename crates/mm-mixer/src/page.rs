@@ -32,12 +32,7 @@ pub fn file(request: &Request) -> Response {
 pub fn door(status: watch::Receiver<Status>) -> Router {
     let (link, requests) = Link::new();
     tokio::spawn(tell(status, requests));
-    let info = Info {
-        title: "The mixer's state".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        ..Info::default()
-    };
-    Door::new(link).router(info, ApiRouter::new(), Router::new())
+    Door::new(link).router(Info::default(), ApiRouter::new(), Router::new())
 }
 
 /// Ends with the mixer, or with the door.

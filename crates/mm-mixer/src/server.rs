@@ -13,6 +13,7 @@ use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, PluginState, Settings, Values, What};
 use mm_site::{Site, Sort};
 use mm_sound::{FromSound, Heard, Start, ToSound, Wanted};
+use mm_state::because;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Block, Desk, Job, No, PlayStep, RampStep, Step};
@@ -49,7 +50,6 @@ const SOON: Duration = Duration::from_millis(20);
 /// How long a plug-in whose window is open has to say how it is set before it is ended.
 /// Windows gives a program whose console is closed 5 seconds for everything.
 const ASKS: Duration = Duration::from_secs(2);
-const OFF: &str = "the mixer is switched off";
 
 pub(crate) enum Event {
     /// The start with this number said something.
@@ -206,7 +206,8 @@ impl Server {
     fn listed(mut self) -> Result<Self, MixerError> {
         let strips = desk::strips(&self.site, &self.settings);
         let is_on = self.status.borrow().on;
-        self.tell(Err(if is_on { "the sound is started" } else { OFF }.into()));
+        let why = if is_on { because::STARTS } else { because::OFF };
+        self.tell(Err(why.into()));
         let list = self.desk.list(&self.site.name, strips);
         self.list = list.map_err(MixerError::List)?;
         for (strip, settings) in &self.settings.strips {
@@ -245,7 +246,7 @@ impl Server {
         let mut child = if is_on {
             Child::Comes(Instant::now())
         } else {
-            tracing::info!(OFF);
+            tracing::info!("{}", because::OFF);
             Child::Waits
         };
         while self.turn(&mut child, queue) {}
@@ -410,7 +411,7 @@ impl Server {
         }
         self.status.send_modify(|status| status.on = on);
         if on && !was {
-            self.tell(Err("the sound is started".into()));
+            self.tell(Err(because::STARTS.into()));
             self.tell_plugins(&DeviceState::Starts);
             *child = Child::Comes(Instant::now());
         } else if !on && (was || !self.stuck.is_empty()) {
@@ -420,19 +421,23 @@ impl Server {
             self.ask_opened();
             self.plugins = None;
             self.look_at_plugins();
-            let stays = format!("{STAYS}, so the card may not be free");
             let is_free = self.stuck.is_empty();
-            self.tell(Err(if is_free { OFF } else { &stays }.into()));
-            drop(self.plays.fail(OFF));
+            let why = if is_free {
+                because::OFF
+            } else {
+                because::STUCK
+            };
+            self.tell(Err(why.into()));
+            drop(self.plays.fail(because::OFF));
             lock(&self.child).process = None;
             self.status.send_modify(|status| status.counts = None);
             self.tell_plugins(&off());
             if is_any_there(&mut self.stuck) {
-                tracing::error!(stays, "it is switched off");
-                return Err(stays);
+                tracing::error!(why = because::STUCK, "it is switched off");
+                return Err(because::STUCK.into());
             }
             if !is_free {
-                self.tell(Err(OFF.into()));
+                self.tell(Err(because::OFF.into()));
             }
         }
         Ok(())
@@ -442,7 +447,7 @@ impl Server {
     /// not to, or when they had their time. Else when it is to be asked again.
     fn doors(&mut self) -> Result<Vec<Door>, Instant> {
         if self.plugins.is_none() {
-            self.tell(Err("the plug-ins are loaded".into()));
+            self.tell(Err(because::LOADS.into()));
             self.patience = after(PATIENCE);
             let opened = self.open().map_err(|error| {
                 tracing::error!(%error, "the plug-ins cannot be loaded");
@@ -665,9 +670,8 @@ impl Server {
             status.crashes += 1;
             status.counts = None;
         });
-        let why = "the sound ended and is started again";
-        self.tell(Err(why.into()));
-        drop(self.plays.fail(why));
+        self.tell(Err(because::AGAIN.into()));
+        drop(self.plays.fail(because::AGAIN));
     }
 
     fn heard(&mut self, word: FromSound, child: &Child) {
@@ -692,7 +696,7 @@ impl Server {
                         broken: broken(&now.broken),
                     });
                 });
-                let because = now.because.unwrap_or_else(|| "the card is opened".into());
+                let because = now.because.unwrap_or_else(|| because::OPENS.into());
                 self.tell(now.plays.then_some(()).ok_or_else(|| because.clone()));
                 // Else what it has of them would be heard whenever the card is back.
                 if !now.plays {
@@ -793,7 +797,7 @@ fn is_any_there(stuck: &mut Vec<Sound>) -> bool {
 }
 
 fn off() -> DeviceState {
-    DeviceState::PassedBy(OFF.into())
+    DeviceState::PassedBy(because::OFF.into())
 }
 
 /// When it is started again, if it was started then.
@@ -1024,7 +1028,7 @@ mod tests {
             assert!(!is_due(server.patience) && server.patience <= after(PATIENCE));
         }
         let now = server.status.borrow().clone();
-        assert_eq!(now.because.unwrap(), "the plug-ins are loaded");
+        assert_eq!(now.because.unwrap(), because::LOADS);
         assert_eq!(now.passed_by, ["voice".into()].into());
         server.patience = Instant::now();
         assert_eq!(server.doors().unwrap().len(), 1);
@@ -1141,7 +1145,7 @@ mod tests {
                 }
             }
             let why = server.switch(false, &mut child).unwrap_err();
-            assert!(why.contains("still there"), "{why}");
+            assert_eq!(why, because::STUCK);
             let status = server.status.borrow().clone();
             assert!(!status.on && status.because.unwrap() == why);
             assert!(Path::new(&process).exists());
@@ -1152,7 +1156,10 @@ mod tests {
             }
             assert_eq!(server.switch(false, &mut child), Ok(()));
             assert!(!Path::new(&process).exists());
-            assert_eq!(server.status.borrow().because.as_deref(), Some(OFF));
+            assert_eq!(
+                server.status.borrow().because.as_deref(),
+                Some(because::OFF)
+            );
         }
     }
 
