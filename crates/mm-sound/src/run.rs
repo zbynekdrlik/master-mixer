@@ -20,9 +20,9 @@ use crate::wire::{FromSound, Now, Start, ToSound};
 
 /// How often what the listeners heard is taken.
 const TAKES: Duration = Duration::from_millis(10);
-/// At every so many of these times levels are told, and it is looked whether it
-/// plays. Surfaces get them 30 times a second.
-const LEVELS: u64 = 3;
+/// How often levels are told, and it is looked whether it plays. Surfaces get them 30 times
+/// a second.
+const LEVELS: Duration = Duration::from_millis(30);
 /// How often the log is told how long the blocks took.
 const MINUTE: Duration = Duration::from_secs(60);
 /// How often it is told at most that a number went up.
@@ -115,7 +115,7 @@ fn follow(
         players: Players::default(),
     };
     let mut due = Instant::now();
-    let mut takes: u64 = 0;
+    let mut levels = due;
     let mut told: Option<(Instant, Now)> = None;
     let mut logged = due;
     loop {
@@ -128,15 +128,15 @@ fn follow(
             Err(RecvTimeoutError::Timeout) => {}
         }
         let at = Instant::now();
-        due = next(due, at);
+        due = at + TAKES;
         ways.fades.look(&mut controls, at);
         for word in listening.take(&controls, crate::ears::Now::look) {
             tell(to, &word)?;
         }
-        takes += 1;
-        if !takes.is_multiple_of(LEVELS) {
+        if at < levels {
             continue;
         }
+        levels = next(levels, at);
         tell(to, &FromSound::Levels(heard(&controls, site)))?;
         let playing = ways.players.heard(&controls);
         if !playing.is_empty() {
@@ -158,10 +158,11 @@ fn follow(
     }
 }
 
-/// When the listeners are looked after again. Windows wakes a thread 64 times a second,
-/// so each time may come late, and what is late is not added up.
+/// When levels are told again. Windows wakes a thread 64 times a second, so each time comes
+/// late, and what is late is not added up. The looks themselves stay apart, as [`Fades`]
+/// takes a few of them without a block for a card that stands still.
 fn next(due: Instant, at: Instant) -> Instant {
-    (due + TAKES).max(at)
+    (due + LEVELS).max(at)
 }
 
 /// Whether `long` is over since the `last` time, which is `at` then.
@@ -309,14 +310,16 @@ mod tests {
     fn what_comes_late_is_not_added_up() {
         let begun = Instant::now();
         let mut due = begun;
-        for _ in 0..1000 {
-            // Windows wakes it at the next of its ticks.
-            let ticks = (due - begun).as_micros().div_ceil(15_625);
-            let at = begun + Duration::from_micros(15_625 * ticks as u64);
-            due = next(due, at);
+        let mut told = 0;
+        // Ten seconds in which Windows wakes it 64 times each.
+        for tick in 0..640 {
+            let at = begun + Duration::from_micros(15_625 * tick);
+            if at >= due {
+                due = next(due, at);
+                told += 1;
+            }
         }
-        let long = due - begun;
-        assert!(long < TAKES * 1100, "{long:?}");
+        assert!((300..=335).contains(&told), "{told}");
         // After a long stop it goes on from now.
         let at = due + Duration::from_secs(9);
         assert_eq!(next(due, at), at);
