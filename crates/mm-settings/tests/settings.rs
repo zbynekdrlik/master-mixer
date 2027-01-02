@@ -12,7 +12,9 @@ use astack_dynamics::{
     BandSettings, CompressorSettings, GateSettings, GlueAttack, GlueRelease, GlueSettings,
     MultibandSettings, SumLimiterSettings,
 };
-use mm_settings::{Change, DeviceSettings, PluginState, Settings, StripSettings, Values, What};
+use mm_settings::{
+    Change, DeviceSettings, DfbSettings, PluginState, Settings, StripSettings, Values, What,
+};
 use mm_site::Site;
 
 fn site() -> Site {
@@ -34,6 +36,7 @@ fn site() -> Site {
           { id = "bands", own = "multiband" },
           { id = "limit", own = "limiter" },
           { id = "level", own = "gain" },
+          { id = "noise", own = "dfb", key = "voice@in", without_db = -12 },
         ]
         "#,
     )
@@ -90,6 +93,10 @@ fn voice() -> StripSettings {
         gain_db: 4.0,
         ceiling_db: -0.5,
     };
+    let dfb = DfbSettings {
+        pa_after_ms: 5.0,
+        quieter_there: true,
+    };
     let values = [
         ("eq", Values::Plugin(PluginState(vec![0, 1, 254]))),
         ("gate", Values::Gate(gate)),
@@ -98,6 +105,7 @@ fn voice() -> StripSettings {
         ("bands", Values::Multiband(Box::new(bands))),
         ("limit", Values::Limiter(limiter)),
         ("level", Values::GainDb(-6.0)),
+        ("noise", Values::Dfb(dfb)),
     ];
     StripSettings {
         trim_db: 5.0,
@@ -145,7 +153,7 @@ fn the_files_are_as_they_were_written() {
             "below_ratio": 0.0, "attack_ms": 20.0, "release_ms": 200.0, "gain_db": 1.0,
         })
     };
-    // These two since 0.3.3, the limiter since 0.3.4, the others since 0.3.0.
+    // These two since 0.3.3, the limiter since 0.3.4, dfb since 0.4.0, the others since 0.3.0.
     let bands = serde_json::json!({
         "low_hz": 200.0, "high_hz": 2500.0, "low": band(-12.0), "mid": band(-16.0),
         "high": band(-25.0), "gain_db": -5.0,
@@ -172,6 +180,7 @@ fn the_files_are_as_they_were_written() {
             "glue": {"on": true, "values": {"glue": glue}},
             "level": {"on": true, "values": {"gain-db": -6.0}},
             "limit": {"on": true, "values": {"limiter": {"gain_db": 4.0, "ceiling_db": -0.5}}},
+            "noise": {"on": true, "values": {"dfb": {"pa_after_ms": 5.0, "quieter_there": true}}},
         },
     }}});
     let settings = settings(voice());
@@ -184,6 +193,7 @@ fn the_files_are_as_they_were_written() {
             | Values::Glue(_)
             | Values::Limiter(_)
             | Values::Multiband(_)
+            | Values::Dfb(_)
             | Values::Plugin(_) => {}
         }
     }
@@ -273,6 +283,7 @@ fn a_device_out_of_range_is_told_with_its_name() {
                 Values::Limiter(limiter) => limiter.ceiling_db = 1.0,
                 Values::Multiband(bands) => bands.mid.above_ratio = 0.5,
                 Values::GainDb(db) => *db = -36.0,
+                Values::Dfb(dfb) => dfb.pa_after_ms = 40.1,
                 Values::Plugin(_) => assert_eq!(id, "eq"),
             }
         }
@@ -284,6 +295,7 @@ fn a_device_out_of_range_is_told_with_its_name() {
         "glue: a threshold",
         "level: a gain of -36 dB",
         "limit: a ceiling",
+        "noise: loudspeakers that are heard after 40.1 ms",
     ];
     assert_eq!(told.len(), wanted.len(), "{told:?}");
     // By their names, as what is beyond is told without a set-up file.

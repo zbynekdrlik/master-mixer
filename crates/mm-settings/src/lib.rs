@@ -61,8 +61,23 @@ pub enum Values {
     Limiter(SumLimiterSettings),
     /// Much larger than the others.
     Multiband(Box<MultibandSettings>),
+    Dfb(DfbSettings),
     Plugin(PluginState),
 }
+
+/// The filter on a microphone. What it is switched by is the device's own switch.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DfbSettings {
+    /// What comes back sooner than this after it was played does not come from the
+    /// loudspeakers but from the stage, and stays.
+    pub pa_after_ms: f64,
+    /// The microphone is turned down in front of a loudspeaker.
+    pub quieter_there: bool,
+}
+
+/// How late the loudspeakers can be heard at a microphone at the soonest.
+pub const PA_AFTER_MS: RangeInclusive<f64> = 0.0..=40.0;
 
 /// Where a fader can stand, as in Live. Below it is silence.
 pub const FADER_DB: RangeInclusive<f64> = -70.0..=6.0;
@@ -154,6 +169,8 @@ impl Values {
             Self::Glue(glue) => glue.check().err().map(|error| error.to_string()),
             Self::Limiter(limiter) => limiter.check().err().map(|error| error.to_string()),
             Self::Multiband(bands) => bands.check().err().map(|error| error.to_string()),
+            Self::Dfb(DfbSettings { pa_after_ms, .. }) => (!PA_AFTER_MS.contains(pa_after_ms))
+                .then(|| format!("loudspeakers that are heard after {pa_after_ms} ms")),
             // It would begin as it came from the shop.
             Self::Plugin(state) => {
                 (state.0.is_empty()).then(|| "a plug-in without a state".to_owned())
@@ -170,6 +187,7 @@ impl Values {
                 | (Self::Glue(_), Sort::Own(Own::Glue))
                 | (Self::Limiter(_), Sort::Own(Own::Limiter))
                 | (Self::Multiband(_), Sort::Own(Own::Multiband))
+                | (Self::Dfb(_), Sort::Own(Own::Dfb))
                 | (Self::Plugin(_), Sort::Plugin(_))
         )
     }

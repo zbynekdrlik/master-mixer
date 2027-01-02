@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.9"
+version = "0.4.0"
 edition = "2024"
 authors = ["master-mixer contributors"]
 license = "MIT OR Apache-2.0"
@@ -11,13 +11,14 @@ repository = "https://github.com/zbynekdrlik/master-mixer"
 
 [workspace.dependencies]
 # What is done to the sound, all of astack from one tag.
-astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.1" }
-astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.1" }
-astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.1" }
-astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.1" }
-astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.1" }
-astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.1" }
-astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.1" }
+astack-beside = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
 # What is around a page and a program, all of wstack from one tag.
 wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
 wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
@@ -27,6 +28,8 @@ wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" 
 wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
 wstack-state = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
 wstack-tray = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+# The filter on the microphones. It is built for processors with AVX2 (.cargo/config.toml).
+dfb-mic = { git = "https://github.com/zbynekdrlik/dfb", tag = "v0.3.0-dev.1" }
 # What dcontroller reads of every program in the rig.
 rig-service = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.25.0" }
 
@@ -37,6 +40,13 @@ unsafe_code = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# Tests run the filter's network in real time.
+[profile.dev.package.dfb-core]
+opt-level = 3
+
+[profile.dev.package.dfb-mic]
+opt-level = 3
 
 [profile.release]
 lto = "thin"
