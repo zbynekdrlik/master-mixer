@@ -247,6 +247,8 @@ impl Server {
                 for id in meant {
                     if let Some(device) = now.devices.get_mut(id) {
                         device.state = state.clone();
+                        // What it did before says nothing of it now.
+                        device.does = None;
                     }
                 }
             });
@@ -267,6 +269,7 @@ impl Server {
             }
             self.desk.now(&filter.strip, |now| {
                 if let Some(device) = now.devices.get_mut(&filter.device) {
+                    device.does = filter.past.is_none().then_some(filter.does);
                     device.state = filter.past.map_or(DeviceState::Runs, DeviceState::PassedBy);
                     // Else it would be another one every second.
                     let takes_db = (f64::from(filter.takes_db) * 10.0).round() / 10.0;
@@ -1559,10 +1562,14 @@ mod tests {
         let dfb = |server: &Server| {
             let state = server.desk.state();
             let device = state.at["voice"].devices["dfb"].clone();
-            (device.state, device.values.get(desk::TAKES).cloned())
+            let takes = device.values.get(desk::TAKES).cloned();
+            (device.state, device.does, takes)
         };
         // The desk knows from the list that there is one.
-        assert_eq!(dfb(&server), (DeviceState::Starts, Some(Value::Unknown)));
+        assert_eq!(
+            dfb(&server),
+            (DeviceState::Starts, None, Some(Value::Unknown))
+        );
         let filtered = |past: Option<&str>, is_gone| Filtered {
             strip: "voice".into(),
             device: "dfb".into(),
@@ -1581,16 +1588,21 @@ mod tests {
         ] {
             let word = FromSound::Filters(vec![filtered(why, is_gone)]);
             server.heard(word, &Child::Waits);
-            assert_eq!(dfb(&server), (state, takes.clone()));
+            let does = why.is_none().then(|| "knows".to_owned());
+            assert_eq!(dfb(&server), (state, does, takes.clone()));
             // One that was late is there again already.
             let passed_by = server.status.borrow().passed_by.clone();
             assert_eq!(passed_by.contains("voice"), is_gone, "{why:?}");
         }
-        let broken = FromSound::Filters(vec![filtered(Some("it broke down"), true)]);
-        server.heard(broken, &Child::Waits);
-        server.switch(false, &mut Child::Waits).unwrap();
-        assert_eq!(dfb(&server).0, off());
-        assert!(server.status.borrow().passed_by.is_empty());
+        for why in [Some("it broke down"), None] {
+            let word = FromSound::Filters(vec![filtered(why, why.is_some())]);
+            server.heard(word, &Child::Waits);
+            server.status.send_modify(|status| status.on = true);
+            server.switch(false, &mut Child::Waits).unwrap();
+            let (state, does, _) = dfb(&server);
+            assert_eq!((state, does), (off(), None));
+            assert!(server.status.borrow().passed_by.is_empty());
+        }
     }
 
     /// Whoever ends the mixer may have 5 seconds.

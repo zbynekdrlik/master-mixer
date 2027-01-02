@@ -5572,13 +5572,13 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wstack-install"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 
 [[package]]
 name = "wstack-keep"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "rustix",
  "serde",
@@ -5587,8 +5587,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-log"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -5596,8 +5596,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-look"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "js-sys",
  "leptos",
@@ -5607,8 +5607,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-mixer"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "aide",
  "axum",
@@ -5628,16 +5628,16 @@ dependencies = [
 
 [[package]]
 name = "wstack-page"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "axum",
 ]
 
 [[package]]
 name = "wstack-state"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "aide",
  "axum",
@@ -5658,8 +5658,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-tray"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "arboard",
  "gtk",

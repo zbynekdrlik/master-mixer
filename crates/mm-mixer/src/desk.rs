@@ -121,6 +121,7 @@ pub fn now(settings: &StripSettings) -> Now {
             on: Value::is(device.on),
             state: DeviceState::Runs,
             values: knobs.map(|knob| (knob.id, Value::is(knob.is))).collect(),
+            does: None,
         };
         (id.clone(), now)
     });

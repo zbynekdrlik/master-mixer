@@ -20,14 +20,14 @@ astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0"
 astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
 astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
 # What is around a page and a program, all of wstack from one tag.
-wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
-wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
-wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
-wstack-look = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
-wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
-wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
-wstack-state = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
-wstack-tray = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
+wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
+wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
+wstack-look = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
+wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
+wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
+wstack-state = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
+wstack-tray = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
 # The filter on the microphones. It is built for processors with AVX2 (.cargo/config.toml).
 dfb-mic = { git = "https://github.com/zbynekdrlik/dfb", tag = "v0.3.0-dev.1" }
 # What dcontroller reads of every program in the rig.
