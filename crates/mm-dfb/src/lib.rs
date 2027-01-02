@@ -51,7 +51,7 @@ pub struct Filters {
     networks: Networks,
     /// It is another one than the filters have.
     is_new: bool,
-    /// Why the last one in the folder is not that one.
+    /// Why what lies in the folder now is not that one.
     unused: Option<String>,
     /// The next ones are made in a thread of their own, as that takes its time.
     coming: Option<JoinHandle<Coming>>,
@@ -236,7 +236,7 @@ impl Filters {
         does
     }
 
-    /// Why the hall's own network is not the one they have, although it is there.
+    /// Why the filters do not have the network that lies in the folder.
     #[must_use]
     pub fn unused(&self) -> Option<&str> {
         self.unused.as_deref()
@@ -249,17 +249,24 @@ impl Filters {
                 let_go(old);
             }
         }
-        for network in self.networks.coming.try_iter() {
-            self.unused = match network {
+        for read in self.networks.coming.try_iter() {
+            let unused = match read {
                 Ok(network) => {
-                    (self.network, self.is_new) = (network, true);
+                    // When there is none any more they go on with what they have.
+                    if let Some(network) = network {
+                        (self.network, self.is_new) = (network, true);
+                    }
                     None
                 }
-                Err(why) => {
-                    tracing::error!(why, "the new network is not used");
-                    Some(why)
-                }
+                Err(why) => Some(why),
             };
+            if unused != self.unused {
+                match &unused {
+                    Some(why) => tracing::error!(why, "the new network is not used"),
+                    None => tracing::info!("there is no network any more that is not used"),
+                }
+                self.unused = unused;
+            }
         }
         if let Some(coming) = self.coming.take_if(|coming| coming.is_finished()) {
             // What it says of a panic is in the log already.
@@ -414,8 +421,8 @@ const FRESH: u64 = 8;
 fn past(before: &Look, now: &Look) -> Option<Past> {
     let of = |count: fn(&Look) -> u64| count(now).saturating_sub(count(before));
     let blocks = of(|look| look.blocks);
-    let (dry, missed) = (of(|look| look.dry), of(|look| look.missed));
-    let unusable = of(|look| look.unusable);
+    let (dry, unusable) = (of(|look| look.dry), of(|look| look.unusable));
+    let is_late = dry > FRESH || of(|look| look.missed) > 0;
     let is_out = now.panic.is_some() || (dry > FRESH && 2 * dry > blocks);
     let why = match &now.panic {
         Some(words) => format!("it broke down: {words}"),
@@ -423,7 +430,7 @@ fn past(before: &Look, now: &Look) -> Option<Past> {
             format!("what came out of it was no sound (blocks: {unusable})")
         }
         None if is_out => format!("it does not keep up (blocks without it: {dry} of {blocks})"),
-        None if missed > 0 => format!("it was late (blocks: {missed}, without it: {dry})"),
+        None if is_late => format!("it was late (blocks without it: {dry} of {blocks})"),
         None => return None,
     };
     Some(Past { why, is_out })
@@ -464,8 +471,22 @@ mod tests {
             dry: 70,
             ..before.clone()
         };
-        let why = "it was late (blocks: 2, without it: 50)";
+        let why = "it was late (blocks without it: 50 of 100)";
         assert_eq!(told(&late), past(why, false));
+        // It missed some before, and rests for that.
+        let rested = Look {
+            missed: 3,
+            ..late.clone()
+        };
+        assert_eq!(told(&rested), past(why, false));
+        let once = Look {
+            blocks: 200,
+            missed: 4,
+            dry: 21,
+            ..before.clone()
+        };
+        let why = "it was late (blocks without it: 1 of 100)";
+        assert_eq!(told(&once), past(why, false));
         // It missed no more than that, and is left out for it.
         let rests = Look {
             dry: 71,

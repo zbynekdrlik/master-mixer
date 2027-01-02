@@ -535,6 +535,12 @@ fn dfb_is_played_as_it_is_heard_and_tells_what_it_did() {
     let args = ["--in", "voice=voice.wav", "--tail", "0", "out"];
     let error = said(&stage.play(&args));
     assert!(error.starts_with("--fast: dfb falls behind"), "{error}");
+    // With dfb's own network it would be another filter than the hall's.
+    std::fs::write(stage.path("voice.dfnn"), b"it is none").unwrap();
+    let error = said(&stage.play_with(&stage.plugin, "astack-testplug", &args));
+    let why = "dfb would not sound as it does in the hall: ";
+    assert!(error.contains(why), "{error}");
+    std::fs::remove_file(stage.path("voice.dfnn")).unwrap();
     assert!(!stage.path("out.part").exists());
     let output = stage.play_with(&stage.plugin, "astack-testplug", &args);
     assert!(output.status.success(), "{output:?}");

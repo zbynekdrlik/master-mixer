@@ -89,7 +89,7 @@ pub enum FromSound {
     /// What dfb does on each strip that has it, once a second.
     Filters {
         all: Vec<Filtered>,
-        /// Why the hall's own network of dfb is not the one they have, although it is there.
+        /// Why they do not have the network that lies in the folder.
         unused: Option<String>,
     },
 }

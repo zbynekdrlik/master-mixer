@@ -88,8 +88,8 @@ pub struct Status {
     /// Why the settings, or whether it is on, are not in their files. After a restart the
     /// hall would sound as it did before.
     pub unsaved: Option<String>,
-    /// Why dfb does not have the hall's own network, although it is there. It takes the
-    /// return of the loudspeakers worse without it.
+    /// Why dfb does not have the network that lies in its folder for this hall. It goes on
+    /// with the one it had, and after a start with the one that is built in.
     pub unused_network: Option<String>,
     /// What it began with.
     pub settings: Begun,

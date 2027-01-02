@@ -138,6 +138,9 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let sound = (site.rate, site.block);
     let folder = args.set_up.parent().unwrap_or(Path::new(""));
     let (relays, mut filters) = mm_dfb::open(&filters, sound, folder)?;
+    if let Some(why) = filters.as_ref().and_then(Filters::unused) {
+        return Err(format!("dfb would not sound as it does in the hall: {why}").into());
+    }
     let mut mixer = plan.build(mm_plugins::enter(&chains, &plugins.doors())?, relays)?;
     let silent = site.strips.iter().filter(|strip| {
         matches!(strip.source, Source::Card(_))

@@ -248,13 +248,19 @@ fn another_network_is_taken_while_it_plays() {
     // One that is none changes nothing.
     let file = folder.path().join("voice.dfnn");
     std::fs::write(&file, b"it is none").unwrap();
+    let until = Instant::now() + PATIENCE;
+    while filters.unused().is_none() {
+        assert!(Instant::now() < until);
+        play_on(&mut filters, 1);
+    }
+    let why = filters.unused().unwrap();
+    assert!(why.contains("voice.dfnn: "), "{why}");
     play_on(&mut filters, 5);
     let steps = |filters: &mut Filters| filters.report().concat();
     let told = steps(&mut filters);
-    assert!(
-        told.contains("of 200 blocks since the start 0 went past it"),
-        "{told}"
-    );
+    let played = told.split(" blocks since the start 0 went past it").next();
+    let played = played.and_then(|told| told.rsplit(' ').next()).unwrap();
+    assert!(played.parse::<u64>().unwrap() >= 200, "{told}");
     let other = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/other.dfnn");
     std::fs::copy(other, file).unwrap();
     let until = Instant::now() + PATIENCE;
@@ -267,6 +273,7 @@ fn another_network_is_taken_while_it_plays() {
         }
         assert!(Instant::now() < until, "{told}");
     }
+    assert_eq!(filters.unused(), None);
     play_on(&mut filters, 5);
     // The one that was switched off is so again, and the other one has no hole.
     let does = filters.look();
@@ -275,4 +282,23 @@ fn another_network_is_taken_while_it_plays() {
     let lowest = peaks(&one).into_iter().fold(f64::INFINITY, f64::min);
     assert!(lowest > 0.005, "{lowest}");
     assert!(filters.problems().is_empty(), "{:?}", filters.problems());
+}
+
+/// It plays all the same, with the network that is built in.
+#[test]
+fn a_network_that_is_none_is_told_from_the_start_until_it_is_gone() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("voice.dfnn");
+    std::fs::write(&file, b"it is none").unwrap();
+    let (mut relays, mut filters) = opened_in(folder.path(), &[filter("one")]);
+    assert!(filters.unused().is_some());
+    play(&mut relays[0], 0, 20);
+    assert_eq!(filters.look().remove(0).past, None);
+    std::fs::remove_file(file).unwrap();
+    let until = Instant::now() + PATIENCE;
+    while filters.unused().is_some() {
+        assert!(Instant::now() < until);
+        filters.look();
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

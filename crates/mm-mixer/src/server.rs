@@ -104,7 +104,7 @@ pub(crate) struct Server {
     pub child: Arc<Mutex<crate::Child>>,
     /// Those that were killed and are still there: a driver holds them, and they the card.
     stuck: Vec<Sound>,
-    /// The strips with a filter that broke down in the sound that runs.
+    /// The strips with a filter that is not heard in the sound that runs.
     out: BTreeSet<String>,
     /// How often the sound was started, and when the plug-ins are looked at again.
     starts: u64,
@@ -278,11 +278,13 @@ impl Server {
             }
             self.desk.now(&filter.strip, |now| {
                 if let Some(device) = now.devices.get_mut(&filter.device) {
-                    device.does = filter.past.is_none().then_some(filter.does);
+                    let is_heard = filter.past.is_none();
+                    device.does = is_heard.then_some(filter.does);
                     device.state = filter.past.map_or(DeviceState::Runs, DeviceState::PassedBy);
                     // Else it would be another one every second.
                     let takes_db = (f64::from(filter.takes_db) * 10.0).round() / 10.0;
-                    (device.values).insert(desk::TAKES.into(), Value::is(takes_db));
+                    let takes = is_heard.then(|| Value::is(takes_db));
+                    (device.values).insert(desk::TAKES.into(), takes.unwrap_or(Value::Unknown));
                 }
             });
         }
@@ -1594,7 +1596,6 @@ mod tests {
             }],
             unused: is_out.then(|| "it is none".to_owned()),
         };
-        let takes = Some(Value::is(6.0));
         let past = |why: &str| DeviceState::PassedBy(why.into());
         for (why, is_out, state) in [
             (None, false, DeviceState::Runs),
@@ -1607,8 +1608,11 @@ mod tests {
             (None, false, DeviceState::Runs),
         ] {
             server.heard(told(why, is_out), &Child::Waits);
-            let does = why.is_none().then(|| "knows".to_owned());
-            assert_eq!(dfb(&server), (state, does, takes.clone()));
+            let (does, takes) = match why {
+                None => (Some("knows".to_owned()), Value::is(6.0)),
+                Some(_) => (None, Value::Unknown),
+            };
+            assert_eq!(dfb(&server), (state, does, Some(takes)));
             // One that was late for a block is there again already.
             let status = server.status.borrow().clone();
             assert_eq!(status.passed_by.contains("voice"), is_out, "{why:?}");

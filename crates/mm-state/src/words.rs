@@ -143,8 +143,7 @@ pub fn wrong(status: &Status) -> Vec<String> {
     }
     if let Some(why) = &status.unused_network {
         all.push(format!(
-            "dfb nemá sieť tejto haly, lebo sa nedá použiť, a spätnú väzbu môže tlmiť horšie: \
-             {why}"
+            "Súbor so sieťou dfb pre túto halu sa nedá použiť, dfb hrá bez neho: {why}"
         ));
     }
     if let Some(newer) = &status.settings.newer {
