@@ -69,10 +69,17 @@ window is open at a time: opening another one closes it, whatever strip that is 
 sends the same to `/api/window/keep` every few seconds, because 10 seconds after the last word it is
 closed. The answer is that of opening, or 410 when it is not open any more.
 
-What somebody turned in a window is in the mixer's settings once the window is closed, whoever
-closed it, and also when the mixer is switched off or ended while it is open. It is loaded with them
-from then on. A crash of the plug-ins while it is open loses it. `unasked` in the status has the
-plug-ins that did not say how they are set. When the mixer was ended, only its log has them.
+What somebody turned in a window is in the mixer's settings five seconds later at most, and once the
+window is closed, whoever closed it, and also when the mixer is switched off or ended while it is
+open. It is loaded with them from then on. While the plug-in has a dialog open, as to choose a file,
+it does not say how it is set, and is asked again. `unasked` in the status has the plug-ins that did
+not say it in the end. When the mixer was ended, only its log has them.
+
+A plug-in whose device is off in the mixer is passed by, and works on. Where it has a setting of its
+own for that, the set-up file names it with `switch = "…"`, by its title: 1 is on and 0 is off.
+`mute = "…"` is the setting that is 1 while the strip is muted, for a plug-in that has to know: the
+mute is behind the devices. `unset` in the status has what a plug-in did not take, as it has no
+setting with that title.
 
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).

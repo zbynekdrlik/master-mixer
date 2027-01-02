@@ -5,7 +5,8 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
-use astack_host::Keeper;
+use astack_host::{HostError, Keeper};
+use mm_mix::Hosted;
 
 /// Switches the plug-ins of one chain. A process that is just started again answers only
 /// then, so a thread waits for it: neither another chain does nor whoever switches.
@@ -21,6 +22,8 @@ struct Chain {
     keeper: Arc<Keeper>,
     /// Of each plug-in, how it is to be.
     on: Mutex<Vec<bool>>,
+    /// And the title of its setting for that. Without one the sound goes past it.
+    settings: Vec<Option<String>>,
     ends: AtomicBool,
 }
 
@@ -38,12 +41,19 @@ impl Chain {
         }
     }
 
+    fn tell(&self, place: usize, on: bool) -> Result<(), HostError> {
+        match self.settings.get(place) {
+            Some(Some(title)) => self.keeper.set(place, title.as_str(), f64::from(on)),
+            _ => self.keeper.set_plugin_on(place, on),
+        }
+    }
+
     fn switch(&self, place: usize) {
         // What was wanted in between is over.
         let Some(on) = self.on().get(place).copied() else {
             return;
         };
-        if let Err(error) = self.keeper.set_plugin_on(place, on) {
+        if let Err(error) = self.tell(place, on) {
             tracing::error!(chain = self.name, place, %error, "it was not switched");
         }
         self.pass();
@@ -51,14 +61,19 @@ impl Chain {
 }
 
 impl Switches {
-    /// `on` is how the chain was started.
-    pub fn new(name: String, keeper: &Arc<Keeper>, on: Vec<bool>) -> std::io::Result<Self> {
+    /// The chain was started with these `plugins`.
+    pub fn new(name: String, keeper: &Arc<Keeper>, plugins: &[Hosted]) -> std::io::Result<Self> {
         let chain = Arc::new(Chain {
             name,
             keeper: Arc::clone(keeper),
-            on: Mutex::new(on),
+            on: Mutex::new(plugins.iter().map(|plugin| plugin.on).collect()),
+            settings: (plugins.iter().map(|plugin| plugin.switch.clone())).collect(),
             ends: AtomicBool::new(false),
         });
+        // Those with a setting are not told yet, and nothing waits for it.
+        for (place, _) in (plugins.iter().enumerate()).filter(|(_, is)| is.switch.is_some()) {
+            chain.switch(place);
+        }
         chain.pass();
         let (places, asked) = mpsc::channel();
         let of = Arc::clone(&chain);

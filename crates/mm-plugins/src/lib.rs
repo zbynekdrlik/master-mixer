@@ -57,6 +57,8 @@ struct Kept {
     keeper: Arc<Keeper>,
     switches: Switches,
     /// What it said since the last look.
+    /// The plug-ins that want to know of the strip's mute, each with its setting for that.
+    mutes: Vec<(usize, String)>,
     events: Vec<Event>,
     known: Known,
 }
@@ -104,6 +106,17 @@ impl Kept {
             self.events.push(event);
         }
     }
+
+    /// It waits for nobody: one that does not run gets it when it does.
+    fn mute(&self, is_muted: bool) {
+        for (place, title) in &self.mutes {
+            let set = (self.keeper).set(*place, title.as_str(), f64::from(is_muted));
+            if let Err(error) = set {
+                let chain = &self.name;
+                tracing::error!(chain, place, %error, "it does not know of the mute");
+            }
+        }
+    }
 }
 
 /// A plug-in whose window somebody wants. It does not keep the plug-ins.
@@ -117,18 +130,18 @@ pub struct Editor {
 
 impl Editor {
     /// Opens its window, and closes those of the other plug-ins of its chain. That takes
-    /// seconds. A plug-in that needs more than ten, as it hangs or has a dialog open, ends
-    /// its chain, which is then started again (zbynekdrlik/astack#51).
+    /// seconds.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run or when they were ended meanwhile, for one
-    /// without a window, and where there is no desktop.
+    /// without a window, and where there is no desktop. [`HostError::Busy`] when it needs
+    /// more than ten seconds, and while one of the chain has a dialog open.
     pub fn open(&self) -> Result<Window, HostError> {
         self.keeper()?.open_window(self.place)
     }
 
-    /// Closes it. Ten seconds and the dialog hold here too.
+    /// Closes it. While the plug-in has a dialog open, it only goes off the screen.
     ///
     /// # Errors
     ///
@@ -138,13 +151,12 @@ impl Editor {
     }
 
     /// Its settings as they are now in `process`, that of its window. None when it has none
-    /// to save. All plug-ins of its chain are asked, and ten seconds and the dialog hold for
-    /// each.
+    /// to save. All plug-ins of its chain are asked.
     ///
     /// # Errors
     ///
     /// Fails while the plug-ins do not run or when they were ended meanwhile, and when one
-    /// of the chain cannot save. Also when they run in another process by now: that one has
+    /// of the chain cannot save or has a dialog open. Also when they run in another process by now: that one has
     /// the settings of before, and knows nothing of what was turned in the window.
     pub fn save(&self, process: u32) -> Result<Option<PluginState>, HostError> {
         let keeper = self.keeper()?;
@@ -237,7 +249,7 @@ pub fn open(
                     .map_err(|error| PluginError::Room(chain.to_string(), error))?,
                 off: {
                     let plugins = chain.plugins.iter().enumerate();
-                    let off = plugins.filter(|(_, plugin)| !plugin.on);
+                    let off = plugins.filter(|(_, is)| !is.on && is.switch.is_none());
                     off.map(|(place, _)| place).collect()
                 },
                 names: (chain.plugins.iter().map(|plugin| plugin.name.clone())).collect(),
@@ -246,18 +258,22 @@ pub fn open(
             let (door, keeper) = Door::open_at_once(program, &plugins, &direct)
                 .map_err(|error| PluginError::Host(chain.to_string(), error))?;
             let keeper = Arc::new(keeper);
-            let on = chain.plugins.iter().map(|plugin| plugin.on).collect();
-            let switches = Switches::new(chain.to_string(), &keeper, on);
-            Ok(Kept {
+            let switches = Switches::new(chain.to_string(), &keeper, &chain.plugins);
+            let mutes = chain.plugins.iter().enumerate();
+            let mutes = mutes.filter_map(|(place, plugin)| Some((place, plugin.mute.clone()?)));
+            let kept = Kept {
                 name: chain.to_string(),
                 strip: chain.strip.clone(),
                 devices: (chain.plugins.iter().map(|plugin| plugin.device.clone())).collect(),
                 door,
                 keeper,
                 switches: switches.map_err(PluginError::Thread)?,
+                mutes: mutes.collect(),
                 events: Vec::new(),
                 known: Known::default(),
-            })
+            };
+            kept.mute(chain.is_muted);
+            Ok(kept)
         });
     Ok(Plugins {
         all: kept.collect::<Result<_, _>>()?,
@@ -327,11 +343,18 @@ impl Plugins {
         (self.all.iter()).map(|kept| (kept.strip.as_str(), kept.keeper.names()))
     }
 
-    /// Whether a plug-in is heard from now on. It goes on working while it is not.
+    /// Whether a plug-in is heard from now on. It goes on working while it is not, unless it
+    /// has a setting of its own for that.
     /// `false` when there is none with this id.
     pub fn switch(&self, strip: &str, device: &str, on: bool) -> bool {
         let found = self.find(strip, device);
         found.is_some_and(|(kept, place)| kept.switches.switch(place, on))
+    }
+
+    /// Tells it to the plug-ins of a strip that want to know.
+    pub fn mute(&self, strip: &str, is_muted: bool) {
+        let of = self.all.iter().filter(|kept| kept.strip == strip);
+        of.for_each(|kept| kept.mute(is_muted));
     }
 
     /// `None` when there is none with this id.

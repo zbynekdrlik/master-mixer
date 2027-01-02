@@ -20,6 +20,8 @@ pub struct Chain {
     /// How loud the strip goes on without them, in dB. They are passed by together,
     /// so it is the lowest of theirs.
     pub without_db: f64,
+    /// The strip is muted, behind them.
+    pub is_muted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +33,10 @@ pub struct Hosted {
     pub state: PluginState,
     /// One that is off works all the same, so it can be switched on while it plays.
     pub on: bool,
+    /// The title of its setting for that, if it has one.
+    pub switch: Option<String>,
+    /// And of the one that says that the strip is muted.
+    pub mute: Option<String>,
 }
 
 impl fmt::Display for Chain {
@@ -89,8 +95,10 @@ impl<'a> Row<'a> {
                             name: name.clone(),
                             state: state.clone(),
                             on: set.on,
+                            switch: device.switch.clone(),
+                            mute: device.mute.clone(),
                         };
-                        row.host(&strip.id, hosted, device, is_cut);
+                        row.host(&strip.id, settings.muted, hosted, device, is_cut);
                         is_cut = false;
                     }
                     _ => row.links.push(Link::Own { device, set }),
@@ -102,7 +110,14 @@ impl<'a> Row<'a> {
         row
     }
 
-    fn host(&mut self, strip: &str, plugin: Hosted, device: &'a Device, is_cut: bool) {
+    fn host(
+        &mut self,
+        strip: &str,
+        is_muted: bool,
+        plugin: Hosted,
+        device: &'a Device,
+        is_cut: bool,
+    ) {
         let plugin_key = device.key.as_ref();
         if let Some(Link::Chain { chain, key }) = self.links.last_mut()
             && !is_cut
@@ -121,6 +136,7 @@ impl<'a> Row<'a> {
                 plugins: vec![plugin],
                 key: plugin_key.map(|_| 0),
                 without_db: device.without_db,
+                is_muted,
             },
             key: plugin_key,
         });

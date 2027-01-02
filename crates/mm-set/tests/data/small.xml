@@ -23,6 +23,10 @@
           FC
         </ProcessorState><ControllerState /></Vst3Preset></Preset><Name Value="Made-up EQ" />
          <Uid><Fields.0 Value="1" /><Fields.1 Value="-1" /><Fields.2 Value="16" /><Fields.3 Value="255" /></Uid></Vst3PluginInfo></PluginDesc>
+        <ParameterList>
+         <PluginFloatParameter Id="0"><ParameterName Value="Amount" /><ParameterId Value="7" /><ParameterValue><Manual Value="1" /></ParameterValue></PluginFloatParameter>
+         <PluginFloatParameter Id="1"><ParameterName Value="Width" /><ParameterId Value="8" /><ParameterValue><Manual Value="0.25" /></ParameterValue></PluginFloatParameter>
+        </ParameterList>
         <SideChain><OnOff><Manual Value="true" /></OnOff><RoutedInput><Routable><Target Value="AudioIn/Track.13/PostFxOut" /></Routable></RoutedInput></SideChain>
        </PluginDevice>
        <AudioEffectGroupDevice Id="3"><On><Manual Value="true" /></On><UserName Value="" />

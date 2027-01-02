@@ -419,7 +419,7 @@ fn strip_settings(
                 .map_err(|problem| format!("{}: {problem}", device.id))?;
             key(ways, found, device)?;
             DeviceSettings {
-                on: found.on,
+                on: is_on(found, device)?,
                 values,
             }
         };
@@ -504,6 +504,25 @@ fn is(found: &Device, sort: &Sort) -> bool {
             Own::Gain => false,
         },
         _ => false,
+    }
+}
+
+/// One with a setting that switches it may be on in Live, and off by that.
+fn is_on(found: &Device, device: &mm_site::Device) -> Result<bool, String> {
+    let (Kind::Plugin(plugin), Some(title)) = (&found.kind, &device.switch) else {
+        return Ok(found.on);
+    };
+    match plugin.settings.get(title).map(String::as_str) {
+        Some("0") => Ok(false),
+        Some("1") => Ok(found.on),
+        Some(at) => Err(format!(
+            "device {}: its {title} is {at} in the set, and a switch is 0 or 1",
+            device.id
+        )),
+        None => Err(format!(
+            "device {}: the set has no {title} of it",
+            device.id
+        )),
     }
 }
 

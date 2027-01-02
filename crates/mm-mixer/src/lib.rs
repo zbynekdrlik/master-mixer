@@ -123,6 +123,9 @@ pub struct Status {
     /// The plug-ins that did not say how they are set when their window was over. What was
     /// turned in it is not in the settings.
     pub unasked: BTreeSet<String>,
+    /// What plug-ins did not take of their switch or of the strip's mute, since they were
+    /// loaded: the set-up file has the title of a setting that they do not have.
+    pub unset: BTreeSet<String>,
     /// Why the settings, or whether it is on, are not in their files. After a restart the
     /// hall would sound as it did before.
     pub unsaved: Option<String>,

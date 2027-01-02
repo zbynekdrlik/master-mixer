@@ -67,6 +67,11 @@ fn a_plug_in_keeps_its_state_and_its_second_input() {
     assert_eq!(plugin.name, "Made-up EQ");
     assert_eq!(plugin.class_id, "00000001ffffffff00000010000000ff");
     assert_eq!(plugin.state, [0x1a, 0x0b, 0xfc]);
+    let settings = plugin.settings.iter();
+    let settings: Vec<_> = settings
+        .map(|(is, at)| (is.as_str(), at.as_str()))
+        .collect();
+    assert_eq!(settings, [("Amount", "1"), ("Width", "0.25")]);
     assert_eq!(
         device.second_input.as_deref(),
         Some("AudioIn/Track.13/PostFxOut")

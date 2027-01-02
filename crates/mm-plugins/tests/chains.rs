@@ -31,6 +31,7 @@ fn main() -> ExitCode {
     sound_goes_through_and_is_counted();
     every_strip_has_its_own_chain();
     each_plug_in_is_switched_by_itself();
+    one_hears_of_its_switch_and_of_the_mute();
     #[cfg(unix)]
     one_that_hangs_holds_nobody_up();
     a_chain_that_is_off_harms_nothing();
@@ -59,12 +60,15 @@ fn chain(name: &str) -> Chain {
             .to_state(),
         ),
         on: true,
+        switch: None,
+        mute: None,
     };
     Chain {
         strip: "voice".to_owned(),
         plugins: vec![plugin("filter", 0.5), plugin("eq", 0.25)],
         key: None,
         without_db: -20.0,
+        is_muted: false,
     }
 }
 
@@ -219,6 +223,90 @@ fn each_plug_in_is_switched_by_itself() {
     drop(plugins);
     let heard = play(Duration::from_millis(50));
     assert!(is(heard, [0.08, 0.8]), "{heard:?}");
+}
+
+/// Each of two plug-ins has its gain for the switch, and its cut for the mute.
+fn one_hears_of_its_switch_and_of_the_mute() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = astack_testplug::install(folder.path()).unwrap();
+    let files = [("astack-testplug".to_owned(), file)];
+    let chain = |on: [bool; 2], is_muted| {
+        let mut chain = chain("astack-testplug");
+        for (plugin, on) in chain.plugins.iter_mut().zip(on) {
+            plugin.on = on;
+        }
+        chain.plugins[0].switch = Some("Gain".to_owned());
+        chain.plugins[1].mute = Some("Cut".to_owned());
+        [Chain { is_muted, ..chain }]
+    };
+    // How it begins: the second one has its gain of 0.25 while it is on.
+    for (on, is_muted, wanted) in [
+        ([true, true], false, 0.2),
+        ([false, true], false, 0.0),
+        ([true, true], true, 0.0),
+        ([true, false], true, 0.8),
+    ] {
+        let chains = chain(on, is_muted);
+        let plugins = running(&chains, &files).unwrap();
+        let mut inside = enter(&chains, &plugins.doors()).unwrap();
+        until(&mut inside[0], wanted);
+        // It is so from the beginning, and not only after a while.
+        for _ in 0..50 {
+            let heard = through(&mut inside[0], 0.8);
+            assert!((heard - wanted).abs() < 1e-6, "{on:?} {is_muted} {heard}");
+        }
+    }
+
+    let chains = chain([true, true], false);
+    let mut plugins = running(&chains, &files).unwrap();
+    let mut inside = enter(&chains, &plugins.doors()).unwrap();
+    until(&mut inside[0], 0.2);
+    plugins.mute("band", true);
+    plugins.mute("voice", true);
+    until(&mut inside[0], 0.0);
+    plugins.mute("voice", false);
+    until(&mut inside[0], 0.2);
+    assert!(plugins.switch("voice", "filter", false));
+    until(&mut inside[0], 0.0);
+    // It is another process then, and is told all the same.
+    through(&mut inside[0], CRASH);
+    let end = Instant::now() + LONG;
+    while !plugins.look().any(|look| look.events.iter().any(is_back)) {
+        assert!(Instant::now() < end);
+        through(&mut inside[0], 0.8);
+    }
+    until(&mut inside[0], 0.0);
+    assert!(plugins.switch("voice", "filter", true));
+    until(&mut inside[0], 0.2);
+    plugins.mute("voice", true);
+    until(&mut inside[0], 0.0);
+    drop((inside, plugins));
+
+    // A title that no plug-in has is told.
+    let mut chains = chain([true, true], false);
+    chains[0].plugins[1].mute = Some("Muted".to_owned());
+    let mut plugins = running(&chains, &files).unwrap();
+    let end = Instant::now() + LONG;
+    loop {
+        let look = plugins.look().next().unwrap();
+        let told = look.events.iter().map(Event::to_string);
+        let told: Vec<_> = told.filter(|event| event.contains("Muted")).collect();
+        if let [event] = &told[..] {
+            assert!(
+                event.starts_with("Muted of astack-testplug ")
+                    && event.contains("no setting Muted"),
+                "{event}"
+            );
+            assert_eq!(look.state, State::Runs);
+            break;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn is_back(event: &Event) -> bool {
+    matches!(event, Event::Back { .. })
 }
 
 /// Plays a block of this value through a chain, and gives its last sample.

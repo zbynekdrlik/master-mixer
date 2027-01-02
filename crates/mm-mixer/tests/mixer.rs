@@ -578,6 +578,50 @@ async fn what_a_surface_writes_is_heard_and_kept() {
     assert_eq!(settings.strips["band"].fader_db, None);
 }
 
+/// The plug-in has its gain at 1 while it is on, and its cut takes all away while the voice
+/// is muted.
+#[tokio::test]
+async fn a_plug_in_hears_of_its_switch_and_of_the_mute() {
+    let stage = Stage::new();
+    let told = "plugin = \"astack-testplug\", switch = \"Gain\", mute = \"Cut\"";
+    // Here the band is what comes out of the plug-in, before the mute.
+    let hall = HALL.replace("plugin = \"astack-testplug\"", told);
+    let band = "kind = \"input\"\ncard = [2, 3]";
+    assert!(hall.contains(told) && hall.contains(band));
+    let hall = hall.replace(band, "kind = \"bus\"\nstrips = [\"voice@before-fader\"]");
+    stage.write(HALL_FILE, &hall);
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(BAND, BAND).await;
+    for _ in 0..2 {
+        hall.hand.all(vec![("voice", What::Mute(true))]).await;
+        hall.hand.until_heard(SILENCE, SILENCE).await;
+        hall.hand.all(vec![("voice", What::Mute(false))]).await;
+        hall.hand.until_heard(BAND, BAND).await;
+    }
+    assert!(hall.mixer.status().unset.is_empty());
+    hall.hand.all(vec![("voice", What::Mute(true))]).await;
+    hall.end().await;
+    // From the beginning.
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(SILENCE, SILENCE).await;
+    hall.end().await;
+
+    let text = std::fs::read_to_string(stage.path(HALL_FILE)).unwrap();
+    stage.write(HALL_FILE, &text.replace("\"Cut\"", "\"Muted\""));
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(SILENCE, BAND).await;
+    let end = Instant::now() + LONG;
+    while hall.mixer.status().unset.is_empty() {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let unset: Vec<_> = hall.mixer.status().unset.into_iter().collect();
+    assert!(
+        matches!(&unset[..], [it] if it.starts_with("voice: Muted of astack-testplug ")),
+        "{unset:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_surface_gets_loudness_and_the_sound_of_a_place() {
     let stage = Stage::new();
@@ -1238,7 +1282,7 @@ async fn it_has_nothing_until_it_is_switched_on() {
     );
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
-        "passed_by": [], "unasked": [], "unsaved": null, "crashes": 0,
+        "passed_by": [], "unasked": [], "unset": [], "unsaved": null, "crashes": 0,
         "settings": {"file": "settings.json", "newer": null, "own": null},
     });
     assert_eq!(status, wanted);
@@ -1419,12 +1463,19 @@ fn to_hosts(mixer: u32, signal: &str) {
     }
 }
 
-/// A mixer with a plug-in that hangs while its window is opened, and who waits for that.
-#[cfg(target_os = "linux")]
+/// A mixer with a plug-in that hangs when its window is wanted, and who waits for that.
+/// Without a desktop its process is stopped, and does not answer at all.
+#[cfg(any(target_os = "linux", windows))]
 async fn hanging(stage: &Stage) -> (Program, String, JoinHandle<(u16, String)>) {
-    let child = Program(program(stage).spawn().unwrap());
+    let opening = stage.path("opening");
+    std::fs::write(&opening, "").unwrap();
+    let mut program = program(stage);
+    program.env(astack_testplug::WINDOW, "");
+    program.env(astack_testplug::OPENING, &opening);
+    let child = Program(program.spawn().unwrap());
     let address = address(stage);
     Hand::new(&address).await.until_ready().await;
+    #[cfg(target_os = "linux")]
     to_hosts(child.0.id(), "-STOP");
     let opens = address.clone();
     let opened = tokio::spawn(async move { window(&opens, "open", "eq").await });
@@ -1433,7 +1484,7 @@ async fn hanging(stage: &Stage) -> (Program, String, JoinHandle<(u16, String)>) 
     (child, address, opened)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn it_can_be_ended_while_a_window_is_opened() {
     let stage = Stage::new();
@@ -1444,17 +1495,22 @@ async fn it_can_be_ended_while_a_window_is_opened() {
     assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn a_window_of_plug_ins_that_are_gone_is_none() {
     let stage = Stage::new();
-    let (child, address, opened) = hanging(&stage).await;
+    let (_child, address, opened) = hanging(&stage).await;
     let told = Instant::now();
     assert_eq!(ask(&address, "POST /api/off", "").await.0, 200);
     assert!(told.elapsed() < Duration::from_secs(5), "{told:?}");
-    to_hosts(child.0.id(), "-CONT");
-    let wanted = (503, "the plug-ins do not run just now".to_owned());
-    assert_eq!(opened.await.unwrap(), wanted);
+    let (number, why) = opened.await.unwrap();
+    assert_eq!(number, 503, "{why}");
+    let why_not = if cfg!(windows) {
+        "the plug-ins do not run just now"
+    } else {
+        "a dialog"
+    };
+    assert!(why.contains(why_not), "{why}");
 }
 
 /// With the desktop of the computer that tests it.
@@ -1558,8 +1614,31 @@ async fn what_is_turned_in_its_window_stays() {
     says(&stage, r#"the plug-ins strip="voice" event=back"#);
     heard(&at, half).await;
 
-    press(&at, 150).await;
+    // Also when they crash while it is open, once the plug-in was asked.
+    let process = press(&at, 150).await;
     heard(&at, more).await;
+    let end = Instant::now() + LONG;
+    let gain = || {
+        let Values::Plugin(state) = &stage.settings().strips["voice"].devices["eq"].values else {
+            panic!("it is a plug-in")
+        };
+        astack_testplug::Settings::from_state(&state.0)
+            .unwrap()
+            .gain
+    };
+    while (gain() - 0.75).abs() > 0.02 {
+        assert!(Instant::now() < end, "{}", gain());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    signal(process, "-KILL");
+    let end = Instant::now() + LONG;
+    while stage.log("mixer").matches("event=back").count() < 2 {
+        assert!(Instant::now() < end, "it is not back");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    heard(&at, more).await;
+
+    press(&at, 150).await;
     for what in ["POST /api/off", "POST /api/on"] {
         assert_eq!(ask(&at, what, "").await.0, 200);
     }
