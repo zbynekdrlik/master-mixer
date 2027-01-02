@@ -133,10 +133,9 @@ fn follow(
         for word in listening.take(&controls, crate::ears::Now::look) {
             tell(to, &word)?;
         }
-        if at < levels {
+        if !is_due(&mut levels, at) {
             continue;
         }
-        levels = next(levels, at);
         tell(to, &FromSound::Levels(heard(&controls, site)))?;
         let playing = ways.players.heard(&controls);
         if !playing.is_empty() {
@@ -158,11 +157,16 @@ fn follow(
     }
 }
 
-/// When levels are told again. Windows wakes a thread 64 times a second, so each time comes
-/// late, and what is late is not added up. The looks themselves stay apart, as [`Fades`]
-/// takes a few of them without a block for a card that stands still.
-fn next(due: Instant, at: Instant) -> Instant {
-    (due + LEVELS).max(at)
+/// Whether levels are told now, which are `due` then or since. Windows wakes a thread 64
+/// times a second, so each time comes late, and what is late is not added up. The looks
+/// themselves stay apart, as [`Fades`] takes a few of them without a block for a card that
+/// stands still.
+fn is_due(due: &mut Instant, at: Instant) -> bool {
+    let is = at >= *due;
+    if is {
+        *due = (*due + LEVELS).max(at);
+    }
+    is
 }
 
 /// Whether `long` is over since the `last` time, which is `at` then.
@@ -310,20 +314,18 @@ mod tests {
     fn what_comes_late_is_not_added_up() {
         let begun = Instant::now();
         let mut due = begun;
-        let mut told = 0;
         // Ten seconds in which Windows wakes it 64 times each.
-        for tick in 0..640 {
-            let at = begun + Duration::from_micros(15_625 * tick);
-            if at >= due {
-                due = next(due, at);
-                told += 1;
-            }
-        }
+        let ticks = (0..640).map(|tick| begun + Duration::from_micros(15_625 * tick));
+        let told = ticks.filter(|at| is_due(&mut due, *at)).count();
         // With what is late added up it would be 320.
         assert_eq!(told, 333);
-        // After a long stop it goes on from now.
+        // After a long stop it goes on from now, and it is due at the very moment.
         let at = due + Duration::from_secs(9);
-        assert_eq!(next(due, at), at);
+        let next = [Duration::ZERO, Duration::ZERO, LEVELS / 2, LEVELS, LEVELS];
+        assert_eq!(
+            next.map(|after| is_due(&mut due, at + after)),
+            [true, true, false, true, false]
+        );
     }
 
     #[test]
