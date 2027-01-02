@@ -45,8 +45,9 @@ struct Args {
     /// Where a plug-in is installed, by the name it has in the set-up file
     #[arg(long = "plugin", value_name = "NAME=FILE", value_parser = pair)]
     plugins: Vec<(String, PathBuf)>,
-    /// The sound of a strip: a WAV file with as many channels as it has, or with two that
-    /// are the same
+    /// What comes into a strip from the card: a WAV file with as many channels as it has, or
+    /// with two that are the same. As voice@in what was recorded there, which has the trim
+    /// already
     #[arg(long = "in", value_name = "STRIP=FILE", value_parser = pair, required = true)]
     inputs: Vec<(String, PathBuf)>,
     /// Writes the sound of this place too, as voice@after-fader
@@ -88,7 +89,7 @@ fn text(file: &Path) -> Result<String, String> {
 
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let site = Site::parse(&text(&args.set_up)?)?;
-    let settings: Settings = serde_json::from_str(&text(&args.settings)?)?;
+    let mut settings: Settings = serde_json::from_str(&text(&args.settings)?)?;
     // It has its name once it is a result.
     let name = args.to.file_name().ok_or("the folder needs a name")?;
     let part = (args.to).with_file_name(format!("{}.part", name.display()));
@@ -98,8 +99,17 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         }
     }
     let mut inputs: Vec<Recorded> = Vec::new();
-    for (strip, file) in &args.inputs {
-        if inputs.iter().any(|input| input.strip == *strip) {
+    for (place, file) in &args.inputs {
+        let strip = match place.strip_suffix("@in") {
+            Some(strip) => {
+                if let Some(settings) = settings.strips.get_mut(strip) {
+                    settings.trim_db = 0.0;
+                }
+                strip
+            }
+            None => place,
+        };
+        if inputs.iter().any(|input| input.strip == strip) {
             let file = file.display();
             return Err(format!("{file}: strip {strip} has another file already").into());
         }
