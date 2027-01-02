@@ -47,22 +47,38 @@ impl How {
 pub fn meaning(status: &Status) -> Cow<'static, str> {
     let known = match How::of(status) {
         How::Plays => "Zvuk do haly ide cez tento mixer.",
-        How::Ends => "Ešte pár sekúnd ho môže byť počuť. Ableton zapni, až keď bude vypnutý.",
+        How::Ends => {
+            "Ešte pár sekúnd ho môže byť počuť. Ableton zapni, až keď tu bude, že mixer je vypnutý."
+        }
         How::Off => "Zvuk do haly cez tento mixer nejde.",
         How::Stuck => {
             "Jeho zvuk sa neukončil a môže držať zvukovú kartu, takže by ju Ableton nedostal. \
-             Vypni ho znova cez ikonu vedľa hodín."
+             Vypni mixer znova cez ikonu vedľa hodín."
         }
         How::Silent => match status.because.as_deref() {
             Some(because::STARTS) => "Zapína sa, o chvíľu začne hrať.",
             Some(because::LOADS) => "Načítava pluginy, potom začne hrať.",
             Some(because::OPENS) => "Otvára zvukovú kartu, potom začne hrať.",
             Some(because::AGAIN) => "Zvuk spadol a práve sa spúšťa znova.",
-            Some(why) => return format!("Je zapnutý, ale nič z neho nepočuť. Hlási: {why}").into(),
+            Some(why) => return silent(why).into(),
             None => "Je zapnutý, ale nič z neho nepočuť.",
         },
     };
     known.into()
+}
+
+/// What does not pass by itself, with what the computer says of it.
+fn silent(why: &str) -> String {
+    let known = [
+        (because::NO_PLUGINS, "pluginy sa nedajú načítať"),
+        (because::NO_SOUND, "zvuk sa nedá spustiť"),
+    ];
+    let mut known = known.iter();
+    let known = known.find_map(|(begins, words)| Some((words, why.strip_prefix(begins)?)));
+    match known {
+        Some((words, more)) => format!("Je zapnutý, ale nič z neho nepočuť: {words}{more}"),
+        None => format!("Je zapnutý, ale nič z neho nepočuť. Hlási: {why}"),
+    }
 }
 
 /// What is not as it should be, each with what it means for the hall.
@@ -173,7 +189,10 @@ pub(crate) mod tests {
             assert_eq!(is(false, plays, why).0, How::Ends);
         }
         let (_, says) = is(false, true, None);
-        assert!(says.contains("až keď bude vypnutý"), "{says}");
+        assert!(
+            says.contains("až keď tu bude, že mixer je vypnutý"),
+            "{says}"
+        );
         let (how, says) = is(false, false, Some(because::OFF));
         assert_eq!(how, How::Off);
         assert_eq!(says, "Zvuk do haly cez tento mixer nejde.");
@@ -196,6 +215,13 @@ pub(crate) mod tests {
         assert_eq!(BTreeSet::from(said).len(), known.len());
         let (_, says) = is(true, false, Some("no driver is called A"));
         assert!(says.ends_with("Hlási: no driver is called A"), "{says}");
+        for (begins, words) in [
+            (because::NO_PLUGINS, "pluginy sa nedajú načítať: a reason"),
+            (because::NO_SOUND, "zvuk sa nedá spustiť: a reason"),
+        ] {
+            let (_, says) = is(true, false, Some(&format!("{begins}: a reason")));
+            assert!(says.ends_with(words), "{says}");
+        }
         assert!(is(true, false, None).1.ends_with("nepočuť."));
         let all = [How::Plays, How::Silent, How::Ends, How::Off, How::Stuck].map(How::short);
         assert_eq!(BTreeSet::from(all).len(), 5);

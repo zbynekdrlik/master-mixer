@@ -9,7 +9,7 @@ pub enum Light {
     Green,
     /// It plays, and something is not as it should be.
     Yellow,
-    /// It should be heard and is not, or keeps the card from Ableton.
+    /// It should be heard and is not, or keeps the card from Ableton, or nobody knows.
     Red,
     /// It is switched off.
     Grey,
@@ -41,31 +41,35 @@ pub struct Switch {
     pub on: bool,
 }
 
-/// What is known of the mixer. One that is gone while it should play is silence in the hall, and
-/// must not look like one that is switched off.
+/// What is known of the mixer. One that does not answer may be silence in the hall, or still have
+/// the card, and must not look like one that is switched off: unless it said so before.
 #[derive(Debug, Default)]
 pub struct Watch {
-    was_on: bool,
+    last: Option<How>,
 }
 
 impl Watch {
+    /// Before it was asked.
+    #[must_use]
+    pub fn first() -> View {
+        View {
+            light: Light::Grey,
+            line: "master-mixer".into(),
+        }
+    }
+
     /// What is shown for `status`; `None` when the mixer does not answer.
     pub fn view(&mut self, status: Option<&Status>) -> View {
         let Some(status) = status else {
-            return if self.was_on {
-                View {
-                    light: Light::Red,
-                    line: "master-mixer: neodpovedá, a bol zapnutý".into(),
-                }
-            } else {
-                View {
-                    light: Light::Grey,
-                    line: "master-mixer: neodpovedá".into(),
-                }
+            let (light, more) = match self.last {
+                Some(How::Off) => (Light::Grey, ", a bol vypnutý"),
+                _ => (Light::Red, ""),
             };
+            let line = format!("master-mixer: neodpovedá{more}");
+            return View { light, line };
         };
-        self.was_on = status.on;
         let how = How::of(status);
+        self.last = Some(how);
         let is_well = wrong(status).is_empty();
         let light = match how {
             How::Plays if is_well => Light::Green,
@@ -142,7 +146,8 @@ mod tests {
     #[test]
     fn the_light_and_the_line_say_how_it_is() {
         let mut watch = Watch::default();
-        assert_eq!(watch.view(None).light, Light::Grey);
+        // It may have been on before the computer was started.
+        assert_eq!(watch.view(None).light, Light::Red);
         for (is, light, line) in [
             ((true, true, 0), Light::Green, "hrá"),
             ((true, true, 1), Light::Yellow, "hrá, pozri stránku"),
@@ -155,13 +160,14 @@ mod tests {
             let line = format!("master-mixer 1.2.3: {line}");
             let shown = watch.view(Some(&status(on, plays, crashes)));
             assert_eq!(shown, View { light, line }, "{is:?}");
-            // Gone while it is off is nothing for the hall.
-            let light = if on { Light::Red } else { Light::Grey };
+            // Only one that has ended its sound is nothing for the hall when it goes.
+            let light = if on || plays { Light::Red } else { Light::Grey };
             assert_eq!(watch.view(None).light, light, "{is:?}");
         }
         let mut stuck = status(false, false, 0);
         stuck.because = Some(because::STUCK.into());
         assert_eq!(watch.view(Some(&stuck)).light, Light::Red);
+        assert_eq!(watch.view(None).light, Light::Red);
     }
 
     #[test]

@@ -39,8 +39,8 @@ It stays on or off over every end and every update.
 is not as it should be and what that means for the hall, and the version. It takes no command, so it
 needs no key; strips and their values are at the surfaces. Beside the clock of the computer itself is
 an icon in the colour of the state: green plays, yellow plays and something is not as it should be, red
-is on and not heard, or off and still has the card, or gone while it was on; grey is off. It opens the
-page, and switches the mixer on and off. Hiding it does not end the mixer, and it is there again with
+is on and not heard, or off and still has the card, or does not answer; grey is off. It opens the page,
+and switches the mixer on and off. Hiding it does not end the mixer, and it is there again with
 the next logon.
 
 An import into a mixer that is installed already has to be the newest file, and the mixer must not write meanwhile:

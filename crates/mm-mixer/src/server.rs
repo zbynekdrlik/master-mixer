@@ -451,7 +451,7 @@ impl Server {
             self.patience = after(PATIENCE);
             let opened = self.open().map_err(|error| {
                 tracing::error!(%error, "the plug-ins cannot be loaded");
-                self.tell(Err(format!("the plug-ins cannot be loaded: {error}")));
+                self.tell(Err(format!("{}: {error}", because::NO_PLUGINS)));
                 after(LOAD)
             })?;
             self.plugins = Some(opened);
@@ -650,7 +650,7 @@ impl Server {
             }
             Err(error) => {
                 tracing::error!(%error, "the sound cannot be started");
-                self.tell(Err(format!("the sound cannot be started: {error}")));
+                self.tell(Err(format!("{}: {error}", because::NO_SOUND)));
                 Child::Comes(after(AGAIN))
             }
         }

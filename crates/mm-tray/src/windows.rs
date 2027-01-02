@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use mm_state::Status;
-use mm_tray::{FILE, Place, SIZE, Watch, picture, switch};
+use mm_tray::{FILE, Place, SIZE, View, Watch, picture, switch};
 use wstack_tray::{Ended, Line, Picture, Shown, Tray, ask, copy, end, open, own_address};
 
 /// The mixer's icon in the taskbar
@@ -49,10 +49,14 @@ fn run(root: &Path) -> Result<Ended, Box<dyn Error>> {
     let place = Place::parse(&std::fs::read_to_string(root.join(FILE))?)?;
     let status = place.status();
     let mut watch = Watch::default();
-    let first = shown(&mut watch, None);
-    let ended = Tray::new(NAME, first).click(Do::Open).run(
-        move || shown(&mut watch, ask(&status).ok().as_ref()),
-        move |what| {
+    let first = shown(Watch::first(), None);
+    let look = move || {
+        let status = ask(&status).ok();
+        shown(watch.view(status.as_ref()), status.as_ref())
+    };
+    let ended = Tray::new(NAME, first)
+        .click(Do::Open)
+        .run(look, move |what| {
             match what {
                 Do::Open => open(&place.here()),
                 Do::Copy => copy(&place.everywhere(own_address())),
@@ -63,8 +67,7 @@ fn run(root: &Path) -> Result<Ended, Box<dyn Error>> {
                 Do::End => return ControlFlow::Break(()),
             }
             ControlFlow::Continue(())
-        },
-    )?;
+        })?;
     Ok(ended)
 }
 
@@ -77,8 +80,7 @@ enum Do {
     End,
 }
 
-fn shown(watch: &mut Watch, status: Option<&Status>) -> Shown<Do> {
-    let now = watch.view(status);
+fn shown(now: View, status: Option<&Status>) -> Shown<Do> {
     let switch = match switch(status) {
         Some(switch) => {
             let sure = Line::Does(switch.sure.into(), Do::Switch(switch.on));
