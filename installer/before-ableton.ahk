@@ -31,9 +31,9 @@ BeforeAbleton(OnFile, Off)
         return
     if (Answer = 0)
     {
-        ; A mixer that does not answer is ended. Its task starts it again, and then it is off.
+        ; A mixer that does not answer is ended. Its task starts it again, and without the
+        ; file it is off.
         FileDelete, %OnFile%
-        FileAppend, false`n, %OnFile%, UTF-8-RAW
         if not ErrorLevel
         {
             RunWait, %ComSpec% /c taskkill /F /IM mm-mixer.exe, , Hide
