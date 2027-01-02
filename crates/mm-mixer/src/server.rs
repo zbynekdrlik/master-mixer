@@ -364,9 +364,8 @@ impl Server {
                 (self.status).send_if_modified(|status| status.unasked.remove(&name));
             }
             // A dialog may be open, and it is asked again.
-            (_, Err(HostError::Busy)) if !is_over => tracing::debug!(%of, "it does not answer"),
             (_, Err(error)) if !is_over => {
-                tracing::warn!(%of, %error, "it does not say how it is set");
+                tracing::info!(%of, %error, "it does not say yet how it is set");
             }
             (_, Err(error)) => {
                 tracing::error!(%of, %error, "what was turned in its window is not known");
@@ -1411,9 +1410,16 @@ mod tests {
             assert_eq!(is, Values::Plugin(wanted));
         }
         // While a dialog is open nothing is lost yet.
-        let is = turn(&mut server, Err(HostError::Busy));
-        assert_eq!(is, Values::Plugin(PluginState(b"more".to_vec())));
+        for error in [HostError::Busy, HostError::Down] {
+            let is = turn(&mut server, Err(error));
+            assert_eq!(is, Values::Plugin(PluginState(b"more".to_vec())));
+        }
         let after = server.settings.clone();
+        // It may be open still when the window is over.
+        server.turned(&eq, Err(HostError::Busy), true);
+        assert!(server.opened.is_none());
+        assert_eq!(server.status.borrow().unasked.len(), 1);
+        assert_eq!(server.settings, after);
         drop(server);
         assert_eq!(loaded(&setup).0.settings, after);
     }
