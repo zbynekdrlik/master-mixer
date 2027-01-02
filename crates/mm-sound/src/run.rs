@@ -20,9 +20,9 @@ use crate::wire::{FromSound, Now, Start, ToSound};
 
 /// How often what the listeners heard is taken.
 const TAKES: Duration = Duration::from_millis(10);
-/// At every so many of these times levels are told, and it is looked whether it
-/// plays. Surfaces get them 30 times a second.
-const LEVELS: u64 = 3;
+/// How often levels are told, and it is looked whether it plays. Surfaces get them 30 times
+/// a second.
+const LEVELS: Duration = Duration::from_millis(30);
 /// How often the log is told how long the blocks took.
 const MINUTE: Duration = Duration::from_secs(60);
 /// How often it is told at most that a number went up.
@@ -115,7 +115,7 @@ fn follow(
         players: Players::default(),
     };
     let mut due = Instant::now();
-    let mut takes: u64 = 0;
+    let mut levels = due;
     let mut told: Option<(Instant, Now)> = None;
     let mut logged = due;
     loop {
@@ -133,8 +133,7 @@ fn follow(
         for word in listening.take(&controls, crate::ears::Now::look) {
             tell(to, &word)?;
         }
-        takes += 1;
-        if !takes.is_multiple_of(LEVELS) {
+        if !is_due(&mut levels, at) {
             continue;
         }
         tell(to, &FromSound::Levels(heard(&controls, site)))?;
@@ -156,6 +155,18 @@ fn follow(
             told = Some((at, now));
         }
     }
+}
+
+/// Whether levels are told now, which are `due` then or since. Windows wakes a thread 64
+/// times a second, so each time comes late, and what is late is not added up. The looks
+/// themselves stay apart, as [`Fades`] takes a few of them without a block for a card that
+/// stands still.
+fn is_due(due: &mut Instant, at: Instant) -> bool {
+    let is = at >= *due;
+    if is {
+        *due = (*due + LEVELS).max(at);
+    }
+    is
 }
 
 /// Whether `long` is over since the `last` time, which is `at` then.
@@ -297,6 +308,24 @@ mod tests {
             stands(&status, Vec::new(), 0),
             Err(SoundError::Fault)
         ));
+    }
+
+    #[test]
+    fn what_comes_late_is_not_added_up() {
+        let begun = Instant::now();
+        let mut due = begun;
+        // Ten seconds in which Windows wakes it 64 times each.
+        let ticks = (0..640).map(|tick| begun + Duration::from_micros(15_625 * tick));
+        let told = ticks.filter(|at| is_due(&mut due, *at)).count();
+        // With what is late added up it would be 320.
+        assert_eq!(told, 333);
+        // After a long stop it goes on from now, and it is due at the very moment.
+        let at = due + Duration::from_secs(9);
+        let next = [Duration::ZERO, Duration::ZERO, LEVELS / 2, LEVELS, LEVELS];
+        assert_eq!(
+            next.map(|after| is_due(&mut due, at + after)),
+            [true, true, false, true, false]
+        );
     }
 
     #[test]
