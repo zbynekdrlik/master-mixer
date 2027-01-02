@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use astack_beside::Aside;
+use astack_beside::Relay;
 use astack_core::Beside;
 use mm_dfb::{Filters, open};
 use mm_mix::Filter;
@@ -34,8 +34,13 @@ fn filter(strip: &str) -> Filter {
     }
 }
 
-fn opened(filters: &[Filter]) -> (Vec<Aside>, Filters) {
-    open(filters, (RATE, BLOCK), Path::new(NOWHERE)).unwrap()
+fn opened(filters: &[Filter]) -> (Vec<Relay>, Filters) {
+    opened_in(Path::new(NOWHERE), filters)
+}
+
+fn opened_in(folder: &Path, filters: &[Filter]) -> (Vec<Relay>, Filters) {
+    let (relays, filters) = open(filters, (RATE, BLOCK), folder).unwrap();
+    (relays, filters.unwrap())
 }
 
 /// A tone with overtones that gets louder and quieter, as somebody who sings.
@@ -46,15 +51,15 @@ fn voice(nth: u64) -> f64 {
 }
 
 /// What comes out of a filter for so many blocks of the voice, and the voice itself.
-fn play(aside: &mut Aside, from: u64, blocks: u64) -> (Vec<f64>, Vec<f64>) {
+fn play(relay: &mut Relay, from: u64, blocks: u64) -> (Vec<f64>, Vec<f64>) {
     let (mut heard, mut sound) = (Vec::new(), Vec::new());
     for block in from..from + blocks {
         let start = block * BLOCK as u64;
         let coming: Vec<f64> = (start..).take(BLOCK).map(voice).collect();
         let silent = [0.0; BLOCK];
-        aside.hand([&coming, &coming], [&silent, &silent]);
+        relay.hand([&coming, &coming], [&silent, &silent]);
         let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
-        aside.take([&mut left, &mut right], Instant::now() + PATIENCE);
+        relay.take([&mut left, &mut right], Instant::now() + PATIENCE);
         assert_eq!(left, right);
         heard.extend(left);
         sound.extend(coming);
@@ -83,9 +88,9 @@ fn peaks(sound: &[f64]) -> Vec<f64> {
 
 #[test]
 fn one_that_is_off_is_not_there_and_switching_it_is_no_hole() {
-    let (mut asides, mut filters) = opened(&[filter("one"), filter("two")]);
-    let mut second = asides.pop().unwrap();
-    let mut first = asides.pop().unwrap();
+    let (mut relays, mut filters) = opened(&[filter("one"), filter("two")]);
+    let mut second = relays.pop().unwrap();
+    let mut first = relays.pop().unwrap();
     play(&mut first, 0, 100);
     // Of the other strip, of another device, and of another sort: nothing for it.
     filters.change(&[
@@ -103,8 +108,8 @@ fn one_that_is_off_is_not_there_and_switching_it_is_no_hole() {
         ),
     ]);
     let words = |filters: &mut Filters| -> Vec<String> {
-        let all = filters.look().map(|does| {
-            assert_eq!((does.device, does.past), ("dfb", None));
+        let all = filters.look().into_iter().map(|does| {
+            assert_eq!((&*does.device, does.past), ("dfb", None));
             format!("{}: {}", does.strip, does.word)
         });
         all.collect()
@@ -140,28 +145,28 @@ fn the_mute_of_its_strip_reaches_it() {
         is_muted: true,
         ..filter("one")
     };
-    let (mut asides, filters) = opened(&[muted]);
-    let (heard, _) = play(&mut asides[0], 0, 100);
+    let (mut relays, filters) = opened(&[muted]);
+    let (heard, _) = play(&mut relays[0], 0, 100);
     assert!(peaks(&heard).last().unwrap() < &1e-9);
     filters.change(&[change("one", What::Muted(false))]);
-    let (heard, _) = play(&mut asides[0], 100, 100);
+    let (heard, _) = play(&mut relays[0], 100, 100);
     assert!(peaks(&heard).last().unwrap() > &0.01);
     filters.change(&[change("one", What::Muted(true))]);
-    let (heard, _) = play(&mut asides[0], 200, 100);
+    let (heard, _) = play(&mut relays[0], 200, 100);
     assert!(peaks(&heard).last().unwrap() < &1e-9);
 }
 
 #[test]
 fn what_it_was_late_with_is_told() {
-    let (mut asides, mut filters) = opened(&[filter("one")]);
-    play(&mut asides[0], 0, 10);
-    let past = |filters: &mut Filters| filters.look().next().unwrap().past;
+    let (mut relays, mut filters) = opened(&[filter("one")]);
+    play(&mut relays[0], 0, 10);
+    let past = |filters: &mut Filters| filters.look().remove(0).past;
     assert_eq!(past(&mut filters), None);
     let silent = [0.0; BLOCK];
-    asides[0].hand([&silent, &silent], [&silent, &silent]);
+    relays[0].hand([&silent, &silent], [&silent, &silent]);
     let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
     // It is to be there at once.
-    asides[0].take([&mut left, &mut right], Instant::now());
+    relays[0].take([&mut left, &mut right], Instant::now());
     let late = Some("it was late (blocks: 1)".to_owned());
     assert_eq!(past(&mut filters), late);
     assert_eq!(past(&mut filters), None);
@@ -174,12 +179,12 @@ fn the_log_hears_of_those_that_did_something() {
         on: false,
         ..filter("off")
     };
-    let (mut asides, mut filters) = opened(&[filter("one"), off]);
+    let (mut relays, mut filters) = opened(&[filter("one"), off]);
     assert_eq!(filters.report(), [""; 0]);
-    for aside in &mut asides {
-        play(aside, 0, 20);
+    for relay in &mut relays {
+        play(relay, 0, 20);
     }
-    filters.look().for_each(drop);
+    filters.look();
     let told = filters.report();
     assert!(
         told[0].starts_with("one: dfb: 20 steps: median "),
@@ -203,4 +208,57 @@ fn what_cannot_be_is_told_with_its_name() {
     let error = open(&[nowhere], (RATE, BLOCK), Path::new(NOWHERE)).err();
     let words = "one: dfb: there is no processor 64: they count from 0 to 63";
     assert_eq!(error.unwrap().to_string(), words);
+}
+
+/// Somebody copies it into the folder while the mixer plays.
+#[test]
+fn another_network_is_taken_while_it_plays() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut relays, mut filters) = opened_in(folder.path(), &[filter("one"), filter("two")]);
+    filters.change(&[change("two", switch(false))]);
+    let mut blocks = 0;
+    let mut heard = Vec::new();
+    let mut play_on = |filters: &mut Filters, looks: usize| {
+        for _ in 0..looks {
+            for relay in &mut relays {
+                let (sound, _) = play(relay, blocks, 20);
+                heard.push(sound);
+            }
+            blocks += 20;
+            for does in filters.look() {
+                assert_eq!((does.past, does.is_gone), (None, false));
+            }
+        }
+    };
+    play_on(&mut filters, 5);
+    // One that is none changes nothing.
+    let file = folder.path().join("voice.dfnn");
+    std::fs::write(&file, b"it is none").unwrap();
+    play_on(&mut filters, 5);
+    let steps = |filters: &mut Filters| filters.report().concat();
+    let told = steps(&mut filters);
+    assert!(
+        told.contains("of 200 blocks since the start 0 went past it"),
+        "{told}"
+    );
+    let other = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/other.dfnn");
+    std::fs::copy(other, file).unwrap();
+    let until = Instant::now() + PATIENCE;
+    loop {
+        play_on(&mut filters, 1);
+        // The next ones count anew.
+        let told = steps(&mut filters);
+        if told.contains("of 20 blocks since the start") || told.contains("of 0 blocks") {
+            break;
+        }
+        assert!(Instant::now() < until, "{told}");
+    }
+    play_on(&mut filters, 5);
+    // The one that was switched off is so again, and the other one has no hole.
+    let does = filters.look();
+    assert_eq!([&*does[0].word, &*does[1].word], ["waits", "off"]);
+    let one: Vec<f64> = heard.iter().step_by(2).skip(1).flatten().copied().collect();
+    let lowest = peaks(&one).into_iter().fold(f64::INFINITY, f64::min);
+    assert!(lowest > 0.005, "{lowest}");
+    assert!(filters.problems().is_empty(), "{:?}", filters.problems());
 }

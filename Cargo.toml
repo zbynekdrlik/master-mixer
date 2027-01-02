@@ -11,14 +11,14 @@ repository = "https://github.com/zbynekdrlik/master-mixer"
 
 [workspace.dependencies]
 # What is done to the sound, all of astack from one tag.
-astack-beside = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
-astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
-astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
-astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
-astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
-astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
-astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
-astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.26.0" }
+astack-beside = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
+astack-core = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
+astack-dynamics = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
+astack-graph = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
+astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
+astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
+astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
+astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.27.0" }
 # What is around a page and a program, all of wstack from one tag.
 wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }
 wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.41.0" }

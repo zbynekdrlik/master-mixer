@@ -82,12 +82,12 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
     let plan = Plan::new(&site, &settings, &[])?;
     let chains = mm_plugins::enter(&plan.chains(), &doors)?;
     let sound = (site.rate, site.block);
-    let (asides, filters) = mm_dfb::open(&plan.filters(), sound, &network)?;
+    let (relays, filters) = mm_dfb::open(&plan.filters(), sound, &network)?;
     let Mixer {
         sound,
         controls,
         listeners,
-    } = plan.build(chains, asides)?;
+    } = plan.build(chains, relays)?;
     let listening = Listening::new(listeners, site.rate);
     let cables = Cables::new(&site, &sound, &controls);
     let home = Arc::new(Mutex::new(Some(sound)));
@@ -157,14 +157,13 @@ fn follow(
             let took = played.takes.look();
             tracing::info!(?took, "how long the blocks took");
         }
-        if is_time(&mut looked, at, SECOND) {
-            let filters = filtered(&mut ways.filters);
-            if !filters.is_empty() {
-                tell(to, &FromSound::Filters(filters))?;
-            }
+        if is_time(&mut looked, at, SECOND)
+            && let Some(filters) = &mut ways.filters
+        {
+            tell(to, &FromSound::Filters(filtered(filters)))?;
         }
         if is_time(&mut reported, at, REPORTS) {
-            for line in ways.filters.report() {
+            for line in ways.filters.iter_mut().flat_map(Filters::report) {
                 tracing::info!(line, "dfb");
             }
         }
@@ -208,7 +207,7 @@ fn is_news(told: &Now, now: &Now, after: Duration) -> bool {
 struct Ways {
     fades: Fades,
     players: Players,
-    filters: Filters,
+    filters: Option<Filters>,
 }
 
 /// The server knows what can be, so what cannot is an error of ours. The sound goes
@@ -222,8 +221,8 @@ fn asked(controls: &mut Controls, listening: &mut Listening, ways: &mut Ways, li
                 }
             }
             let done = controls.change(&changes).map_err(|e| e.to_string());
-            if done.is_ok() {
-                ways.filters.change(&changes);
+            if let (Ok(()), Some(filters)) = (&done, &ways.filters) {
+                filters.change(&changes);
             }
             done
         }
@@ -258,9 +257,9 @@ fn asked(controls: &mut Controls, listening: &mut Listening, ways: &mut Ways, li
 }
 
 fn filtered(filters: &mut Filters) -> Vec<Filtered> {
-    let all = filters.look().map(|does| Filtered {
-        strip: does.strip.to_owned(),
-        device: does.device.to_owned(),
+    let all = filters.look().into_iter().map(|does| Filtered {
+        strip: does.strip,
+        device: does.device,
         does: does.word,
         takes_db: does.takes_db,
         past: does.past,

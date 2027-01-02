@@ -137,8 +137,8 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     }
     let sound = (site.rate, site.block);
     let folder = args.set_up.parent().unwrap_or(Path::new(""));
-    let (asides, mut filters) = mm_dfb::open(&filters, sound, folder)?;
-    let mut mixer = plan.build(mm_plugins::enter(&chains, &plugins.doors())?, asides)?;
+    let (relays, mut filters) = mm_dfb::open(&filters, sound, folder)?;
+    let mut mixer = plan.build(mm_plugins::enter(&chains, &plugins.doors())?, relays)?;
     let silent = site.strips.iter().filter(|strip| {
         matches!(strip.source, Source::Card(_))
             && !inputs.iter().any(|input| input.strip == strip.id)
@@ -176,10 +176,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     pace.wait();
     let took = began.elapsed().as_secs_f64();
     written.finish()?;
-    for line in filters.report() {
+    for line in filters.iter_mut().flat_map(Filters::report) {
         println!("{line}");
     }
-    check(&mixer, &mut plugins, &filters, length.all())?;
+    check(&mixer, &mut plugins, filters.as_ref(), length.all())?;
     std::fs::rename(&part, &args.to)
         .map_err(|error| format!("{} is whole, but keeps its name: {error}", part.display()))?;
     let blocks = length.sound;
@@ -191,11 +191,11 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 fn check(
     mixer: &Mixer,
     plugins: &mut Plugins,
-    filters: &Filters,
+    filters: Option<&Filters>,
     blocks: u64,
 ) -> Result<(), Box<dyn Error>> {
     let mut problems = plugins.problems(blocks);
-    problems.extend(filters.problems());
+    problems.extend(filters.into_iter().flat_map(Filters::problems));
     let broken = mixer.controls.broken().into_iter();
     problems.extend(broken.map(|(name, blocks)| format!("{name}: {blocks} blocks were no sound")));
     if problems.is_empty() {
