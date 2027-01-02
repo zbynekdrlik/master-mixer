@@ -365,7 +365,7 @@ fn levels_come_thirty_times_a_second_and_loudness_five() {
     }))));
     played.say(&listen(&["voice@in"]));
     // By the time of the sound itself, as this here may be held up.
-    let (mut takes, mut levels, mut louds, mut first) = (0, 0, 0, None);
+    let (mut looks, mut levels, mut louds, mut first) = (Vec::new(), 0, 0, None);
     let ms = loop {
         match played.until(Some) {
             FromSound::Heard(heard) => {
@@ -374,18 +374,24 @@ fn levels_come_thirty_times_a_second_and_loudness_five() {
                 if ms >= first + 1500 {
                     break ms - first;
                 }
-                takes += 1;
+                looks.push(ms);
             }
             FromSound::Levels(_) if first.is_some() => levels += 1,
             FromSound::Loud(_) if first.is_some() => louds += 1,
             _ => {}
         }
     };
-    // They may be fewer on a busy computer, but not more: then the sound is taken less
-    // often too.
+    // On a busy computer the sound is taken less often, and they can come only then.
+    let (mut due, mut wanted) = (looks[0], 0);
+    for at in looks {
+        if at >= due {
+            due = at.max(due + 30);
+            wanted += 1;
+        }
+    }
     assert!(
-        (takes / 3 - 1..=ms / 20).contains(&levels),
-        "{levels} in {ms} ms and {takes} times"
+        (wanted * 9 / 10 - 1..=ms / 20).contains(&levels),
+        "{levels} and not {wanted} in {ms} ms"
     );
     assert!(
         (ms / 600..=ms / 200 + 2).contains(&louds),

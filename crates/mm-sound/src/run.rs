@@ -319,7 +319,8 @@ mod tests {
                 told += 1;
             }
         }
-        assert!((300..=335).contains(&told), "{told}");
+        // With what is late added up it would be 320.
+        assert_eq!(told, 333);
         // After a long stop it goes on from now.
         let at = due + Duration::from_secs(9);
         assert_eq!(next(due, at), at);
