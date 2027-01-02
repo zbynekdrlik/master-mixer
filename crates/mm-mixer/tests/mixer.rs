@@ -1543,6 +1543,43 @@ async fn no_page_in_a_browser_switches_it_without_the_key() {
     assert!(!hall.mixer.status().on);
 }
 
+/// The page has a name of ours in the internet, through a tunnel that ends on the mixer's computer.
+#[tokio::test]
+async fn the_page_is_there_under_its_public_name() {
+    let stage = Stage::new();
+    let hall = Hall::new(&stage).await;
+    let door = format!("GET {}/state", mm_state::DOOR);
+    for (name, number) in [
+        ("mixer.newlevel.media", 200),
+        ("newlevel.media.somewhere.example", 403),
+    ] {
+        let page = format!("Origin: https://{name}\r\nCf-Connecting-Ip: 192.0.2.7\r\n");
+        // wstack's own, so it is there when the page was not built.
+        for what in ["GET /wstack-load.js", "GET /api/status", &door] {
+            let answer = say_to(&hall.address, name, what, &page, "").await;
+            assert_eq!(answer.0, number, "{name} {what}: {}", answer.1);
+        }
+    }
+    hall.end().await;
+}
+
+/// Who comes through the tunnel comes from the mixer's own computer, and is no program on it.
+#[tokio::test]
+async fn nobody_from_outside_switches_it_without_the_key() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    let outside = "Cf-Connecting-Ip: 192.0.2.7\r\n";
+    for what in ["off", "stop", "on"] {
+        let answer = ask(&hall.address, &format!("POST /api/{what}"), outside).await;
+        assert_eq!(answer.0, 403, "{what}: {}", answer.1);
+    }
+    assert!(hall.mixer.status().on);
+    let with = format!("{outside}Authorization: Bearer {KEY}\r\n");
+    assert_eq!(ask(&hall.address, "POST /api/off", &with).await.0, 200);
+    hall.end().await;
+}
+
 /// Opens the window of a device of the voice, or closes it.
 async fn window(address: &str, what: &str, device: &str) -> (u16, String) {
     window_of(address, what, "voice", device).await
@@ -1884,9 +1921,14 @@ async fn ask(address: &str, what: &str, more: &str) -> (u16, String) {
 
 /// The same with something in it.
 async fn say(address: &str, what: &str, more: &str, words: &str) -> (u16, String) {
+    say_to(address, address, what, more, words).await
+}
+
+/// The same under a name that somebody has the mixer under.
+async fn say_to(address: &str, name: &str, what: &str, more: &str, words: &str) -> (u16, String) {
     let mut door = TcpStream::connect(address).await.unwrap();
     let asked = format!(
-        "{what} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\
+        "{what} HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\
          Content-Length: {}\r\n{more}\r\n{words}",
         words.len()
     );
