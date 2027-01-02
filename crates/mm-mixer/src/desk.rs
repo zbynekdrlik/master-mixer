@@ -2,17 +2,21 @@
 //! settings as its state, and a write as a change.
 
 use mm_mix::{LOUDNESS, SOUNDS};
-use mm_settings::{Change, FADER_DB, Settings, StripSettings, TRIM_DB, What};
+use mm_settings::{Change, DeviceSettings, FADER_DB, Settings, StripSettings, TRIM_DB, What};
 use mm_site::{Own, Place, Site, Sort, Source, Strip, StripKind};
 use mm_sound::Loud;
 use wstack_mixer::serve::No;
 use wstack_mixer::{
-    Can, Device, DeviceNow, DeviceState, Kind, Level, Loudness, Muting, Now, Range, Reason, Takes,
-    Value, Write,
+    Can, Device, DeviceNow, DeviceState, Kind, Level, Loudness, Muting, Now, Range, Reason,
+    Setting, Takes, Value, Write,
 };
 
-/// What there is, for surfaces.
-pub fn strips(site: &Site) -> Vec<wstack_mixer::Strip> {
+/// What there is, for surfaces. The `settings` are those of this `site`.
+pub fn strips(site: &Site, settings: &Settings) -> Vec<wstack_mixer::Strip> {
+    let device = |strip: &Strip, of: &mm_site::Device| {
+        let strip = settings.strips.get(&strip.id);
+        device(of, strip.and_then(|strip| strip.devices.get(&of.id)))
+    };
     let all = site.strips.iter().map(|strip| wstack_mixer::Strip {
         id: strip.id.clone(),
         kind: match strip.kind {
@@ -36,7 +40,7 @@ pub fn strips(site: &Site) -> Vec<wstack_mixer::Strip> {
         meter_at: Some("after the mute".into()),
         loudness: LOUDNESS.iter().map(Place::to_string).collect(),
         sound: SOUNDS.iter().map(place).collect(),
-        devices: strip.devices.iter().map(device).collect(),
+        devices: strip.devices.iter().map(|of| device(strip, of)).collect(),
     });
     all.collect()
 }
@@ -68,7 +72,7 @@ fn into(site: &Site, strip: &Strip) -> Vec<String> {
     all.map(|other| other.id.clone()).collect()
 }
 
-fn device(device: &mm_site::Device) -> Device {
+fn device(device: &mm_site::Device, settings: Option<&DeviceSettings>) -> Device {
     let name = match &device.sort {
         Sort::Own(Own::Gain) => "Gain",
         Sort::Own(Own::Gate) => "Gate",
@@ -78,9 +82,19 @@ fn device(device: &mm_site::Device) -> Device {
         Sort::Own(Own::Limiter) => "Limiter",
         Sort::Plugin(name) => name,
     };
+    let knobs = settings.map(|settings| settings.values.knobs());
+    let values = knobs.into_iter().flatten().map(|knob| Setting {
+        id: knob.id,
+        name: knob.name,
+        unit: knob.unit.to_owned(),
+        min: Some(*knob.range.start()),
+        max: Some(*knob.range.end()),
+        writable: true,
+    });
     Device {
         id: device.id.clone(),
         name: name.to_owned(),
+        values: values.collect(),
         ..Device::default()
     }
 }
@@ -88,10 +102,11 @@ fn device(device: &mm_site::Device) -> Device {
 /// How a strip stands when nobody has moved anything yet.
 pub fn now(settings: &StripSettings) -> Now {
     let devices = settings.devices.iter().map(|(id, device)| {
+        let knobs = device.values.knobs().into_iter();
         let now = DeviceNow {
             on: Value::is(device.on),
             state: DeviceState::Runs,
-            ..DeviceNow::default()
+            values: knobs.map(|knob| (knob.id, Value::is(knob.is))).collect(),
         };
         (id.clone(), now)
     });
@@ -127,19 +142,31 @@ pub fn change(settings: &Settings, write: &Write) -> Result<Change, No> {
         Wanted::Trim(db) => What::TrimDb(*db),
         Wanted::Pan(pan) => What::Pan(*pan),
         Wanted::Device { device, on } => {
-            let strip = settings.strips.get(&write.strip);
-            let set = strip.and_then(|strip| strip.devices.get(device));
-            let mut set = set.ok_or_else(|| cannot("it is not there"))?.clone();
+            let mut set = of(settings, &write.strip, device)?;
             set.on = *on;
             let id = device.clone();
             What::Device { id, set }
         }
-        Wanted::Setting { .. } => return Err(cannot("no value of a device can be set")),
+        Wanted::Setting { device, value, to } => {
+            let mut set = of(settings, &write.strip, device)?;
+            if !set.values.turn(value, *to) {
+                return Err(cannot("the device has no such value"));
+            }
+            let id = device.clone();
+            What::Device { id, set }
+        }
     };
     Ok(Change {
         strip: write.strip.clone(),
         what,
     })
+}
+
+/// How a device is set.
+fn of(settings: &Settings, strip: &str, device: &str) -> Result<DeviceSettings, No> {
+    let strip = settings.strips.get(strip);
+    let set = strip.and_then(|strip| strip.devices.get(device));
+    set.cloned().ok_or_else(|| cannot("it is not there"))
 }
 
 fn cannot(why: &str) -> No {
@@ -236,14 +263,55 @@ mod tests {
             ],
             devices: Vec::new(),
         };
+        let gate = r#"{"on": true, "values": {"gate": {"threshold_db": -40, "attack_ms": 3,
+            "hold_ms": 60, "release_ms": 150, "floor_db": -8}}}"#;
+        let settings = StripSettings {
+            trim_db: 0.0,
+            pan: 0.0,
+            fader_db: None,
+            muted: false,
+            devices: [("gate".into(), serde_json::from_str(gate).unwrap())].into(),
+        };
+        let values = now(&settings).devices["gate"].values.clone();
+        assert_eq!(values["floor_db"], Value::is(-8.0));
+        let settings = Settings {
+            strips: [("voice".into(), settings)].into(),
+        };
+        let mut gate = device("gate", "Gate");
+        let setting = |(id, name, unit, min, max): (&str, &str, &str, f64, f64)| Setting {
+            id: id.into(),
+            name: name.into(),
+            unit: unit.into(),
+            min: Some(min),
+            max: Some(max),
+            writable: true,
+        };
+        gate.values = [
+            ("threshold_db", "Threshold", "dB", -100.0, 6.0),
+            ("return_db", "Return", "dB", 0.0, 24.0),
+            ("attack_ms", "Attack", "ms", 0.01, 1000.0),
+            ("hold_ms", "Hold", "ms", 0.0, 1000.0),
+            ("release_ms", "Release", "ms", 0.01, 1000.0),
+            ("floor_db", "Floor", "dB", -120.0, 0.0),
+        ]
+        .map(setting)
+        .into();
+        assert!(values.keys().eq([
+            "attack_ms",
+            "floor_db",
+            "hold_ms",
+            "release_ms",
+            "return_db",
+            "threshold_db"
+        ]));
         let voice = wstack_mixer::Strip {
             replaces: vec!["tracks 1".into()],
             into: vec!["hall".into()],
-            devices: vec![device("gate", "Gate"), device("eq", "Eq")],
+            devices: vec![gate, device("eq", "Eq")],
             ..strip("voice", "Voice", Kind::Input)
         };
         let hall = strip("hall", "Hall", Kind::Bus);
-        assert_eq!(strips(&site.unwrap()), [voice, hall]);
+        assert_eq!(strips(&site.unwrap(), &settings), [voice, hall]);
     }
 
     #[test]

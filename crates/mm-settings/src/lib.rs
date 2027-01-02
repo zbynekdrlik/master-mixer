@@ -5,6 +5,7 @@
 //! The program writes them. What they say about a real hall is site data.
 
 mod change;
+mod knob;
 mod state;
 
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ use mm_site::{Own, Site, Sort, Strip};
 use serde::{Deserialize, Serialize};
 
 pub use change::{Change, What};
+pub use knob::Knob;
 pub use state::PluginState;
 
 /// How everything is set.

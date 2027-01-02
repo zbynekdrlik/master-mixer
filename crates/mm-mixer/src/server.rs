@@ -204,7 +204,7 @@ impl Server {
 
     /// Tells surfaces what there is and how it stands.
     fn listed(mut self) -> Result<Self, MixerError> {
-        let strips = desk::strips(&self.site);
+        let strips = desk::strips(&self.site, &self.settings);
         let is_on = self.status.borrow().on;
         self.tell(Err(if is_on { "the sound is started" } else { OFF }.into()));
         let list = self.desk.list(&self.site.name, strips);
@@ -494,10 +494,10 @@ impl Server {
         for (place, write) in step.writes.iter().enumerate() {
             match self.make(write) {
                 Ok(change) => changes.push(change),
-                // What cannot be is refused by the list already, so this is a mistake of
-                // ours, and nothing of it is done.
+                // Nearly all that cannot be is refused by the list already. What is left is
+                // what two values of a device must not be together. Nothing of it is done.
                 Err(no) => {
-                    tracing::error!(by = step.by, why = no.message, "a step was refused");
+                    tracing::warn!(by = step.by, why = no.message, "a step was refused");
                     self.settings = before;
                     return step.refused(place, &no);
                 }

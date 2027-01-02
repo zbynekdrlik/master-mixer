@@ -44,7 +44,7 @@ enum What {
     /// Shows the mixer and how each strip stands
     Show,
     /// Sets one value, in the words of wstack-mixer: `set pa mute=true`, `set cg fader=-6`,
-    /// `set hand1 device=gate on=false`
+    /// `set hand1 device=gate on=false`, `set hand1 device=gate value=threshold_db to=-40`
     Set {
         strip: String,
         #[arg(required = true)]

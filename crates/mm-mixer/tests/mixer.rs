@@ -873,6 +873,56 @@ async fn every_place_can_be_heard_at_once() {
     assert!(all.is_ok(), "{heard:?}");
 }
 
+fn value(device: &str, value: &str, to: f64) -> What {
+    let (device, value) = (device.into(), value.into());
+    What::Setting { device, value, to }
+}
+
+#[tokio::test]
+async fn a_device_of_ours_is_set_while_it_plays_and_stays_so() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    let hand = &mut hall.hand;
+    hand.all(vec![("voice", device("gate", true))]).await;
+    hand.until_heard(SILENCE, BAND).await;
+    let gate = |hand: &Hand| hand.state().at["voice"].devices["gate"].clone();
+    let floor = |hand: &Hand| gate(hand).values["floor_db"].clone();
+    assert_eq!(floor(hand), Value::is(-120.0));
+    // It is not opened so, and lets through a tenth.
+    hand.all(vec![
+        ("voice", value("gate", "floor_db", -20.0)),
+        ("voice", value("gate", "hold_ms", 5.0)),
+    ])
+    .await;
+    assert_eq!(floor(hand), Value::by(-20.0, "test"));
+    assert_eq!(gate(hand).on, Value::by(true, "test"));
+    hand.until_heard(VOICE - 20.0, BAND).await;
+    for (wrong, why) in [
+        (value("gate", "floor_db", 1.0), Reason::OutOfRange),
+        (value("gate", "look_ahead_ms", 1.0), Reason::Cannot),
+        (value("eq", "Gain", 1.0), Reason::Cannot),
+    ] {
+        let both = vec![
+            ("voice", value("gate", "floor_db", -40.0)),
+            ("voice", wrong),
+        ];
+        let Err(NotDone::Refused(no)) = hand.set(Rule::All, both).await else {
+            panic!("it was taken")
+        };
+        assert_eq!(no.code, why);
+    }
+    assert_eq!(floor(hand), Value::by(-20.0, "test"));
+    signal(hall.mixer.child().process.unwrap(), "-KILL");
+    hall.until_child("another one", |child| child.starts == 2)
+        .await;
+    hall.hand.until_heard(VOICE - 20.0, BAND).await;
+    hall.end().await;
+    let Values::Gate(gate) = stage.settings().strips["voice"].devices["gate"].values else {
+        panic!("it is a gate")
+    };
+    assert_eq!((gate.floor_db, gate.hold_ms), (-20.0, 5.0));
+}
+
 #[tokio::test]
 async fn a_plug_in_is_switched_while_it_plays_and_stays_so() {
     let stage = Stage::new();
