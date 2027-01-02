@@ -295,7 +295,10 @@ fn sound_that_went_past_the_plug_ins_is_no_result() {
 fn files_that_are_not_the_strips_are_refused() {
     let stage = Stage::new(0.5, 1.0);
     stage.wav("slow.wav", 48_000, 1, &[0; 128]);
-    stage.wav("stereo.wav", RATE, 2, &[0; 256]);
+    // The last frame is another one on the right.
+    let mut sides = [7; 256];
+    sides[255] = 8;
+    stage.wav("stereo.wav", RATE, 2, &sides);
     for (input, problem) in [
         (
             "voice=slow.wav",
@@ -303,7 +306,7 @@ fn files_that_are_not_the_strips_are_refused() {
         ),
         (
             "voice=stereo.wav",
-            "stereo.wav: 2 channels at 96000 Hz, and strip voice has 1 at 96000",
+            "stereo.wav: its two sides are not the same, and strip voice has one",
         ),
         ("nobody=stereo.wav", "stereo.wav: there is no strip nobody"),
         ("review=stereo.wav", "stereo.wav: strip review has no input"),
@@ -314,6 +317,29 @@ fn files_that_are_not_the_strips_are_refused() {
     let error = said(&stage.play(&["--in", "voice=none.wav", "out"]));
     assert!(error.starts_with("none.wav: "), "{error}");
     assert!(!stage.path("out").exists());
+}
+
+/// As `mm-hand record` writes every place with two, and the band has two that differ.
+#[test]
+fn a_strip_with_one_channel_takes_two_that_are_the_same() {
+    let stage = Stage::new(0.5, 0.5);
+    let voice = (0..384).map(|frame| bits(f64::from(frame) / 1000.0));
+    let voice: Vec<i32> = voice.collect();
+    let both: Vec<i32> = voice.iter().flat_map(|sample| [*sample; 2]).collect();
+    stage.wav("one.wav", RATE, 1, &voice);
+    stage.wav("two.wav", RATE, 2, &both);
+    for (input, out) in [("voice=one.wav", "first"), ("voice=two.wav", "second")] {
+        let output = stage.play(&["--in", input, out]);
+        assert!(output.status.success(), "{output:?}");
+    }
+    let of = |out| stage.heard_in(out, "out-05.wav");
+    assert!(of("first")[383] > 0.0);
+    assert_eq!(of("first"), of("second"));
+    stage.wav("band.wav", RATE, 1, &voice);
+    assert_eq!(
+        said(&stage.play(&["--in", "band=band.wav", "out"])),
+        "band.wav: 1 channels at 96000 Hz, and strip band has 2 at 96000"
+    );
 }
 
 #[test]
