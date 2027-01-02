@@ -6,8 +6,9 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::StatusCode;
-use axum::http::header::ORIGIN;
+use axum::http::header::{HOST, ORIGIN};
+use axum::http::uri::Authority;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,8 +24,7 @@ use crate::rig::Rig;
 use crate::server::Event;
 use crate::{Mixer, Status, page};
 
-/// The tunnel writes here whom it speaks for. It ends on the mixer's computer, so whoever comes through
-/// it seems to be a program there.
+/// The tunnel writes here whom it speaks for.
 const FROM_OUTSIDE: &str = "cf-connecting-ip";
 
 /// What was answered when the mixer ends is sent in this time.
@@ -175,7 +175,7 @@ async fn only_some(
     next: Next,
 ) -> Response {
     let is_page = request.headers().contains_key(ORIGIN);
-    let is_outside = request.headers().contains_key(FROM_OUTSIDE);
+    let is_outside = is_outside(request.headers());
     let key = keys.may(&request);
     let what = request.uri().path();
     if !may_switch(key, from.ip(), is_page || is_outside) {
@@ -190,6 +190,18 @@ async fn only_some(
         tracing::info!(%what, %from, ?key, "asked");
     }
     next.run(request).await
+}
+
+/// The tunnel ends on the mixer's computer, so whoever comes through it seems to be a program there. It
+/// can be told not to say whom it speaks for, but then there is still the name that was asked for.
+fn is_outside(headers: &HeaderMap) -> bool {
+    let asked = headers.get(HOST).and_then(|host| host.to_str().ok());
+    let asked = asked.and_then(|host| host.parse::<Authority>().ok());
+    let is_here = asked.is_some_and(|asked| {
+        let address = asked.host().trim_matches(['[', ']']).parse::<IpAddr>();
+        asked.host() == "localhost" || address.is_ok_and(|address| address.is_loopback())
+    });
+    !is_here || headers.contains_key(FROM_OUTSIDE)
 }
 
 /// Without a key only this computer itself may, as its installer has none: no page that somebody
@@ -272,6 +284,28 @@ mod tests {
         for on in [true, false] {
             let answer = beside.switch(on).await;
             assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+
+    #[test]
+    fn what_the_tunnel_brings_is_from_outside() {
+        for (host, tells, is) in [
+            (Some("127.0.0.1:8500"), false, false),
+            (Some("localhost:8500"), false, false),
+            (Some("[::1]:8500"), false, false),
+            (Some("127.0.0.1:8500"), true, true),
+            (Some("mixer.newlevel.media"), false, true),
+            (Some("192.0.2.7:8500"), false, true),
+            (None, false, true),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(host) = host {
+                headers.insert(HOST, host.parse().unwrap());
+            }
+            if tells {
+                headers.insert(FROM_OUTSIDE, "192.0.2.7".parse().unwrap());
+            }
+            assert_eq!(is_outside(&headers), is, "{host:?} {tells}");
         }
     }
 

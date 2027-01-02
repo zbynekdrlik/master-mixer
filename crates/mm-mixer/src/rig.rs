@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use mm_state::words::{Health, health};
-use rig_service::{CONTRACT, Machine, PowerState, machine_from_json};
+use rig_service::{CONTRACT, MACHINE_FILE, Machine, PowerState, machine_from_json};
 use serde::Serialize;
 
 use crate::Status;
@@ -41,6 +41,8 @@ impl Rig {
         let text = std::fs::read_to_string(file);
         let machine = text.map_err(|error| error.to_string());
         let machine = machine.and_then(|text| machine_from_json(&text));
+        // There it names the file of another computer.
+        let machine = machine.map_err(|error| error.replace(&format!("{MACHINE_FILE}: "), ""));
         if let Err(error) = &machine {
             tracing::warn!(file = %file.display(), %error, "nobody is told on which computer this is");
         }
@@ -69,5 +71,43 @@ impl Rig {
             },
             switchable: false,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+mod tests {
+    use mm_state::because;
+    use serde_json::json;
+
+    use super::*;
+
+    /// As it goes out: whoever reads it knows the words of the contract and not ours.
+    #[test]
+    fn what_is_wrong_is_in_the_answer() {
+        let rig = Rig::of(Path::new("no-such-file"));
+        let mut status = Status {
+            version: "1.2.3".into(),
+            on: false,
+            plays: false,
+            because: Some(because::STUCK.into()),
+            passed_by: [].into(),
+            unasked: [].into(),
+            unset: [].into(),
+            unsaved: None,
+            settings: crate::Begun::default(),
+            crashes: 0,
+            counts: None,
+        };
+        let told = |status: &Status| {
+            let told = serde_json::to_value(rig.told(status)).unwrap();
+            let problems = told["problems"].as_array().unwrap().len();
+            (told["state"].clone(), told["health"].clone(), problems)
+        };
+        assert_eq!(told(&status), (json!("off"), json!("bad"), 1));
+        (status.on, status.plays, status.because) = (true, true, None);
+        assert_eq!(told(&status), (json!("on"), json!("ok"), 0));
+        status.unsaved = Some("the disk is full".into());
+        assert_eq!(told(&status), (json!("on"), json!("warn"), 1));
     }
 }

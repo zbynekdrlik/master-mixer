@@ -89,62 +89,35 @@ fn silent(why: &str) -> String {
 pub enum Health {
     /// It plays well, or it is switched off.
     Ok,
-    /// Something is not as it should be, or takes a moment.
+    /// Something is not as it should be, or it is being switched off.
     Warn,
     /// It should be heard and is not, or it keeps the card from Ableton.
     Bad,
 }
 
-/// For whoever watches the mixer from elsewhere, with the reasons. What happened and is over is not
-/// among them: else a single crash would be a warning until the next restart.
+/// For whoever watches the mixer from elsewhere, with the reasons. One that is being started is as
+/// bad as one that is silent for good: nobody knows from here whether it will be heard. Crashes are
+/// not among the reasons, as each is over: else a single one would be a warning until the next
+/// restart.
 #[must_use]
 pub fn health(status: &Status) -> (Health, Vec<String>) {
-    let now = wrong_now(status);
+    let now = wrong(&Status {
+        crashes: 0,
+        ..status.clone()
+    });
     let (health, is_said) = match How::of(status) {
         How::Plays | How::Off if now.is_empty() => (Health::Ok, false),
         How::Plays | How::Off => (Health::Warn, false),
         How::Ends => (Health::Warn, true),
-        How::Silent if takes_a_moment(status) => (Health::Warn, true),
         How::Silent | How::Stuck => (Health::Bad, true),
     };
     let first = is_said.then(|| meaning(status).into_owned());
     (health, first.into_iter().chain(now).collect())
 }
 
-fn takes_a_moment(status: &Status) -> bool {
-    let moments = [
-        because::STARTS,
-        because::LOADS,
-        because::OPENS,
-        because::AGAIN,
-    ];
-    status
-        .because
-        .as_deref()
-        .is_some_and(|why| moments.contains(&why))
-}
-
 /// What is not as it should be, each with what it means for the hall.
 #[must_use]
 pub fn wrong(status: &Status) -> Vec<String> {
-    let mut all = wrong_now(status);
-    if status.crashes > 0 {
-        all.push(format!(
-            "Zvuk od spustenia mixera spadol a sám sa znova spustil, počet: {}.",
-            status.crashes
-        ));
-    }
-    let broken = status.counts.iter().flat_map(|counts| &counts.broken);
-    for (what, blocks) in broken {
-        all.push(format!(
-            "{what}: vyšiel z neho pokazený zvuk a mixer ho stlmil. Počet blokov: {blocks}."
-        ));
-    }
-    all
-}
-
-/// Without what was counted, which is over.
-fn wrong_now(status: &Status) -> Vec<String> {
     let mut all = Vec::new();
     // Until it plays nothing is heard of the others either.
     for strip in status.passed_by.iter().filter(|_| status.plays) {
@@ -176,6 +149,18 @@ fn wrong_now(status: &Status) -> Vec<String> {
     if let Some(own) = &status.settings.own {
         all.push(format!(
             "Nastavenia v súbore {own} sa nepoužili, lebo iná verzia písala neskôr."
+        ));
+    }
+    if status.crashes > 0 {
+        all.push(format!(
+            "Zvuk od spustenia mixera spadol a sám sa znova spustil, počet: {}.",
+            status.crashes
+        ));
+    }
+    let broken = status.counts.iter().flat_map(|counts| &counts.broken);
+    for (what, blocks) in broken {
+        all.push(format!(
+            "{what}: vyšiel z neho pokazený zvuk a mixer ho stlmil. Počet blokov: {blocks}."
         ));
     }
     all
@@ -279,7 +264,7 @@ pub(crate) mod tests {
         assert!(all.iter().all(|short| short.len() > 2));
     }
 
-    /// Whoever looks from elsewhere sees the same as the one before the page.
+    /// Whoever looks from elsewhere sees what the one before the page does.
     #[test]
     fn its_health_is_what_the_hall_has_of_it() {
         let is = |on, plays, because: Option<&str>| Status {
@@ -304,11 +289,9 @@ pub(crate) mod tests {
             assert!(why[0].contains("d-disk"), "{why:?}");
         }
         for (status, how) in [
-            (is(true, false, Some(because::STARTS)), Health::Warn),
-            (is(true, false, Some(because::LOADS)), Health::Warn),
-            (is(true, false, Some(because::OPENS)), Health::Warn),
-            (is(true, false, Some(because::AGAIN)), Health::Warn),
             (is(false, true, None), Health::Warn),
+            (is(true, false, Some(because::OPENS)), Health::Bad),
+            (is(true, false, Some(because::AGAIN)), Health::Bad),
             (is(true, false, Some("no driver is called A")), Health::Bad),
             (is(true, false, None), Health::Bad),
             (is(false, false, Some(because::STUCK)), Health::Bad),
@@ -317,6 +300,19 @@ pub(crate) mod tests {
             let says = meaning(&status).into_owned();
             assert_eq!(health(&status), (how, vec![says]), "{because:?}");
         }
+        // That one may still go on.
+        let broken = Status {
+            counts: Some(Counts {
+                late: 0,
+                overloads: 0,
+                resets: 0,
+                longest_us: 1,
+                broken: [("g-strip".into(), 9)].into(),
+            }),
+            ..plays_well()
+        };
+        let (how, why) = health(&broken);
+        assert!(how == Health::Warn && why[0].contains("g-strip"), "{why:?}");
     }
 
     #[test]

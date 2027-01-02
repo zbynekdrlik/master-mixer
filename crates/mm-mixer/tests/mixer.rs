@@ -1570,9 +1570,21 @@ async fn nobody_from_outside_switches_it_without_the_key() {
     let mut hall = Hall::new(&stage).await;
     hall.hand.until_heard(VOICE, BAND).await;
     let outside = "Cf-Connecting-Ip: 192.0.2.7\r\n";
-    for what in ["off", "stop", "on"] {
-        let answer = ask(&hall.address, &format!("POST /api/{what}"), outside).await;
+    for what in [
+        "off",
+        "stop",
+        "on",
+        "window/open",
+        "window/keep",
+        "window/close",
+    ] {
+        let what = format!("POST /api/{what}");
+        let answer = ask(&hall.address, &what, outside).await;
         assert_eq!(answer.0, 403, "{what}: {}", answer.1);
+        // Also when the tunnel does not say whom it speaks for.
+        let name = "mixer.newlevel.media";
+        let answer = say_to(&hall.address, name, &what, "", "").await;
+        assert_eq!(answer.0, 403, "{name} {what}: {}", answer.1);
     }
     assert!(hall.mixer.status().on);
     let with = format!("{outside}Authorization: Bearer {KEY}\r\n");
