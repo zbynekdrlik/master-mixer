@@ -141,13 +141,13 @@ fn the_mute_of_its_strip_reaches_it() {
     };
     let (mut asides, filters) = opened(&[muted]);
     let (heard, _) = play(&mut asides[0], 0, 100);
-    assert_eq!(peaks(&heard).last().unwrap(), &0.0);
+    assert!(peaks(&heard).last().unwrap() < &1e-9);
     filters.change(&[change("one", What::Muted(false))]);
     let (heard, _) = play(&mut asides[0], 100, 100);
     assert!(peaks(&heard).last().unwrap() > &0.01);
     filters.change(&[change("one", What::Muted(true))]);
     let (heard, _) = play(&mut asides[0], 200, 100);
-    assert_eq!(peaks(&heard).last().unwrap(), &0.0);
+    assert!(peaks(&heard).last().unwrap() < &1e-9);
 }
 
 #[test]

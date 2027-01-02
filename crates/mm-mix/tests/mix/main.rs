@@ -7,6 +7,7 @@
 )]
 
 mod chains;
+mod filters;
 mod sound;
 
 use std::time::Instant;
@@ -17,7 +18,7 @@ use astack_dynamics::{
     MultibandSettings, SumLimiterSettings,
 };
 use mm_mix::{Mixer, Plan, PlanError};
-use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
+use mm_settings::{DeviceSettings, DfbSettings, PluginState, Settings, StripSettings, Values};
 use mm_site::{Own, Site, Sort, Tap};
 
 const BLOCK: usize = 128;
@@ -32,7 +33,7 @@ fn hall(rest: &str) -> Site {
 
 /// Everything at 0 dB and heard, and every device on: a level of 0 dB, a gate
 /// that lowers what is below -20 dB by 40, a compressor that halves the decibels
-/// above -20, the other three that do nothing, and plug-ins whose state is the device's id.
+/// above -20, the others that do nothing, and plug-ins whose state is the device's id.
 fn plain(site: &Site) -> Settings {
     let values = |sort: &Sort, id: &str| match sort {
         Sort::Plugin(_) => Values::Plugin(PluginState(id.as_bytes().to_vec())),
@@ -87,6 +88,10 @@ fn plain(site: &Site) -> Settings {
         Sort::Own(Own::Limiter) => Values::Limiter(SumLimiterSettings {
             gain_db: 0.0,
             ceiling_db: 0.0,
+        }),
+        Sort::Own(Own::Dfb) => Values::Dfb(DfbSettings {
+            pa_after_ms: 5.0,
+            quieter_there: false,
         }),
     };
     let strips = site.strips.iter().map(|strip| {
@@ -158,7 +163,7 @@ fn mixer(site: &Site, settings: &Settings, also: &[Tap], times: &[f64]) -> Mixer
     let hosted = times.iter().map(|times| Stand::new(*times)).collect();
     Plan::new(site, settings, also)
         .unwrap()
-        .build(hosted)
+        .build(hosted, Vec::<Stand>::new())
         .unwrap()
 }
 
@@ -223,12 +228,22 @@ fn what_cannot_be_made_is_refused() {
         assert_eq!(error.to_string(), format!("there is no {place}"));
     }
     let plan = Plan::new(&site, &settings, &[]).unwrap();
-    let error = plan.build(Vec::<Stand>::new()).err().unwrap();
+    let none = Vec::<Stand>::new;
+    let error = plan.build(none(), none()).err().unwrap();
     assert_eq!(
         error,
         PlanError::Chains {
             given: 0,
             needed: 1
+        }
+    );
+    let plan = Plan::new(&site, &settings, &[]).unwrap();
+    let error = plan.build(vec![Stand::new(1.0)], vec![Stand::new(1.0)]);
+    assert_eq!(
+        error.err().unwrap(),
+        PlanError::Filters {
+            given: 1,
+            needed: 0
         }
     );
 }
@@ -252,6 +267,7 @@ fn a_circle_is_refused() {
     );
     let settings = plain(&site);
     let plan = Plan::new(&site, &settings, &[]).unwrap();
-    let error = plan.build(Vec::<Stand>::new()).err().unwrap();
+    let none = Vec::<Stand>::new;
+    let error = plan.build(none(), none()).err().unwrap();
     assert!(matches!(error, PlanError::Layout(_)), "{error}");
 }
