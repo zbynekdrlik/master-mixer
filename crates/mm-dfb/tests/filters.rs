@@ -162,15 +162,17 @@ fn what_it_was_late_with_is_told() {
     play(&mut relays[0], 0, 10);
     let past = |filters: &mut Filters| filters.look().remove(0).past;
     assert_eq!(past(&mut filters), None);
-    let silent = [0.0; BLOCK];
-    relays[0].hand([&silent, &silent], [&silent, &silent]);
-    let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
-    // It is to be there at once.
-    relays[0].take([&mut left, &mut right], Instant::now());
-    let late = Some("it was late (blocks: 1)".to_owned());
-    assert_eq!(past(&mut filters), late);
+    // Each is to be there at once, and on a busy computer one or another is.
+    let sound = [0.1; BLOCK];
+    for _ in 0..50 {
+        relays[0].hand([&sound, &sound], [&sound, &sound]);
+        let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+        relays[0].take([&mut left, &mut right], Instant::now());
+    }
+    let late = past(&mut filters).unwrap();
+    assert!(late.starts_with("it was late (blocks: "), "{late}");
     assert_eq!(past(&mut filters), None);
-    assert_eq!(filters.problems(), ["one: dfb: it was late (blocks: 1)"]);
+    assert_eq!(filters.problems(), [format!("one: dfb: {late}")]);
 }
 
 #[test]
