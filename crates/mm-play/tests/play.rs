@@ -540,6 +540,10 @@ fn dfb_is_played_as_it_is_heard_and_tells_what_it_did() {
     assert!(output.status.success(), "{output:?}");
     let told = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(told.contains("voice: dfb: "), "{told}");
+    // Of what it played and not of nothing.
+    let of = told.split(" blocks since the start").next().unwrap();
+    let blocks: u64 = of.rsplit("of ").next().unwrap().parse().unwrap();
+    assert!(blocks >= 750, "{told}");
     let voice = stage.heard("out-05.wav");
     let loudest = voice
         .iter()

@@ -122,8 +122,8 @@ pub fn wrong(status: &Status) -> Vec<String> {
     // Until it plays nothing is heard of the others either.
     for strip in status.passed_by.iter().filter(|_| status.plays) {
         all.push(format!(
-            "Pluginy stopy {strip} teraz nepočuť: načítavajú sa, alebo spadli. Stopa má zatiaľ \
-             náhradnú hlasitosť."
+            "Pluginy alebo dfb stopy {strip} teraz nepočuť: načítavajú sa, nestíhajú, alebo \
+             spadli. Stopa má zatiaľ náhradnú hlasitosť."
         ));
     }
     for unset in &status.unset {
@@ -139,6 +139,12 @@ pub fn wrong(status: &Status) -> Vec<String> {
     if let Some(why) = &status.unsaved {
         all.push(format!(
             "Zmeny sa nedajú uložiť, po reštarte by hala znela ako predtým: {why}"
+        ));
+    }
+    if let Some(why) = &status.unused_network {
+        all.push(format!(
+            "dfb nemá sieť tejto haly, lebo sa nedá použiť, a spätnú väzbu môže tlmiť horšie: \
+             {why}"
         ));
     }
     if let Some(newer) = &status.settings.newer {
@@ -199,6 +205,7 @@ pub(crate) mod tests {
             unasked: BTreeSet::new(),
             unset: BTreeSet::new(),
             unsaved: None,
+            unused_network: None,
             settings: Begun::default(),
             crashes: 0,
             counts: None,
@@ -330,6 +337,7 @@ pub(crate) mod tests {
             unset: one("b-strip: it has no such title"),
             unasked: one("c-plug-in"),
             unsaved: Some("d-disk".into()),
+            unused_network: Some("h-network".into()),
             settings: Begun {
                 newer: Some("e-newer".into()),
                 own: Some("f-own".into()),
@@ -351,6 +359,7 @@ pub(crate) mod tests {
             "b-strip: it has no such title",
             "c-plug-in",
             "d-disk",
+            "h-network",
             "e-newer",
             "f-own",
             ": 7.",

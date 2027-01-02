@@ -170,9 +170,14 @@ fn what_it_was_late_with_is_told() {
         relays[0].take([&mut left, &mut right], Instant::now());
     }
     let late = past(&mut filters).unwrap();
-    assert!(late.starts_with("it was late (blocks: "), "{late}");
+    // It is left out for a while then.
+    let why = "it does not keep up (blocks without it: ";
+    assert!(late.starts_with(why), "{late}");
     assert_eq!(past(&mut filters), None);
-    assert_eq!(filters.problems(), [format!("one: dfb: {late}")]);
+    // These are since the start.
+    let problem = filters.problems().remove(0);
+    let is_whole = problem.starts_with(&format!("one: dfb: {why}")) && problem.ends_with("of 60)");
+    assert!(is_whole, "{problem}");
 }
 
 #[test]
@@ -184,15 +189,16 @@ fn the_log_hears_of_those_that_did_something() {
     let (mut relays, mut filters) = opened(&[filter("one"), off]);
     assert_eq!(filters.report(), [""; 0]);
     for relay in &mut relays {
-        play(relay, 0, 20);
+        // One that sleeps wakes for a step now and then.
+        play(relay, 0, 300);
     }
     filters.look();
     let told = filters.report();
     assert!(
-        told[0].starts_with("one: dfb: 20 steps: median "),
+        told[0].starts_with("one: dfb: 300 steps: median "),
         "{told:?}"
     );
-    let blocks = "of 20 blocks since the start 0 went past it, 0 of them as it was late";
+    let blocks = "of 300 blocks since the start 0 went past it, 0 of them as it was late";
     assert!(told[0].ends_with(blocks), "{told:?}");
     assert_eq!(told.len(), 1);
     assert_eq!(filters.report(), [""; 0]);
@@ -203,13 +209,19 @@ fn what_cannot_be_is_told_with_its_name() {
     let error = open(&[filter("one")], (44_100, BLOCK), Path::new(NOWHERE)).err();
     let words = "one: dfb: it works at 48 and 96 kHz, not at 44100 Hz";
     assert_eq!(error.unwrap().to_string(), words);
+}
+
+/// It is worth more than its place.
+#[test]
+fn a_filter_whose_processors_are_not_there_plays_on_others() {
     let nowhere = Filter {
         processors: vec![64],
         ..filter("one")
     };
-    let error = open(&[nowhere], (RATE, BLOCK), Path::new(NOWHERE)).err();
-    let words = "one: dfb: there is no processor 64: they count from 0 to 63";
-    assert_eq!(error.unwrap().to_string(), words);
+    let (mut relays, mut filters) = opened(&[nowhere]);
+    play(&mut relays[0], 0, 20);
+    let does = filters.look().remove(0);
+    assert_eq!((does.past, does.is_out), (None, false));
 }
 
 /// Somebody copies it into the folder while the mixer plays.
@@ -228,7 +240,7 @@ fn another_network_is_taken_while_it_plays() {
             }
             blocks += 20;
             for does in filters.look() {
-                assert_eq!((does.past, does.is_gone), (None, false));
+                assert_eq!((does.past, does.is_out), (None, false));
             }
         }
     };

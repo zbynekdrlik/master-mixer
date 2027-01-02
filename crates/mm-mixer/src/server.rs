@@ -105,7 +105,7 @@ pub(crate) struct Server {
     /// Those that were killed and are still there: a driver holds them, and they the card.
     stuck: Vec<Sound>,
     /// The strips with a filter that broke down in the sound that runs.
-    gone: BTreeSet<String>,
+    out: BTreeSet<String>,
     /// How often the sound was started, and when the plug-ins are looked at again.
     starts: u64,
     look: Instant,
@@ -172,6 +172,7 @@ impl Server {
             unasked: BTreeSet::new(),
             unset: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
+            unused_network: None,
             settings: begun,
             crashes: 0,
             counts: None,
@@ -199,7 +200,7 @@ impl Server {
             events,
             child: Arc::default(),
             stuck: Vec::new(),
-            gone: BTreeSet::new(),
+            out: BTreeSet::new(),
             starts: 0,
             look: Instant::now(),
         };
@@ -249,6 +250,9 @@ impl Server {
                         device.state = state.clone();
                         // What it did before says nothing of it now.
                         device.does = None;
+                        if let Some(takes) = device.values.get_mut(desk::TAKES) {
+                            *takes = Value::Unknown;
+                        }
                     }
                 }
             });
@@ -256,10 +260,15 @@ impl Server {
     }
 
     /// What dfb does, as the sound says once a second.
-    fn filters(&mut self, all: Vec<Filtered>) {
-        let gone = all.iter().filter(|filter| filter.is_gone);
-        let gone = gone.map(|filter| filter.strip.clone()).collect();
-        if std::mem::replace(&mut self.gone, gone) != self.gone {
+    fn filters(&mut self, all: Vec<Filtered>, unused: Option<String>) {
+        self.status.send_if_modified(|status| {
+            let is_new = status.unused_network != unused;
+            status.unused_network = unused;
+            is_new
+        });
+        let out = all.iter().filter(|filter| filter.is_out);
+        let out = out.map(|filter| filter.strip.clone()).collect();
+        if std::mem::replace(&mut self.out, out) != self.out {
             self.look_at_plugins();
         }
         for filter in all {
@@ -458,7 +467,7 @@ impl Server {
             (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
             self.ask_opened();
             self.plugins = None;
-            self.gone.clear();
+            self.out.clear();
             self.look_at_plugins();
             let is_free = self.stuck.is_empty();
             let why = if is_free {
@@ -469,7 +478,10 @@ impl Server {
             self.tell(Err(why.into()));
             drop(self.plays.fail(because::OFF));
             lock(&self.child).process = None;
-            self.status.send_modify(|status| status.counts = None);
+            self.status.send_modify(|status| {
+                status.counts = None;
+                status.unused_network = None;
+            });
             self.tell_hosted(&off());
             if is_any_there(&mut self.stuck) {
                 tracing::error!(why = because::STUCK, "it is switched off");
@@ -660,7 +672,7 @@ impl Server {
             Err(at) => return Child::Comes(at),
         };
         // Before it is said that it plays. The filters are made with the sound.
-        self.gone.clear();
+        self.out.clear();
         self.look_at_plugins();
         self.tell_devices(|sort| *sort == Sort::Own(Own::Dfb), &DeviceState::Starts);
         self.starts += 1;
@@ -711,6 +723,7 @@ impl Server {
         self.status.send_modify(|status| {
             status.crashes += 1;
             status.counts = None;
+            status.unused_network = None;
         });
         self.tell(Err(because::AGAIN.into()));
         drop(self.plays.fail(because::AGAIN));
@@ -728,7 +741,7 @@ impl Server {
             // Nobody may want it any more: it was on its way.
             FromSound::Heard(heard) => drop(self.sound(&heard)),
             FromSound::Playing(all) => self.plays.heard(&all),
-            FromSound::Filters(all) => self.filters(all),
+            FromSound::Filters { all, unused } => self.filters(all, unused),
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
                 self.status.send_modify(|status| {
@@ -770,7 +783,7 @@ impl Server {
     /// The status first, here and in [`tell`](Self::tell): whoever hears something at a
     /// surface and looks there has to find it.
     fn look_at_plugins(&mut self) {
-        let (mut past, mut unset) = (self.gone.clone(), BTreeSet::new());
+        let (mut past, mut unset) = (self.out.clone(), BTreeSet::new());
         let mut looks = Vec::new();
         for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
@@ -1570,38 +1583,45 @@ mod tests {
             dfb(&server),
             (DeviceState::Starts, None, Some(Value::Unknown))
         );
-        let filtered = |past: Option<&str>, is_gone| Filtered {
-            strip: "voice".into(),
-            device: "dfb".into(),
-            does: "knows".into(),
-            takes_db: 6.04,
-            past: past.map(str::to_owned),
-            is_gone,
+        let told = |past: Option<&str>, is_out| FromSound::Filters {
+            all: vec![Filtered {
+                strip: "voice".into(),
+                device: "dfb".into(),
+                does: "knows".into(),
+                takes_db: 6.04,
+                past: past.map(str::to_owned),
+                is_out,
+            }],
+            unused: is_out.then(|| "it is none".to_owned()),
         };
         let takes = Some(Value::is(6.0));
         let past = |why: &str| DeviceState::PassedBy(why.into());
-        for (why, is_gone, state) in [
+        for (why, is_out, state) in [
             (None, false, DeviceState::Runs),
             (Some("it was late"), false, past("it was late")),
-            (Some("it broke down"), true, past("it broke down")),
+            (
+                Some("it does not keep up"),
+                true,
+                past("it does not keep up"),
+            ),
             (None, false, DeviceState::Runs),
         ] {
-            let word = FromSound::Filters(vec![filtered(why, is_gone)]);
-            server.heard(word, &Child::Waits);
+            server.heard(told(why, is_out), &Child::Waits);
             let does = why.is_none().then(|| "knows".to_owned());
             assert_eq!(dfb(&server), (state, does, takes.clone()));
-            // One that was late is there again already.
-            let passed_by = server.status.borrow().passed_by.clone();
-            assert_eq!(passed_by.contains("voice"), is_gone, "{why:?}");
+            // One that was late for a block is there again already.
+            let status = server.status.borrow().clone();
+            assert_eq!(status.passed_by.contains("voice"), is_out, "{why:?}");
+            let unused = is_out.then(|| "it is none".to_owned());
+            assert_eq!(status.unused_network, unused);
         }
         for why in [Some("it broke down"), None] {
-            let word = FromSound::Filters(vec![filtered(why, why.is_some())]);
-            server.heard(word, &Child::Waits);
+            server.heard(told(why, why.is_some()), &Child::Waits);
             server.status.send_modify(|status| status.on = true);
             server.switch(false, &mut Child::Waits).unwrap();
-            let (state, does, _) = dfb(&server);
-            assert_eq!((state, does), (off(), None));
-            assert!(server.status.borrow().passed_by.is_empty());
+            assert_eq!(dfb(&server), (off(), None, Some(Value::Unknown)));
+            let status = server.status.borrow().clone();
+            assert!(status.passed_by.is_empty() && status.unused_network.is_none());
         }
     }
 

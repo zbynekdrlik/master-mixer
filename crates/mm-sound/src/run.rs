@@ -160,7 +160,7 @@ fn follow(
         if is_time(&mut looked, at, SECOND)
             && let Some(filters) = &mut ways.filters
         {
-            tell(to, &FromSound::Filters(filtered(filters)))?;
+            tell(to, &filtered(filters))?;
         }
         if is_time(&mut reported, at, REPORTS) {
             for line in ways.filters.iter_mut().flat_map(Filters::report) {
@@ -256,16 +256,19 @@ fn asked(controls: &mut Controls, listening: &mut Listening, ways: &mut Ways, li
     }
 }
 
-fn filtered(filters: &mut Filters) -> Vec<Filtered> {
+fn filtered(filters: &mut Filters) -> FromSound {
     let all = filters.look().into_iter().map(|does| Filtered {
         strip: does.strip,
         device: does.device,
         does: does.word,
         takes_db: does.takes_db,
         past: does.past,
-        is_gone: does.is_gone,
+        is_out: does.is_out,
     });
-    all.collect()
+    FromSound::Filters {
+        all: all.collect(),
+        unused: filters.unused().map(str::to_owned),
+    }
 }
 
 fn tell(to: &mut impl Write, word: &FromSound) -> std::io::Result<()> {

@@ -100,6 +100,24 @@ Where a set-up file gets a `switch`, the set has to be taken over anew: the impo
 setting whether the device is on, and before it took that from Live's own switch of the device, which
 may be on while the plug-in rests.
 
+dfb is a part of the mixer, as a device of a strip in the set-up file:
+
+```toml
+{ id = "dfb", own = "dfb", key = "pa@after-fader", without_db = -12, processors = [8, 9] }
+```
+
+`key` is what the loudspeakers play, and `without_db` how loud the strip is while dfb is not heard,
+because it does not keep up or broke down. `processors` are those that its thread may have, best one
+physical core that nothing else has; without them it runs on any. The hall's own network is
+`site\voice.dfnn`. Another one that is put there is taken while the mixer plays; what is none is
+told in the status (`unused_network`), and dfb goes on with what it has.
+
+`mm-import` does not read dfb's settings out of a set, so it wants a set-up file in which dfb is a
+plug-in.
+
+The programs are for processors with AVX2 (Intel since 2013, AMD since 2015). On an older one they
+end at once without a word.
+
 A strip with `player = true` in the set-up file is one that a surface plays into, at the rate of the
 set-up file and with two channels (`play` of `wstack-mixer`).
 

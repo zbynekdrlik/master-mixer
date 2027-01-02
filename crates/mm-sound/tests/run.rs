@@ -102,7 +102,7 @@ impl Played {
                 FromSound::Loud(_)
                 | FromSound::Heard(_)
                 | FromSound::Playing(_)
-                | FromSound::Filters(_) => {}
+                | FromSound::Filters { .. } => {}
             }
             if let Some(found) = look(word) {
                 return found;
@@ -527,7 +527,7 @@ fn what_dfb_does_is_told_and_it_hears_of_changes() {
     // Off it lets the sound through as it is.
     played.until_levels([[0.5; 2]; 2]);
     let does = |word: FromSound| match word {
-        FromSound::Filters(all) => Some(all),
+        FromSound::Filters { all, .. } => Some(all),
         _ => None,
     };
     let told = played.until(does);

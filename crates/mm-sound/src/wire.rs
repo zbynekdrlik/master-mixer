@@ -87,7 +87,11 @@ pub enum FromSound {
     /// How far each strip is that plays, with the levels.
     Playing(Vec<Playhead>),
     /// What dfb does on each strip that has it, once a second.
-    Filters(Vec<Filtered>),
+    Filters {
+        all: Vec<Filtered>,
+        /// Why the hall's own network of dfb is not the one they have, although it is there.
+        unused: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,10 +103,10 @@ pub struct Filtered {
     pub does: String,
     /// How much quieter the strip goes out of it.
     pub takes_db: f32,
-    /// Why the sound went past it in this second.
+    /// Why the sound went past it in this second, if only for a block.
     pub past: Option<String>,
-    /// It broke down, and the sound goes past it until the process is started anew.
-    pub is_gone: bool,
+    /// The sound goes past it all the time.
+    pub is_out: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

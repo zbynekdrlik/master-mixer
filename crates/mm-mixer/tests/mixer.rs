@@ -1402,7 +1402,8 @@ async fn it_has_nothing_until_it_is_switched_on() {
     );
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
-        "passed_by": [], "unasked": [], "unset": [], "unsaved": null, "crashes": 0,
+        "passed_by": [], "unasked": [], "unset": [], "unsaved": null,
+        "unused_network": null, "crashes": 0,
         "settings": {"file": "settings.json", "newer": null, "own": null},
     });
     assert_eq!(status, wanted);

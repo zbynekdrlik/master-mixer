@@ -110,6 +110,7 @@ mod tests {
             unasked: BTreeSet::new(),
             unset: BTreeSet::new(),
             unsaved: None,
+            unused_network: None,
             settings: mm_state::Begun::default(),
             crashes: 0,
             counts: None,

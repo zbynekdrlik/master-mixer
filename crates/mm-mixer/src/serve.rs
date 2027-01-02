@@ -268,6 +268,7 @@ mod tests {
             unasked: BTreeSet::new(),
             unset: BTreeSet::new(),
             unsaved: None,
+            unused_network: None,
             settings: crate::Begun::default(),
             crashes: 0,
             counts: None,
