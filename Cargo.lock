@@ -2801,6 +2801,7 @@ dependencies = [
  "astack-loudness",
  "base64 0.22.1",
  "dstack-asio",
+ "mm-dfb",
  "mm-mix",
  "mm-plugins",
  "mm-settings",

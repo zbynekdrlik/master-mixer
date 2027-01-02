@@ -309,10 +309,10 @@ mod tests {
             strips: strips.collect(),
         };
         let plan = Plan::new(&site, &settings, &[]).unwrap();
-        let none: Vec<astack_host::DirectChain> = Vec::new();
+        let none = Vec::<astack_host::DirectChain>::new;
         let Mixer {
             sound, controls, ..
-        } = plan.build(none).unwrap();
+        } = plan.build(none(), none()).unwrap();
         let cables = Cables::new(&site, &sound, &controls);
         (site, Arc::new(Mutex::new(Some(sound))), cables)
     }

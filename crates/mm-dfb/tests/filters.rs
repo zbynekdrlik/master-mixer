@@ -3,16 +3,19 @@
 #![allow(clippy::unwrap_used, reason = "a test may fail this way")]
 
 use std::f64::consts::TAU;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use astack_beside::Aside;
 use astack_core::Beside;
-use mm_dfb::{Filters, network, open};
+use mm_dfb::{Filters, open};
 use mm_mix::Filter;
 use mm_settings::{Change, DeviceSettings, DfbSettings, Values, What};
 
 const RATE: u32 = 96_000;
 const BLOCK: usize = 128;
+/// There is no network in this folder, so it is dfb's own.
+const NOWHERE: &str = "nowhere";
 /// A block that is not there by then never comes.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -32,9 +35,7 @@ fn filter(strip: &str) -> Filter {
 }
 
 fn opened(filters: &[Filter]) -> (Vec<Aside>, Filters) {
-    // There is none in this folder, so it is dfb's own.
-    let network = network(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
-    open(filters, (RATE, BLOCK), &network).unwrap()
+    open(filters, (RATE, BLOCK), Path::new(NOWHERE)).unwrap()
 }
 
 /// A tone with overtones that gets louder and quieter, as somebody who sings.
@@ -192,15 +193,14 @@ fn the_log_hears_of_those_that_did_something() {
 
 #[test]
 fn what_cannot_be_is_told_with_its_name() {
-    let network = network(std::path::Path::new("nowhere"));
-    let error = open(&[filter("one")], (44_100, BLOCK), &network).err();
+    let error = open(&[filter("one")], (44_100, BLOCK), Path::new(NOWHERE)).err();
     let words = "one: dfb: it works at 48 and 96 kHz, not at 44100 Hz";
     assert_eq!(error.unwrap().to_string(), words);
     let nowhere = Filter {
         processors: vec![64],
         ..filter("one")
     };
-    let error = open(&[nowhere], (RATE, BLOCK), &network).err();
+    let error = open(&[nowhere], (RATE, BLOCK), Path::new(NOWHERE)).err();
     let words = "one: dfb: there is no processor 64: they count from 0 to 63";
     assert_eq!(error.unwrap().to_string(), words);
 }

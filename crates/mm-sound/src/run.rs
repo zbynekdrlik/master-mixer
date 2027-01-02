@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dstack_asio::{Reason, RunState, Status};
+use mm_dfb::{FilterError, Filters};
 use mm_mix::{Controls, Mixer, Plan, PlanError};
 use mm_plugins::PluginError;
 use mm_settings::What;
@@ -16,7 +17,7 @@ use crate::ears::Listening;
 use crate::fades::{Fade, Fades};
 use crate::hall::Cables;
 use crate::players::Players;
-use crate::wire::{FromSound, Now, Start, ToSound};
+use crate::wire::{Filtered, FromSound, Now, Start, ToSound};
 
 /// How often what the listeners heard is taken.
 const TAKES: Duration = Duration::from_millis(10);
@@ -25,8 +26,10 @@ const TAKES: Duration = Duration::from_millis(10);
 const LEVELS: Duration = Duration::from_millis(30);
 /// How often the log is told how long the blocks took.
 const MINUTE: Duration = Duration::from_secs(60);
-/// How often it is told at most that a number went up.
-const COUNTS: Duration = Duration::from_secs(1);
+/// How often it is told at most that a number went up, and how often what the filters do.
+const SECOND: Duration = Duration::from_secs(1);
+/// How often the log is told what the filters did. dfb judges itself by looks of this length.
+const REPORTS: Duration = Duration::from_secs(10);
 /// So long a driver may take for one call. Opening a card takes seconds.
 const HANGS: Duration = Duration::from_secs(20);
 
@@ -41,6 +44,8 @@ pub enum SoundError {
     Plan(#[from] PlanError),
     #[error(transparent)]
     Plugin(#[from] PluginError),
+    #[error(transparent)]
+    Filter(#[from] FilterError),
     #[error("{0}")]
     Pipe(#[from] std::io::Error),
     /// Whoever starts it again gets a sound that is whole.
@@ -70,16 +75,19 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
         set_up,
         settings,
         doors,
+        network,
         card,
     } = *start;
     let site = Site::parse(&set_up)?;
     let plan = Plan::new(&site, &settings, &[])?;
     let chains = mm_plugins::enter(&plan.chains(), &doors)?;
+    let sound = (site.rate, site.block);
+    let (asides, filters) = mm_dfb::open(&plan.filters(), sound, &network)?;
     let Mixer {
         sound,
         controls,
         listeners,
-    } = plan.build(chains)?;
+    } = plan.build(chains, asides)?;
     let listening = Listening::new(listeners, site.rate);
     let cables = Cables::new(&site, &sound, &controls);
     let home = Arc::new(Mutex::new(Some(sound)));
@@ -96,7 +104,12 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
                 }
             }
         })?;
-    match follow(&asks, (controls, listening), &site, &played, &mut to) {
+    let ways = Ways {
+        fades: Fades::new(site.rate, site.block),
+        players: Players::default(),
+        filters,
+    };
+    match follow(&asks, (controls, listening, ways), &site, &played, &mut to) {
         // Nobody listens any more, which may be seen before nobody speaks any more.
         Err(SoundError::Pipe(error)) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
         ended => ended,
@@ -105,19 +118,15 @@ pub fn run(from: impl Read + Send + 'static, mut to: impl Write) -> Result<(), S
 
 fn follow(
     asks: &Receiver<String>,
-    (mut controls, mut listening): (Controls, Listening),
+    (mut controls, mut listening, mut ways): (Controls, Listening, Ways),
     site: &Site,
     played: &Played,
     to: &mut impl Write,
 ) -> Result<(), SoundError> {
-    let mut ways = Ways {
-        fades: Fades::new(site.rate, site.block),
-        players: Players::default(),
-    };
     let mut due = Instant::now();
     let mut levels = due;
     let mut told: Option<(Instant, Now)> = None;
-    let mut logged = due;
+    let (mut logged, mut looked, mut reported) = (due, due, due);
     loop {
         match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(line) => {
@@ -147,6 +156,17 @@ fn follow(
         if is_time(&mut logged, at, MINUTE) {
             let took = played.takes.look();
             tracing::info!(?took, "how long the blocks took");
+        }
+        if is_time(&mut looked, at, SECOND) {
+            let filters = filtered(&mut ways.filters);
+            if !filters.is_empty() {
+                tell(to, &FromSound::Filters(filters))?;
+            }
+        }
+        if is_time(&mut reported, at, REPORTS) {
+            for line in ways.filters.report() {
+                tracing::info!(line, "dfb");
+            }
         }
         let longest_us = played.takes.longest_us();
         let now = stands(&played.status(), controls.broken(), longest_us)?;
@@ -181,13 +201,14 @@ fn is_time(last: &mut Instant, at: Instant, long: Duration) -> bool {
 /// Whether it is told how it stands, so long after it was told the last time.
 fn is_news(told: &Now, now: &Now, after: Duration) -> bool {
     let plays = |now: &Now| (now.plays, now.because.clone());
-    plays(told) != plays(now) || (told != now && after >= COUNTS)
+    plays(told) != plays(now) || (told != now && after >= SECOND)
 }
 
-/// What goes on by itself once it was asked for.
+/// What goes on by itself once it was asked for, and the filters beside the sound.
 struct Ways {
     fades: Fades,
     players: Players,
+    filters: Filters,
 }
 
 /// The server knows what can be, so what cannot is an error of ours. The sound goes
@@ -200,7 +221,11 @@ fn asked(controls: &mut Controls, listening: &mut Listening, ways: &mut Ways, li
                     ways.fades.end(&change.strip);
                 }
             }
-            controls.change(&changes).map_err(|e| e.to_string())
+            let done = controls.change(&changes).map_err(|e| e.to_string());
+            if done.is_ok() {
+                ways.filters.change(&changes);
+            }
+            done
         }
         Ok(ToSound::Listen(places)) => {
             listening.want(controls, &places);
@@ -230,6 +255,17 @@ fn asked(controls: &mut Controls, listening: &mut Listening, ways: &mut Ways, li
     if let Err(error) = done {
         tracing::error!(error, "what was asked for was not done");
     }
+}
+
+fn filtered(filters: &mut Filters) -> Vec<Filtered> {
+    let all = filters.look().map(|does| Filtered {
+        strip: does.strip.to_owned(),
+        device: does.device.to_owned(),
+        does: does.word,
+        takes_db: does.takes_db,
+        past: does.past,
+    });
+    all.collect()
 }
 
 fn tell(to: &mut impl Write, word: &FromSound) -> std::io::Result<()> {
@@ -353,8 +389,8 @@ mod tests {
         };
         assert!(is_news(&plays, &Now::default(), Duration::ZERO));
         assert!(is_news(&plays, &stops, Duration::ZERO));
-        assert!(!is_news(&plays, &late, COUNTS - TAKES));
-        assert!(is_news(&plays, &late, COUNTS));
-        assert!(!is_news(&plays, &plays, COUNTS));
+        assert!(!is_news(&plays, &late, SECOND - TAKES));
+        assert!(is_news(&plays, &late, SECOND));
+        assert!(!is_news(&plays, &plays, SECOND));
     }
 }

@@ -71,16 +71,15 @@ pub struct Does<'a> {
     pub past: Option<String>,
 }
 
-/// The network in `folder`, or dfb's own when there is none, for the log too.
-#[must_use]
-pub fn network(folder: &Path) -> Network {
+/// The network in `folder`, or dfb's own when there is none.
+fn network(folder: &Path) -> Network {
     let (network, which) = weights::network(Some(folder));
     tracing::info!(which, "dfb's network");
     network
 }
 
 /// Makes the filters, with everything set before their first block, which has up to `block`
-/// frames.
+/// frames. The hall's own network, `voice.dfnn`, may lie in `folder`.
 ///
 /// # Errors
 ///
@@ -89,10 +88,14 @@ pub fn network(folder: &Path) -> Network {
 pub fn open(
     filters: &[Filter],
     (rate, block): (u32, usize),
-    network: &Network,
+    folder: &Path,
 ) -> Result<(Vec<Aside>, Filters), FilterError> {
     let mut all = Filters::default();
     let mut asides = Vec::new();
+    if filters.is_empty() {
+        return Ok((asides, all));
+    }
+    let network = network(folder);
     for filter in filters {
         let name = filter.to_string();
         let does = Arc::new(watch::Watch::default());
