@@ -144,7 +144,7 @@ impl Windows {
 }
 
 /// How a window is on the desktop. The plug-in is not asked: it does not answer while it
-/// has a dialog open, and would be ended for that.
+/// has a dialog open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Is {
     There,
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn a_window_that_nobody_wants_any_more_is_closed() {
         let stays = Duration::from_secs(3);
-        // That the plug-in is asked makes it no longer wanted.
+        // It does not stay longer because the plug-in is asked.
         let surface = Surface::new(stays, stays / 10);
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
         let opened = Instant::now();
@@ -470,9 +470,8 @@ mod tests {
     fn a_plug_in_is_asked_again_and_again_while_its_window_is_open() {
         let often = Duration::from_millis(50);
         let surface = Surface::new(LONG, often);
-        assert_eq!(surface.ask(1, Want::Open), Ok(1));
         let opened = Instant::now();
-        assert_eq!(surface.asked(), [(1, "open")]);
+        assert_eq!(surface.ask(1, Want::Open), Ok(1));
         let until = |wanted: &[(u64, &str)]| {
             let mut all = Vec::new();
             while !all.ends_with(wanted) {

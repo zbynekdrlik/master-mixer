@@ -130,9 +130,9 @@ pub struct Plugin {
     pub state: Vec<u8>,
     /// The state of its window, which many leave empty.
     pub window_state: Vec<u8>,
-    /// Its settings that the set has beside its state, from 0 to 1, by their titles and as
-    /// Live writes them.
-    pub settings: BTreeMap<String, String>,
+    /// Its settings that the set has beside its state, from 0 to 1, each with its title and
+    /// as Live writes it. Two may have the same title.
+    pub settings: Vec<(String, String)>,
 }
 
 /// One of the chains of a rack.
@@ -430,7 +430,7 @@ impl At<'_> {
     fn plugin(
         &self,
         element: &Element,
-        settings: BTreeMap<String, String>,
+        settings: Vec<(String, String)>,
     ) -> Result<Plugin, SetError> {
         let name = element.value("Name").unwrap_or_default();
         let mut class_id = String::new();
@@ -500,10 +500,8 @@ impl At<'_> {
     }
 }
 
-/// What is set in one of Live's own devices, also what lies deeper, such as the
-/// bands of an equaliser: that has its way as its name, `Bands.0/Freq`. What each
-/// device has besides is about its looks.
-fn settings(plugin: &Element) -> BTreeMap<String, String> {
+/// What the set has of a plug-in beside its state.
+fn settings(plugin: &Element) -> Vec<(String, String)> {
     let all = plugin
         .at("ParameterList")
         .map_or(&[][..], |list| &list.children);
@@ -514,6 +512,9 @@ fn settings(plugin: &Element) -> BTreeMap<String, String> {
     all.iter().filter_map(setting).collect()
 }
 
+/// What is set in one of Live's own devices, also what lies deeper, such as the
+/// bands of an equaliser: that has its way as its name, `Bands.0/Freq`. What each
+/// device has besides is about its looks.
 fn values(device: &Element) -> BTreeMap<String, String> {
     // The switch of the device itself is not one of its values.
     let mut found = BTreeMap::new();

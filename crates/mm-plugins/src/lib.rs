@@ -56,9 +56,9 @@ struct Kept {
     door: Door,
     keeper: Arc<Keeper>,
     switches: Switches,
-    /// What it said since the last look.
     /// The plug-ins that want to know of the strip's mute, each with its setting for that.
     mutes: Vec<(usize, String)>,
+    /// What it said since the last look.
     events: Vec<Event>,
     known: Known,
 }
@@ -70,6 +70,8 @@ struct Known {
     ran: bool,
     /// Why they could not be loaded the last time, as long as they do not run.
     why: Option<String>,
+    /// What plug-ins did not take of their switch or of the strip's mute, and why.
+    unset: Vec<String>,
 }
 
 impl Known {
@@ -81,6 +83,7 @@ impl Known {
                 reason,
                 ..
             } => self.why = Some(reason.clone()),
+            Event::NotSet { .. } => self.unset.push(event.to_string()),
             _ => {}
         }
     }
@@ -156,8 +159,9 @@ impl Editor {
     /// # Errors
     ///
     /// Fails while the plug-ins do not run or when they were ended meanwhile, and when one
-    /// of the chain cannot save or has a dialog open. Also when they run in another process by now: that one has
-    /// the settings of before, and knows nothing of what was turned in the window.
+    /// of the chain cannot save or has a dialog open. Also when they run in another process
+    /// by now: that one has the settings of before, and knows nothing of what was turned in
+    /// the window.
     pub fn save(&self, process: u32) -> Result<Option<PluginState>, HostError> {
         let keeper = self.keeper()?;
         let saved = keeper.save()?.into_iter().nth(self.place).flatten();
@@ -198,6 +202,9 @@ pub struct Look<'a> {
     pub devices: &'a [String],
     /// What happened since the last look.
     pub events: Vec<Event>,
+    /// What its plug-ins did not take of their switch or of the strip's mute, and why, since
+    /// they were opened.
+    pub unset: &'a [String],
     pub state: State,
 }
 
@@ -249,7 +256,7 @@ pub fn open(
                     .map_err(|error| PluginError::Room(chain.to_string(), error))?,
                 off: {
                     let plugins = chain.plugins.iter().enumerate();
-                    let off = plugins.filter(|(_, is)| !is.on && is.switch.is_none());
+                    let off = plugins.filter(|(_, plugin)| !plugin.on);
                     off.map(|(place, _)| place).collect()
                 },
                 names: (chain.plugins.iter().map(|plugin| plugin.name.clone())).collect(),
@@ -344,7 +351,7 @@ impl Plugins {
     }
 
     /// Whether a plug-in is heard from now on. It goes on working while it is not, unless it
-    /// has a setting of its own for that.
+    /// has a setting for that.
     /// `false` when there is none with this id.
     pub fn switch(&self, strip: &str, device: &str, on: bool) -> bool {
         let found = self.find(strip, device);
@@ -387,14 +394,17 @@ impl Plugins {
                 strip: &kept.strip,
                 devices: &kept.devices,
                 state: kept.known.state(&kept.keeper.status(), &events),
+                unset: &kept.known.unset,
                 events,
             }
         })
     }
 
-    /// The chains through which not every one of `blocks` went.
+    /// The chains through which not every one of `blocks` went, and what plug-ins did not
+    /// take.
     #[must_use]
-    pub fn problems(&self, blocks: u64) -> Vec<String> {
+    pub fn problems(&mut self, blocks: u64) -> Vec<String> {
+        self.all.iter_mut().for_each(Kept::hear);
         let problems = self.all.iter().filter_map(|Kept { name, keeper, .. }| {
             let look = || {
                 let past = past(&keeper.status(), blocks);
@@ -409,7 +419,11 @@ impl Plugins {
                 None => Some(format!("{name}: not all of {blocks} blocks came back")),
             }
         });
-        problems.collect()
+        let unset = self.all.iter().flat_map(|kept| {
+            let unset = kept.known.unset.iter();
+            unset.map(|unset| format!("{}: {unset}", kept.name))
+        });
+        problems.chain(unset).collect()
     }
 }
 

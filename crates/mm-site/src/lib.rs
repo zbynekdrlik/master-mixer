@@ -84,7 +84,7 @@ pub struct Device {
     /// microphone may howl without its filter at the level it has with it.
     pub without_db: f64,
     /// The setting of the plug-in, by its title, that is 1 while it is on and 0 while it is
-    /// off. Without one the sound goes past it, and it works on.
+    /// off. The sound goes past it then, and without such a setting it works on.
     pub switch: Option<String>,
     /// The one that is 1 while the strip is muted. The mute is behind the devices, so the
     /// plug-in cannot hear of it.

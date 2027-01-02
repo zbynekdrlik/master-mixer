@@ -153,7 +153,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     pace.wait();
     let took = began.elapsed().as_secs_f64();
     written.finish()?;
-    check(&mixer, &plugins, length.all())?;
+    check(&mixer, &mut plugins, length.all())?;
     std::fs::rename(&part, &args.to)
         .map_err(|error| format!("{} is whole, but keeps its name: {error}", part.display()))?;
     let blocks = length.sound;
@@ -162,7 +162,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 }
 
 /// Whether what was written is what the mixer makes of the files.
-fn check(mixer: &Mixer, plugins: &Plugins, blocks: u64) -> Result<(), Box<dyn Error>> {
+fn check(mixer: &Mixer, plugins: &mut Plugins, blocks: u64) -> Result<(), Box<dyn Error>> {
     let mut problems = plugins.problems(blocks);
     let broken = mixer.controls.broken().into_iter();
     problems.extend(broken.map(|(name, blocks)| format!("{name}: {blocks} blocks were no sound")));

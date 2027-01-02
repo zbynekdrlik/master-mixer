@@ -1480,6 +1480,8 @@ async fn hanging(stage: &Stage) -> (Program, String, JoinHandle<(u16, String)>) 
     let opens = address.clone();
     let opened = tokio::spawn(async move { window(&opens, "open", "eq").await });
     tokio::time::sleep(Duration::from_millis(500)).await;
+    // One that is stopped is not waited for longer than a second.
+    #[cfg(windows)]
     assert!(!opened.is_finished());
     (child, address, opened)
 }
@@ -1627,9 +1629,12 @@ async fn what_is_turned_in_its_window_stays() {
             .gain
     };
     while (gain() - 0.75).abs() > 0.02 {
+        // It is asked while it is open, and not because that is over.
+        assert_eq!(window(&at, "keep", "eq").await.0, 200);
         assert!(Instant::now() < end, "{}", gain());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert_eq!(window(&at, "keep", "eq").await.0, 200);
     signal(process, "-KILL");
     let end = Instant::now() + LONG;
     while stage.log("mixer").matches("event=back").count() < 2 {

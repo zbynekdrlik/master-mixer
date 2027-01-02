@@ -13,7 +13,7 @@ mod ways;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use mm_set::{Device, Kind, Monitoring, Set, Track, to_db};
+use mm_set::{Device, Kind, Monitoring, Plugin, Set, Track, to_db};
 use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
 use mm_site::{Own, Place, Site, Sort, Source, Strip, Tap};
 
@@ -509,20 +509,33 @@ fn is(found: &Device, sort: &Sort) -> bool {
 
 /// One with a setting that switches it may be on in Live, and off by that.
 fn is_on(found: &Device, device: &mm_site::Device) -> Result<bool, String> {
-    let (Kind::Plugin(plugin), Some(title)) = (&found.kind, &device.switch) else {
+    let Kind::Plugin(plugin) = &found.kind else {
         return Ok(found.on);
     };
-    match plugin.settings.get(title).map(String::as_str) {
-        Some("0") => Ok(false),
-        Some("1") => Ok(found.on),
-        Some(at) => Err(format!(
-            "device {}: its {title} is {at} in the set, and a switch is 0 or 1",
-            device.id
-        )),
-        None => Err(format!(
-            "device {}: the set has no {title} of it",
-            device.id
-        )),
+    let of = |no| format!("device {}: {no}", device.id);
+    // How that one stands comes from the strip.
+    if let Some(title) = &device.mute {
+        setting(plugin, title).map_err(of)?;
+    }
+    let Some(title) = &device.switch else {
+        return Ok(found.on);
+    };
+    match setting(plugin, title).map_err(of)? {
+        "0" => Ok(false),
+        "1" => Ok(found.on),
+        at => Err(of(format!(
+            "its {title} is {at} in the set, and a switch is 0 or 1"
+        ))),
+    }
+}
+
+/// The value of this setting of a plug-in in the set.
+fn setting<'a>(plugin: &'a Plugin, title: &str) -> Result<&'a str, String> {
+    let mut all = plugin.settings.iter().filter(|(is, _)| is == title);
+    match (all.next(), all.next()) {
+        (Some((_, at)), None) => Ok(at),
+        (None, _) => Err(format!("the set has no {title} of it")),
+        (Some(_), Some(_)) => Err(format!("it has two settings {title} in the set")),
     }
 }
 

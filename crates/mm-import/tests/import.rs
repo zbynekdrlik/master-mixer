@@ -185,7 +185,7 @@ fn plugin(name: &str, state: &[u8]) -> Device {
             class_id: "0".repeat(32),
             state: state.to_vec(),
             window_state: Vec::new(),
-            settings: BTreeMap::new(),
+            settings: Vec::new(),
         }),
     }
 }
@@ -398,30 +398,40 @@ fn a_gain_behind_a_device_has_a_device_of_its_own() {
 #[test]
 fn a_plug_in_with_a_setting_for_its_switch_is_on_by_that() {
     let noise = "plugin = \"dfb\"";
-    let site = SITE.replace(noise, &format!("{noise}, switch = \"Amount\""));
-    let site = Site::parse(&site).unwrap();
-    let taken = |is_on: bool, at: Option<&str>| {
+    let words = "switch = \"Amount\", mute = \"Muted\"";
+    let site = Site::parse(&SITE.replace(noise, &format!("{noise}, {words}"))).unwrap();
+    let taken = |is_on: bool, settings: &[(&str, &str)]| {
         let mut set = set();
         let found = &mut set.tracks[0].devices[1];
         found.on = is_on;
         let Kind::Plugin(plugin) = &mut found.kind else {
             panic!("{found:?}")
         };
-        plugin.settings = values(&[("Muted", "1")]);
-        plugin
-            .settings
-            .extend(at.map(|at| ("Amount".into(), at.into())));
+        let settings = settings.iter();
+        plugin.settings = (settings.map(|(is, at)| ((*is).into(), (*at).into()))).collect();
         import(&set, &site, &left_out())
             .map(|settings| settings.strips["voice"].devices["noise"].on)
             .map_err(|error| error.problems().join("; "))
     };
-    assert_eq!(taken(true, Some("1")), Ok(true));
-    assert_eq!(taken(true, Some("0")), Ok(false));
-    assert_eq!(taken(false, Some("1")), Ok(false));
-    let words = "strip voice: device noise: its Amount is 0.5 in the set, and a switch is 0 or 1";
-    assert_eq!(taken(true, Some("0.5")), Err(words.into()));
-    let words = "strip voice: device noise: the set has no Amount of it";
-    assert_eq!(taken(true, None), Err(words.into()));
+    let (muted, amount) = (("Muted", "1"), |at| ("Amount", at));
+    assert_eq!(taken(true, &[muted, amount("1")]), Ok(true));
+    assert_eq!(taken(true, &[muted, amount("0")]), Ok(false));
+    assert_eq!(taken(false, &[muted, amount("1")]), Ok(false));
+    for (settings, why) in [
+        (
+            vec![muted, amount("0.5")],
+            "its Amount is 0.5 in the set, and a switch is 0 or 1",
+        ),
+        (vec![muted], "the set has no Amount of it"),
+        (vec![amount("1")], "the set has no Muted of it"),
+        (
+            vec![amount("1"), muted, amount("1")],
+            "it has two settings Amount in the set",
+        ),
+    ] {
+        let why = format!("strip voice: device noise: {why}");
+        assert_eq!(taken(true, &settings), Err(why));
+    }
 }
 
 #[test]

@@ -22,7 +22,7 @@ struct Chain {
     keeper: Arc<Keeper>,
     /// Of each plug-in, how it is to be.
     on: Mutex<Vec<bool>>,
-    /// And the title of its setting for that. Without one the sound goes past it.
+    /// And the title of its setting for that, if it has one.
     settings: Vec<Option<String>>,
     ends: AtomicBool,
 }
@@ -41,10 +41,12 @@ impl Chain {
         }
     }
 
+    /// So that it need not work while the sound goes past it. That this happens does not hang
+    /// on its setting: it may not have that, and hears nothing while a dialog is open.
     fn tell(&self, place: usize, on: bool) -> Result<(), HostError> {
         match self.settings.get(place) {
             Some(Some(title)) => self.keeper.set(place, title.as_str(), f64::from(on)),
-            _ => self.keeper.set_plugin_on(place, on),
+            _ => Ok(()),
         }
     }
 
@@ -53,8 +55,10 @@ impl Chain {
         let Some(on) = self.on().get(place).copied() else {
             return;
         };
-        if let Err(error) = self.tell(place, on) {
-            tracing::error!(chain = self.name, place, %error, "it was not switched");
+        for done in [self.keeper.set_plugin_on(place, on), self.tell(place, on)] {
+            if let Err(error) = done {
+                tracing::error!(chain = self.name, place, %error, "it was not switched");
+            }
         }
         self.pass();
     }
@@ -70,9 +74,10 @@ impl Switches {
             settings: (plugins.iter().map(|plugin| plugin.switch.clone())).collect(),
             ends: AtomicBool::new(false),
         });
-        // Those with a setting are not told yet, and nothing waits for it.
-        for (place, _) in (plugins.iter().enumerate()).filter(|(_, is)| is.switch.is_some()) {
-            chain.switch(place);
+        for (place, plugin) in plugins.iter().enumerate() {
+            if let Err(error) = chain.tell(place, plugin.on) {
+                tracing::error!(chain = chain.name, place, %error, "it was not told that it is on");
+            }
         }
         chain.pass();
         let (places, asked) = mpsc::channel();

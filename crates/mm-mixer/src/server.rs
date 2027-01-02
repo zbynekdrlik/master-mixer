@@ -363,8 +363,11 @@ impl Server {
                 }
                 (self.status).send_if_modified(|status| status.unasked.remove(&name));
             }
-            // It is asked again, and has a dialog open.
-            (_, Err(error)) if !is_over => tracing::debug!(%of, %error, "it does not say yet"),
+            // A dialog may be open, and it is asked again.
+            (_, Err(HostError::Busy)) if !is_over => tracing::debug!(%of, "it does not answer"),
+            (_, Err(error)) if !is_over => {
+                tracing::warn!(%of, %error, "it does not say how it is set");
+            }
             (_, Err(error)) => {
                 tracing::error!(%of, %error, "what was turned in its window is not known");
                 (self.status).send_if_modified(|status| status.unasked.insert(name));
@@ -448,7 +451,6 @@ impl Server {
                 after(LOAD)
             })?;
             self.plugins = Some(opened);
-            self.status.send_modify(|status| status.unset.clear());
             self.look_at_plugins();
         }
         let is_time = is_due(self.patience);
@@ -712,10 +714,8 @@ impl Server {
         for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
                 tracing::warn!(strip = look.strip, %event, "the plug-ins");
-                if let astack_host::Event::NotSet { .. } = event {
-                    unset.insert(format!("{}: {event}", look.strip));
-                }
             }
+            unset.extend((look.unset.iter()).map(|unset| format!("{}: {unset}", look.strip)));
             let state = match look.state {
                 State::Runs => DeviceState::Runs,
                 State::Starts => DeviceState::Starts,
@@ -727,9 +727,13 @@ impl Server {
             looks.push((look.strip, look.devices, state));
         }
         self.status.send_if_modified(|status| {
-            let is_new = status.passed_by != past || !unset.is_subset(&status.unset);
-            status.passed_by = past;
-            status.unset.extend(unset);
+            let now = (past, unset);
+            let before = (
+                std::mem::take(&mut status.passed_by),
+                std::mem::take(&mut status.unset),
+            );
+            let is_new = before != now;
+            (status.passed_by, status.unset) = now;
             is_new
         });
         for (strip, devices, state) in looks {
