@@ -8,7 +8,10 @@
 
 use std::collections::BTreeMap;
 
-use astack_dynamics::{CompressorSettings, GateSettings};
+use astack_dynamics::{
+    BandSettings, CompressorSettings, GateSettings, GlueAttack, GlueRelease, GlueSettings,
+    MultibandSettings,
+};
 use mm_settings::{Change, DeviceSettings, PluginState, Settings, StripSettings, Values, What};
 use mm_site::Site;
 
@@ -27,6 +30,8 @@ fn site() -> Site {
           { id = "eq", plugin = "Pro-Q 4", without_db = 0 },
           { id = "gate", own = "gate" },
           { id = "comp", own = "compressor" },
+          { id = "glue", own = "glue" },
+          { id = "bands", own = "multiband" },
           { id = "level", own = "gain" },
         ]
         "#,
@@ -55,10 +60,37 @@ fn voice() -> StripSettings {
         gain_db: 0.0,
         look_ahead_ms: 0.0,
     };
+    let glue = GlueSettings {
+        threshold_db: -29.5,
+        attack: GlueAttack::Ms30,
+        release: GlueRelease::Auto,
+        gain_db: 13.0,
+        soft_clip: true,
+    };
+    let band = |above_db: f64| BandSettings {
+        input_db: 0.0,
+        above_db,
+        above_ratio: -0.75,
+        below_db: -80.0,
+        below_ratio: 0.0,
+        attack_ms: 20.0,
+        release_ms: 200.0,
+        gain_db: 1.0,
+    };
+    let bands = MultibandSettings {
+        low_hz: 200.0,
+        high_hz: 2500.0,
+        low: band(-12.0),
+        mid: band(-16.0),
+        high: band(-25.0),
+        gain_db: -5.0,
+    };
     let values = [
         ("eq", Values::Plugin(PluginState(vec![0, 1, 254]))),
         ("gate", Values::Gate(gate)),
         ("comp", Values::Compressor(compressor)),
+        ("glue", Values::Glue(glue)),
+        ("bands", Values::Multiband(Box::new(bands))),
         ("level", Values::GainDb(-6.0)),
     ];
     StripSettings {
@@ -100,7 +132,22 @@ fn what_is_written_is_read_back() {
 /// changes, that one does not read what the newer one wrote, and the hall sounds as it did
 /// before the update. So it changes only for a reason.
 #[test]
-fn the_files_are_as_0_3_0_writes_them() {
+fn the_files_are_as_they_were_written() {
+    let band = |above_db: f64| {
+        serde_json::json!({
+            "input_db": 0.0, "above_db": above_db, "above_ratio": -0.75, "below_db": -80.0,
+            "below_ratio": 0.0, "attack_ms": 20.0, "release_ms": 200.0, "gain_db": 1.0,
+        })
+    };
+    // These two since 0.3.3, the others since 0.3.0.
+    let bands = serde_json::json!({
+        "low_hz": 200.0, "high_hz": 2500.0, "low": band(-12.0), "mid": band(-16.0),
+        "high": band(-25.0), "gain_db": -5.0,
+    });
+    let glue = serde_json::json!({
+        "threshold_db": -29.5, "attack": "30 ms", "release": "auto", "gain_db": 13.0,
+        "soft_clip": true,
+    });
     let compressor = serde_json::json!({
         "threshold_db": -18.0, "ratio": null, "attack_ms": 1.0, "release_ms": 120.0,
         "knee_db": 0.5, "gain_db": 0.0, "look_ahead_ms": 0.0,
@@ -112,9 +159,11 @@ fn the_files_are_as_0_3_0_writes_them() {
     });
     let file = serde_json::json!({"strips": {"voice": {
         "trim_db": 5.0, "pan": 0.0, "fader_db": -4.5, "muted": false, "devices": {
+            "bands": {"on": true, "values": {"multiband": bands}},
             "comp": {"on": true, "values": {"compressor": compressor}},
             "eq": {"on": true, "values": {"plugin": "AAH+"}},
             "gate": {"on": true, "values": {"gate": gate}},
+            "glue": {"on": true, "values": {"glue": glue}},
             "level": {"on": true, "values": {"gain-db": -6.0}},
         },
     }}});
@@ -122,7 +171,12 @@ fn the_files_are_as_0_3_0_writes_them() {
     for device in settings.strips["voice"].devices.values() {
         match device.values {
             // A new one is a change of the files too.
-            Values::GainDb(_) | Values::Gate(_) | Values::Compressor(_) | Values::Plugin(_) => {}
+            Values::GainDb(_)
+            | Values::Gate(_)
+            | Values::Compressor(_)
+            | Values::Glue(_)
+            | Values::Multiband(_)
+            | Values::Plugin(_) => {}
         }
     }
     assert_eq!(serde_json::to_value(&settings).unwrap(), file);
@@ -207,16 +261,26 @@ fn a_device_out_of_range_is_told_with_its_name() {
             match &mut device.values {
                 Values::Gate(gate) => gate.attack_ms = 0.0,
                 Values::Compressor(compressor) => compressor.ratio = 0.5,
+                Values::Glue(glue) => glue.threshold_db = 1.0,
+                Values::Multiband(bands) => bands.mid.above_ratio = 0.5,
                 Values::GainDb(db) => *db = -36.0,
                 Values::Plugin(_) => assert_eq!(id, "eq"),
             }
         }
     });
-    assert_eq!(told.len(), 3, "{told:?}");
+    let wanted = [
+        "bands: an upper ratio",
+        "comp: a ratio",
+        "gate: an attack",
+        "glue: a threshold",
+        "level: a gain of -36 dB",
+    ];
+    assert_eq!(told.len(), wanted.len(), "{told:?}");
     // By their names, as what is beyond is told without a set-up file.
-    assert!(told[0].starts_with("strip voice, device comp: a ratio"));
-    assert!(told[1].starts_with("strip voice, device gate: an attack"));
-    assert_eq!(told[2], "strip voice, device level: a gain of -36 dB");
+    for (told, wanted) in told.iter().zip(wanted) {
+        let wanted = format!("strip voice, device {wanted}");
+        assert!(told.starts_with(&wanted), "{told} and not {wanted}");
+    }
 }
 
 #[test]
@@ -246,14 +310,14 @@ fn what_is_missing_or_too_much_is_told() {
 
 #[test]
 fn settings_of_another_sort_of_device_are_told() {
-    let told = problems(|voice| {
-        let level = voice.devices["level"].clone();
-        voice.devices.insert("gate".to_owned(), level);
-    });
-    assert_eq!(
-        told,
-        ["strip voice, device gate: these are the settings of something else"]
-    );
+    for device in ["gate", "glue", "bands"] {
+        let told = problems(|voice| {
+            let level = voice.devices["level"].clone();
+            voice.devices.insert(device.to_owned(), level);
+        });
+        let wanted = "these are the settings of something else";
+        assert_eq!(told, [format!("strip voice, device {device}: {wanted}")]);
+    }
 }
 
 fn change(what: What) -> Change {

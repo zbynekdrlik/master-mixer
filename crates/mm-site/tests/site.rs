@@ -225,7 +225,8 @@ fn an_input_says_how_loud_it_is_without_its_plug_ins() {
 
 #[test]
 fn a_key_needs_a_second_input() {
-    for (own, told) in [("gain", 1), ("limiter", 1), ("gate", 0), ("compressor", 1)] {
+    let none = ["gain", "limiter", "compressor", "glue", "multiband"];
+    for (own, told) in none.map(|own| (own, 1)).into_iter().chain([("gate", 0)]) {
         let site = format!(
             "name = \"One\"\nrate = 96000\nblock = 128\n\
              [[strip]]\nid = \"a\"\nname = \"A\"\nkind = \"input\"\ncard = [1]\n\

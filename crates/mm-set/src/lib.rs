@@ -6,6 +6,7 @@
 //! does not belong into this repository.
 
 mod besides;
+mod changes;
 mod xml;
 
 use std::collections::BTreeMap;
@@ -74,7 +75,13 @@ pub struct Track {
     /// What else there is that may change its sound, in words.
     pub besides: Vec<String>,
     pub devices: Vec<Device>,
+    /// All that the file has of it.
+    pub all: All,
 }
+
+/// All that a file has of a track, for [`Track::changes`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct All(Element);
 
 /// When a track lets its input through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +214,14 @@ impl Track {
     pub fn heard(&self) -> impl Iterator<Item = &Device> {
         self.devices.iter().filter(|device| device.is_heard())
     }
+
+    /// What is another in it than it was in this copy of it, in words: all values that
+    /// Live writes, also those nobody here understands. The states of plug-ins are not
+    /// compared, as some save more than what they do to the sound.
+    #[must_use]
+    pub fn changes(&self, was: &Self) -> Vec<String> {
+        changes::changes(&was.all.0, &self.all.0)
+    }
 }
 
 impl Device {
@@ -298,6 +313,7 @@ fn track(element: &Element) -> Result<Track, SetError> {
             .any(&|part| matches!(part.tag.as_str(), "AutomationEnvelope" | "ClipEnvelope")),
         besides,
         devices: from.devices(inside.at("Devices"))?,
+        all: All(element.clone()),
     })
 }
 

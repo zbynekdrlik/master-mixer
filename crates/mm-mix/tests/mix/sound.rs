@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use astack_core::{Adjust, Insert};
+use astack_dynamics::GlueAttack;
 use mm_mix::{Level, Mixer};
 use mm_settings::{Change, DeviceSettings, PluginState, Values, What};
 use mm_site::{Site, Tap};
@@ -279,24 +280,26 @@ fn what_is_no_sound_is_told_with_its_strip() {
 
 #[test]
 fn a_device_of_ours_that_breaks_is_told_by_its_name() {
-    let site = hall(
-        r#"
-        [[strip]]
-        id = "voice"
-        name = "Voice"
-        kind = "input"
-        card = [1]
-        devices = [{ id = "first", own = "gate" }, { id = "level", own = "gain" }]
-        "#,
-    );
-    let mut settings = plain(&site);
-    device(&mut settings, "voice", "level").values = Values::GainDb(30.0);
-    let mut mixer = mixer(&site, &settings, &[], &[]);
-    // Far too loud, but still taken for a sound, until it is 30 dB louder.
-    play(&mut mixer, 0, REST, &[("voice", [1e5; 2])]);
-    let broken = mixer.controls.broken();
-    let names: Vec<&str> = broken.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["voice: level"]);
+    for loud in ["gain", "glue", "multiband"] {
+        let site = hall(&format!(
+            "[[strip]]\nid = \"voice\"\nname = \"Voice\"\nkind = \"input\"\ncard = [1]\n\
+             devices = [{{ id = \"first\", own = \"gain\" }}, {{ id = \"{loud}\", own = \"{loud}\" }}]\n"
+        ));
+        let mut settings = plain(&site);
+        match &mut device(&mut settings, "voice", loud).values {
+            Values::GainDb(db) => *db = 30.0,
+            // Slow enough to let the beginning through.
+            Values::Glue(glue) => (glue.gain_db, glue.attack) = (36.0, GlueAttack::Ms30),
+            Values::Multiband(bands) => bands.gain_db = 24.0,
+            other => panic!("{other:?}"),
+        }
+        let mut mixer = mixer(&site, &settings, &[], &[]);
+        // Far too loud, but still taken for a sound, until it is louder by that.
+        play(&mut mixer, 0, REST, &[("voice", [1e5; 2])]);
+        let broken = mixer.controls.broken();
+        let names: Vec<&str> = broken.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, [format!("voice: {loud}")]);
+    }
 }
 
 #[test]
@@ -453,6 +456,8 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
           { id = "eq", plugin = "Eq", without_db = 0 },
           { id = "gate", own = "gate" },
           { id = "comp", own = "compressor" },
+          { id = "glue", own = "glue" },
+          { id = "bands", own = "multiband" },
         ]
 
         [[strip]]
@@ -491,6 +496,17 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         panic!("a compressor")
     };
     comp.gain_db = 3.0;
+    let Values::Glue(mut glue) = before.strips["voice"].devices["glue"].values.clone() else {
+        panic!("a glue")
+    };
+    glue.gain_db = 2.0;
+    let Values::Multiband(mut bands) = before.strips["voice"].devices["bands"].values.clone()
+    else {
+        panic!("three bands")
+    };
+    // What comes in is a steady level, which is in the low band.
+    (bands.low.above_db, bands.low.above_ratio) = (-30.0, -0.5);
+    let bands = Values::Multiband(bands);
     let steps = [
         vec![of("voice", What::TrimDb(-6.0)), of("voice", What::Pan(0.5))],
         vec![of("voice", What::FaderDb(Some(-10.0)))],
@@ -498,6 +514,10 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
         vec![of("voice", device("gate", true, Values::Gate(gate)))],
         vec![of("voice", device("comp", true, Values::Compressor(comp)))],
         vec![of("voice", device("comp", false, Values::Compressor(comp)))],
+        vec![of("voice", device("glue", true, Values::Glue(glue)))],
+        vec![of("voice", device("bands", true, bands.clone()))],
+        vec![of("voice", device("glue", false, Values::Glue(glue)))],
+        vec![of("voice", device("bands", false, bands))],
         // It is not the mixer's to change: whoever hosts the plug-in switches it.
         vec![of(
             "voice",
@@ -528,7 +548,7 @@ fn a_change_while_it_plays_sounds_as_a_mixer_made_with_it() {
             .zip(&wanted)
             .all(|(a, b)| (a.1 - b.1).abs() < 1e-6);
         assert!(is_same, "step {nth}: {now:?} and not {wanted:?}");
-        assert_eq!(now == last, nth == 6, "step {nth}: {now:?} after {last:?}");
+        assert_eq!(now == last, nth == 10, "step {nth}: {now:?} after {last:?}");
         last = now;
     }
 }

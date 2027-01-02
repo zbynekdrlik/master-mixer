@@ -6,7 +6,7 @@ use quick_xml::events::{BytesStart, Event};
 
 use crate::SetError;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Element {
     pub tag: String,
     attributes: Vec<(String, String)>,

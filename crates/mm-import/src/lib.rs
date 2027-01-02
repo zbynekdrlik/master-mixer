@@ -40,9 +40,19 @@ impl fmt::Display for ImportError {
     }
 }
 
+/// Strips that stand for a track of which nobody here understands all devices, such as
+/// those of Max, or values that a macro moves.
+#[derive(Clone, Debug)]
+pub struct ByHand {
+    /// The set that their settings were read from by somebody. They hold only as long
+    /// as the track is as it is there.
+    pub as_in: Set,
+    pub strips: BTreeMap<String, StripSettings>,
+}
+
 /// The settings of `site` as they are in `set`. `left_out` has the tracks that
 /// no strip takes the place of, by their address in Live such as `tracks 7`,
-/// each with the reason.
+/// each with the reason, and `by_hand` those whose settings are written by hand.
 ///
 /// # Errors
 ///
@@ -51,17 +61,22 @@ pub fn import(
     set: &Set,
     site: &Site,
     left_out: &BTreeMap<String, String>,
+    by_hand: &BTreeMap<String, ByHand>,
 ) -> Result<Settings, ImportError> {
     let addresses = ways::addresses(set);
     let ways = Ways::new(&addresses, site);
     let mut problems = set.besides.clone();
-    problems.extend(unaccounted(&addresses, site, &ways, left_out));
+    problems.extend(unaccounted(&addresses, site, &ways, left_out, by_hand));
     let mut settings = Settings::default();
     for (address, track) in &addresses {
         if track.soloed {
             problems.push(format!(
                 "{address}: it is soloed, which silences the others"
             ));
+        }
+        if let Some(hand) = by_hand.get(address) {
+            let others = not_as_it_was(hand, address, track);
+            problems.extend(others.iter().map(|other| format!("{address}: {other}")));
         }
         let Some(strip) = ways.strip(track) else {
             continue;
@@ -81,6 +96,11 @@ pub fn import(
             Err(problem) => wrong(problem),
         }
     }
+    for (id, strip) in by_hand.values().flat_map(|hand| &hand.strips) {
+        if settings.strips.insert(id.clone(), strip.clone()).is_some() {
+            problems.push(format!("strip {id}: it has its settings twice"));
+        }
+    }
     problems.extend(before_a_trim(site, &settings));
     if problems.is_empty() {
         problems = settings.problems(site);
@@ -90,6 +110,23 @@ pub fn import(
     } else {
         Err(ImportError(problems))
     }
+}
+
+/// Why what is written by hand does not hold any more.
+fn not_as_it_was(hand: &ByHand, address: &str, track: &Track) -> Vec<String> {
+    if track.is_return {
+        let problem = "a return cannot be written by hand, as what is sent to it is not compared";
+        return vec![problem.to_owned()];
+    }
+    let was = ways::addresses(&hand.as_in);
+    let Some((_, was)) = was.iter().find(|(there, _)| there == address) else {
+        return vec!["it is not in the set that its settings were read from".to_owned()];
+    };
+    let mut others = track.changes(was);
+    if track.automated {
+        others.push("something in it moves by itself".to_owned());
+    }
+    others
 }
 
 /// By which ways each track can be heard as it stands in `set`, in words, by its
@@ -147,27 +184,44 @@ fn unaccounted(
     site: &Site,
     ways: &Ways,
     left_out: &BTreeMap<String, String>,
+    by_hand: &BTreeMap<String, ByHand>,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for (address, track) in addresses {
-        match (ways.strip(track), left_out.contains_key(address)) {
-            (None, false) => problems.push(format!(
+        let strip = ways.strip(track);
+        let what = [
+            left_out
+                .contains_key(address)
+                .then(|| "it is left out".to_owned()),
+            by_hand
+                .contains_key(address)
+                .then(|| "its settings are written by hand".to_owned()),
+            strip.map(|strip| format!("strip {} takes its place", strip.id)),
+        ];
+        match &what.into_iter().flatten().collect::<Vec<_>>()[..] {
+            [] => problems.push(format!(
                 "{address}: no strip takes its place, and it is not left out"
             )),
-            (Some(strip), true) => problems.push(format!(
-                "{address}: it is left out, and strip {} takes its place",
-                strip.id
-            )),
-            _ => {}
+            [_] => {}
+            more => problems.push(format!("{address}: {}", more.join(", and "))),
         }
     }
     let there = |address: &str| addresses.iter().any(|(there, _)| there == address);
     let gone = left_out.keys().filter(|address| !there(address));
     problems.extend(gone.map(|address| format!("{address}: it is left out and not in the set")));
+    let gone = by_hand.keys().filter(|address| !there(address));
+    problems.extend(gone.map(|address| {
+        format!("{address}: its settings are written by hand, and it is not in the set")
+    }));
+    let is_by_hand = |strip: &Strip| {
+        let mut hands = by_hand.values();
+        hands.any(|hand| hand.strips.contains_key(&strip.id))
+    };
     for strip in &site.strips {
         let problem = match &strip.replaces {
             Some(address) if there(address) => continue,
             Some(address) => format!("{address} is not in the set"),
+            None if is_by_hand(strip) => continue,
             None => "it takes the place of no track".to_owned(),
         };
         problems.push(format!("strip {}: {problem}", strip.id));

@@ -1238,7 +1238,7 @@ async fn it_has_nothing_until_it_is_switched_on() {
     );
     let wanted = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"), "on": true, "plays": true, "because": null,
-        "passed_by": [], "unsaved": null, "crashes": 0,
+        "passed_by": [], "unasked": [], "unsaved": null, "crashes": 0,
         "settings": {"file": "settings.json", "newer": null, "own": null},
     });
     assert_eq!(status, wanted);
@@ -1509,6 +1509,70 @@ async fn a_surface_is_told_which_window_was_opened() {
     let again = opened("voice").await;
     assert_eq!(window(&address, "close", "eq").await, (200, "null".into()));
     assert_eq!(process_of(again), 0);
+}
+
+/// Opens the window of a plug-in that has a slider over 200 pixels for its gain, and
+/// presses there. Gives the process of the plug-in.
+#[cfg(windows)]
+async fn press(address: &str, x: i32) -> u32 {
+    use astack_window::{Hand, Input, Spot, Window};
+    let (number, opened) = window(address, "open", "eq").await;
+    assert_eq!(number, 200, "{opened}");
+    let opened: serde_json::Value = serde_json::from_str(&opened).unwrap();
+    let handle = opened["handle"].as_u64().unwrap();
+    let process = process_of(handle);
+    let mut hand = Hand::new(Window { handle, process }).unwrap();
+    let there = Spot { x, y: 10 };
+    for input in [Input::Press(there), Input::Release(there)] {
+        hand.act(&input).unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    process
+}
+
+/// Nobody but the plug-in knows of it. It is there again when the plug-ins crashed after
+/// the window was closed, and when the mixer was switched off or ended while it was open.
+#[cfg(windows)]
+#[tokio::test]
+async fn what_is_turned_in_its_window_stays() {
+    let stage = Stage::new();
+    let start = || {
+        let mut program = program(&stage);
+        program.env(astack_testplug::WINDOW, "");
+        Program(program.spawn().unwrap())
+    };
+    // Each time another surface: what one hears may be from before.
+    let heard = async |address: &str, voice: f64| {
+        Hand::new(address).await.until_heard(voice, BAND).await;
+    };
+    let mut child = start();
+    let at = address(&stage);
+    // The gain was a quarter.
+    heard(&at, VOICE).await;
+    let (half, more) = (VOICE + 6.02, VOICE + 9.54);
+    let process = press(&at, 100).await;
+    heard(&at, half).await;
+    assert_eq!(window(&at, "close", "eq").await, (200, "null".into()));
+    says(&stage, "its window was open, and what it is set to is kept");
+    signal(process, "-KILL");
+    says(&stage, r#"the plug-ins strip="voice" event=back"#);
+    heard(&at, half).await;
+
+    press(&at, 150).await;
+    heard(&at, more).await;
+    for what in ["POST /api/off", "POST /api/on"] {
+        assert_eq!(ask(&at, what, "").await.0, 200);
+    }
+    heard(&at, more).await;
+
+    press(&at, 100).await;
+    heard(&at, half).await;
+    assert_eq!(ask(&at, "POST /api/stop", "").await.0, 200);
+    assert!(child.0.wait().unwrap().success());
+    // It says its address anew.
+    std::fs::remove_dir_all(stage.path("logs")).unwrap();
+    let _child = start();
+    heard(&address(&stage), half).await;
 }
 
 #[cfg(windows)]

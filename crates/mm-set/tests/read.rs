@@ -511,3 +511,88 @@ fn what_is_no_set_is_refused_with_the_reason() {
         );
     }
 }
+
+#[test]
+fn what_became_another_in_a_track_is_told() {
+    let was = &small().tracks[0];
+    let now = |from: &str, to: &str| with(from, to).tracks[0].changes(was);
+    assert_eq!(small().tracks[0].changes(was), [""; 0]);
+    let rack = "DeviceChain/DeviceChain/Devices/AudioEffectGroupDevice";
+    // A value deep inside, in Live's own words.
+    let chain = format!("{rack}/Branches/AudioEffectBranch/DeviceChain/AudioToAudioDeviceChain");
+    assert_eq!(
+        now(r#"<Manual Value="80" />"#, r#"<Manual Value="90" />"#),
+        [format!(
+            "{chain}/Devices/Gate/SideChainEq/Freq/Manual is 90 and was 80"
+        )]
+    );
+    // One of two with the same name.
+    assert_eq!(
+        now(
+            r#"<Volume><Manual Value="0.0003162277571" /></Volume><Panorama>"#,
+            r#"<Volume><Manual Value="1" /></Volume><Panorama>"#
+        ),
+        [format!(
+            "{rack}/Branches/AudioEffectBranch#1/MixerDevice/Volume/Manual is 1 and was \
+             0.0003162277571"
+        )]
+    );
+    // Something that nobody here knows.
+    let (from, unknown) = ("<Branches>", r#"<New Value="1" /><Branches>"#);
+    assert_eq!(now(from, unknown), [format!("{rack} has other parts")]);
+    let later = with(from, unknown);
+    assert_eq!(was.changes(&later.tracks[0]).len(), 1);
+    assert_eq!(
+        now(
+            r#"<Threshold><Manual Value="0.1" />"#,
+            r#"<Threshold><Manual />"#
+        ),
+        [format!(
+            "{chain}/Devices/Gate/Threshold/Manual is nothing and was 0.1"
+        )]
+    );
+    // A knob that is called as something that is only shown.
+    let knob = |value: &str| {
+        let knob = format!(r#"<Color><Manual Value="{value}" /></Color><Branches>"#);
+        with("<Branches>", &knob)
+    };
+    assert_eq!(
+        knob("0.9").tracks[0].changes(&knob("0.2").tracks[0]),
+        [format!("{rack}/Color/Manual is 0.9 and was 0.2")]
+    );
+    // What a device of Max keeps is a text.
+    let kept = |text: &str| with("<Branches>", &format!("<Blob>{text}</Blob><Branches>"));
+    let (one, other) = (kept("1A"), kept("\n 1B "));
+    assert_eq!(
+        other.tracks[0].changes(&one.tracks[0]),
+        [format!("{rack}/Blob has another text")]
+    );
+    let (one, other) = (kept("1A 2B"), kept("\n 1A\n 2B "));
+    assert_eq!(other.tracks[0].changes(&one.tracks[0]), [""; 0]);
+}
+
+#[test]
+fn what_says_nothing_of_the_sound_is_no_change() {
+    let was = &small().tracks[0];
+    for (from, to) in [
+        // Live counts its parts anew, and remembers what is shown.
+        (r#"<StereoGain Id="1">"#, r#"<StereoGain Id="7">"#),
+        (r#"<LomId Value="0" />"#, r#"<LomId Value="5" />"#),
+        (r#"<UserName Value="Trim" />"#, r#"<UserName Value="In" />"#),
+        // Somebody clicked on it.
+        (
+            "<Branches>",
+            r#"<IsSelected Value="true" /><MacroColor.3 Value="5" /><Branches>"#,
+        ),
+        // The state of a plug-in.
+        ("1A0B", "1A0C"),
+        // Where the file of a device lies.
+        (
+            "<Branches>",
+            r#"<RelativePath Value="a" /><RelativePathType Value="1" /><Path Value="b" /><Branches>"#,
+        ),
+    ] {
+        let now = with(from, to);
+        assert_eq!(now.tracks[0].changes(was), [""; 0], "{to}");
+    }
+}

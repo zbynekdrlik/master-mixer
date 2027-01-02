@@ -15,6 +15,7 @@ use astack_host::{
 };
 use astack_window::Window;
 use mm_mix::{Chain, Hosted};
+use mm_settings::PluginState;
 use mm_site::Site;
 use switch::Switches;
 
@@ -106,9 +107,10 @@ impl Kept {
 }
 
 /// A plug-in whose window somebody wants. It does not keep the plug-ins.
+#[derive(Clone)]
 pub struct Editor {
-    /// The strip and the device.
-    name: String,
+    pub strip: String,
+    pub device: String,
     keeper: Weak<Keeper>,
     place: usize,
 }
@@ -135,6 +137,27 @@ impl Editor {
         self.keeper()?.close_window(self.place)
     }
 
+    /// Its settings as they are now in `process`, that of its window. None when it has none
+    /// to save. All plug-ins of its chain are asked, and ten seconds and the dialog hold for
+    /// each.
+    ///
+    /// # Errors
+    ///
+    /// Fails while the plug-ins do not run or when they were ended meanwhile, and when one
+    /// of the chain cannot save. Also when they run in another process by now: that one has
+    /// the settings of before, and knows nothing of what was turned in the window.
+    pub fn save(&self, process: u32) -> Result<Option<PluginState>, HostError> {
+        let keeper = self.keeper()?;
+        let saved = keeper.save()?.into_iter().nth(self.place).flatten();
+        if keeper.status().process != Some(process) {
+            return Err(HostError::Down);
+        }
+        let bytes = saved.map(|saved| saved.as_bytes().to_vec());
+        // Nobody could load it with that.
+        let bytes = bytes.filter(|bytes| !bytes.is_empty());
+        Ok(bytes.map(PluginState))
+    }
+
     fn keeper(&self) -> Result<Arc<Keeper>, HostError> {
         let keeper = self.keeper.upgrade().ok_or(HostError::Down)?;
         // While its plug-ins are loaded an answer would take as long as that.
@@ -146,7 +169,7 @@ impl Editor {
 
 impl fmt::Display for Editor {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
-        to.write_str(&self.name)
+        write!(to, "{}: {}", self.strip, self.device)
     }
 }
 
@@ -316,7 +339,8 @@ impl Plugins {
     pub fn editor(&self, strip: &str, device: &str) -> Option<Editor> {
         let (kept, place) = self.find(strip, device)?;
         Some(Editor {
-            name: format!("{strip}: {device}"),
+            strip: strip.to_owned(),
+            device: device.to_owned(),
             keeper: Arc::downgrade(&kept.keeper),
             place,
         })

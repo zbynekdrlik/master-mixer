@@ -22,7 +22,7 @@ use crate::server::Event;
 const STAYS: Duration = Duration::from_secs(10);
 
 /// Which plug-in.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Which {
     pub strip: String,
@@ -97,7 +97,20 @@ impl Windows {
     pub fn new(events: Sender<Event>) -> Self {
         let (asks, asked) = mpsc::channel();
         let look = |window: &Window| Is::of(&window.area());
-        std::thread::spawn(move || attend(&asked, STAYS, Editor::open, Editor::close, look));
+        let to = events.clone();
+        let open = move |of: &Editor| {
+            let window = of.open()?;
+            // Without a server nobody keeps anything, here and below.
+            let _ = to.send(Event::Opened(of.clone(), window.process));
+            Ok(window)
+        };
+        let to = events.clone();
+        // What somebody turned in it only the plug-in knows.
+        let over = move |of: &Editor, window: &Window| {
+            let saved = of.save(window.process);
+            let _ = to.send(Event::Turned(of.clone(), saved));
+        };
+        std::thread::spawn(move || attend(&asked, STAYS, open, Editor::close, look, over));
         Self { events, asks }
     }
 
@@ -150,17 +163,20 @@ struct Opened<T> {
 }
 
 /// Does what is asked, one after the other, so that there are never two windows. One that
-/// nobody wanted for so long is closed.
+/// nobody wanted for so long is closed. `over` is called when a window is there no more,
+/// also when somebody closed it at the computer.
 fn attend<T: PartialEq + Display>(
     asks: &Receiver<Ask<T>>,
     stays: Duration,
     open: impl Fn(&T) -> Result<Window, HostError>,
     close: impl Fn(&T) -> Result<(), HostError>,
     look: impl Fn(&Window) -> Is,
+    over: impl Fn(&T, &Window),
 ) {
     let end = |Opened { of, window, .. }: &Opened<T>, why| {
         // When it is gone, its plug-ins may just be loading, and would answer only then.
         if look(window) == Is::Gone {
+            over(of, window);
             return Ok(());
         }
         let closed = close(of);
@@ -168,6 +184,7 @@ fn attend<T: PartialEq + Display>(
             Ok(()) => tracing::info!(%of, why, "the window of a plug-in is closed"),
             Err(error) => tracing::warn!(%of, why, %error, "no window is closed"),
         }
+        over(of, window);
         closed
     };
     let mut opened: Option<Opened<T>> = None;
@@ -192,8 +209,13 @@ fn attend<T: PartialEq + Display>(
         }
         // It is put back when it stays.
         let same = opened.take_if(|is| is.of == of);
-        let same = same.map(|same| (look(&same.window), same));
-        let same = same.filter(|(is, _)| *is != Is::Gone);
+        let same = match same.map(|same| (look(&same.window), same)) {
+            Some((Is::Gone, same)) => {
+                over(&same.of, &same.window);
+                None
+            }
+            same => same,
+        };
         let shown = match (want, same) {
             (Want::Open, Some((Is::There, same))) | (Want::Keep, Some((_, same))) => {
                 let shown = same.window.into();
@@ -288,7 +310,9 @@ mod tests {
                     (true, false) => Is::There,
                 }
             };
-            std::thread::spawn(move || attend(&asked, stays, open, close, look));
+            let there = Arc::clone(&desktop);
+            let over = move |of: &u64, _: &Window| there.lock().unwrap().asked.push((*of, "over"));
+            std::thread::spawn(move || attend(&asked, stays, open, close, look, over));
             Self { asks, desktop }
         }
 
@@ -324,7 +348,10 @@ mod tests {
         assert_eq!(surface.ask(1, Want::Close), Ok(0));
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
         assert_eq!(surface.ask(2, Want::Open), Ok(2));
-        assert_eq!(surface.asked(), [(1, "open"), (1, "close"), (2, "open")]);
+        assert_eq!(
+            surface.asked(),
+            [(1, "open"), (1, "close"), (1, "over"), (2, "open")]
+        );
         // Who had the first one is told, and does not touch the second one.
         assert_eq!(surface.ask(1, Want::Keep), closed);
         assert_eq!(surface.ask(1, Want::Close), Ok(0));
@@ -334,24 +361,27 @@ mod tests {
         assert_eq!(surface.asked(), []);
         assert_eq!(surface.ask(2, Want::Close), Ok(0));
         assert_eq!(surface.ask(2, Want::Keep), closed);
-        assert_eq!(surface.asked(), [(2, "close")]);
+        assert_eq!(surface.asked(), [(2, "close"), (2, "over")]);
         // One without a window takes the place of the other all the same.
         assert_eq!(surface.ask(1, Want::Open), Ok(1));
         let down = Err(HostError::Down.to_string());
         assert_eq!(surface.ask(0, Want::Open), down);
         assert_eq!(surface.ask(0, Want::Keep), closed);
         assert_eq!(surface.ask(1, Want::Keep), closed);
-        assert_eq!(surface.asked(), [(1, "open"), (1, "close"), (0, "open")]);
+        assert_eq!(
+            surface.asked(),
+            [(1, "open"), (1, "close"), (1, "over"), (0, "open")]
+        );
     }
 
     #[test]
-    fn one_that_is_gone_is_asked_for_nothing() {
+    fn one_that_is_gone_is_only_asked_how_it_is_set() {
         let surface = Surface::new(LONG);
         let closed = Err(NoWindow::Closed.to_string());
         for (want, told, asked) in [
-            (Want::Keep, closed.clone(), vec![]),
-            (Want::Close, Ok(0), vec![]),
-            (Want::Open, Ok(1), vec![(1, "open")]),
+            (Want::Keep, closed.clone(), vec![(1, "over")]),
+            (Want::Close, Ok(0), vec![(1, "over")]),
+            (Want::Open, Ok(1), vec![(1, "over"), (1, "open")]),
         ] {
             assert_eq!(surface.ask(1, Want::Open), Ok(1));
             surface.asked();
@@ -362,7 +392,7 @@ mod tests {
         // Another one does not wait for it either.
         surface.clear();
         assert_eq!(surface.ask(2, Want::Open), Ok(2));
-        assert_eq!(surface.asked(), [(2, "open")]);
+        assert_eq!(surface.asked(), [(1, "over"), (2, "open")]);
     }
 
     #[test]
@@ -393,7 +423,7 @@ mod tests {
             std::thread::sleep(stays / 100);
         }
         assert!(last.elapsed() >= stays, "{:?}", last.elapsed());
-        assert_eq!(surface.asked(), [(1, "open"), (1, "close")]);
+        assert_eq!(surface.asked(), [(1, "open"), (1, "close"), (1, "over")]);
         assert!(surface.ask(1, Want::Keep).is_err());
     }
 
@@ -413,7 +443,7 @@ mod tests {
         // It makes room for another one as every other.
         surface.desktop.lock().unwrap().is_minimised = true;
         assert_eq!(surface.ask(2, Want::Open), Ok(2));
-        assert_eq!(surface.asked(), [(1, "close"), (2, "open")]);
+        assert_eq!(surface.asked(), [(1, "close"), (1, "over"), (2, "open")]);
     }
 
     #[test]

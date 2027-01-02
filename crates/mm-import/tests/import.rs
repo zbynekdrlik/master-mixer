@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use mm_import::import;
-use mm_set::{Chain, Device, Kind, Monitoring, Plugin, Set, Track};
-use mm_settings::{PluginState, Settings, Values};
+use mm_import::{ByHand, ImportError};
+use mm_set::{All, Chain, Device, Kind, Monitoring, Plugin, Set, Track};
+use mm_settings::{PluginState, Settings, StripSettings, Values};
 use mm_site::Site;
 
 const SITE: &str = r#"
@@ -231,6 +231,7 @@ fn track(id: u32, input: &str, output: &str, sends: Option<f64>, devices: Vec<De
         automated: false,
         besides: Vec::new(),
         devices,
+        all: All::default(),
     }
 }
 
@@ -279,6 +280,15 @@ fn set() -> Set {
 
 fn left_out() -> BTreeMap<String, String> {
     values(&[("tracks 3", "the reverb comes later")])
+}
+
+/// With nothing written by hand.
+fn import(
+    set: &Set,
+    site: &Site,
+    left_out: &BTreeMap<String, String>,
+) -> Result<Settings, ImportError> {
+    mm_import::import(set, site, left_out, &BTreeMap::new())
 }
 
 fn taken(set: &Set) -> Settings {
@@ -902,6 +912,110 @@ fn a_strip_of_a_track_that_is_not_there_is_told() {
     assert!(
         told.contains(&"strip band: tracks 9 is not in the set".to_owned()),
         "{told:?}"
+    );
+}
+
+/// A strip in front of the output.
+const REVERB: &str = "[[strip]]\nid = \"reverb\"\nname = \"Reverb\"\nkind = \"bus\"\n\
+                      strips = [\"voice@after-mute\"]\n\n[[output]]";
+
+/// The set-up file with a strip that takes the place of no track by itself.
+fn with_reverb() -> Site {
+    Site::parse(&SITE.replace("[[output]]", REVERB)).unwrap()
+}
+
+/// Settings of these strips, written by hand for the track at this address.
+fn by_hand(address: &str, strips: &[&str]) -> BTreeMap<String, ByHand> {
+    let strip = StripSettings {
+        trim_db: 15.0,
+        pan: 0.0,
+        fader_db: Some(-3.0),
+        muted: false,
+        devices: BTreeMap::new(),
+    };
+    let strips = strips.iter().map(|id| ((*id).to_owned(), strip.clone()));
+    let hand = ByHand {
+        as_in: set(),
+        strips: strips.collect(),
+    };
+    BTreeMap::from([(address.to_owned(), hand)])
+}
+
+#[test]
+fn what_is_written_by_hand_is_taken_as_it_is() {
+    let hand = by_hand("tracks 3", &["reverb"]);
+    let found = mm_import::import(&set(), &with_reverb(), &BTreeMap::new(), &hand).unwrap();
+    assert_eq!(found.strips["reverb"], hand["tracks 3"].strips["reverb"]);
+    let mut others = found;
+    others.strips.remove("reverb");
+    assert_eq!(others, taken(&set()));
+}
+
+#[test]
+fn what_is_written_by_hand_has_one_place() {
+    let told = |address: &str, strips: &[&str], left: &[(&str, &str)], change: fn(&mut Set)| {
+        let mut hand = by_hand(address, strips);
+        hand.values_mut().for_each(|hand| change(&mut hand.as_in));
+        let error = mm_import::import(&set(), &with_reverb(), &values(left), &hand).unwrap_err();
+        error.problems().to_vec()
+    };
+    let same = |_: &mut Set| {};
+    assert_eq!(
+        told("tracks 3", &["reverb"], &[("tracks 3", "")], same),
+        ["tracks 3: it is left out, and its settings are written by hand"]
+    );
+    assert_eq!(
+        told("tracks 1", &["reverb"], &[("tracks 3", "")], same),
+        ["tracks 1: its settings are written by hand, and strip band takes its place"]
+    );
+    assert_eq!(
+        told("tracks 8", &["reverb"], &[("tracks 3", "")], same),
+        ["tracks 8: its settings are written by hand, and it is not in the set"]
+    );
+    assert_eq!(
+        told("tracks 3", &["reverb", "band"], &[], same),
+        ["strip band: it has its settings twice"]
+    );
+    assert_eq!(
+        told("tracks 3", &["reverb", "old"], &[], same),
+        ["strip old is set, and there is none"]
+    );
+    assert_eq!(
+        told("tracks 3", &[], &[], same),
+        ["strip reverb: it takes the place of no track"]
+    );
+    assert_eq!(
+        told("tracks 3", &["reverb"], &[], |as_in| {
+            as_in.tracks.truncate(3);
+        }),
+        ["tracks 3: it is not in the set that its settings were read from"]
+    );
+}
+
+#[test]
+fn what_is_written_by_hand_is_no_return() {
+    let mut set = set();
+    set.tracks[3].is_return = true;
+    set.sends_before_fader.push(false);
+    let hand = by_hand("return_tracks 0", &["reverb"]);
+    let site = SITE.replace("return_tracks 0", "return_tracks 1");
+    let site = site.replace("[[output]]", REVERB);
+    let error = mm_import::import(&set, &Site::parse(&site).unwrap(), &BTreeMap::new(), &hand);
+    let error = error.unwrap_err();
+    let told = "return_tracks 0: a return cannot be written by hand, as what is sent to it is \
+                not compared";
+    assert!(error.problems().contains(&told.to_owned()), "{error}");
+}
+
+#[test]
+fn what_is_written_by_hand_cannot_move() {
+    let mut set = set();
+    set.tracks[3].automated = true;
+    let hand = by_hand("tracks 3", &["reverb"]);
+    let error = mm_import::import(&set, &with_reverb(), &BTreeMap::new(), &hand).unwrap_err();
+    assert_eq!(
+        error.problems(),
+        ["tracks 3: something in it moves by itself"]
     );
 }
 

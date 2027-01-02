@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use astack_host::Door;
+use astack_host::{Door, HostError};
 use mm_mix::Plan;
 use mm_plugins::{Editor, Plugins, State};
-use mm_settings::{Change, Settings, What};
-use mm_site::{Site, Sort, Tap};
+use mm_settings::{Change, PluginState, Settings, Values, What};
+use mm_site::{Site, Sort};
 use mm_sound::{FromSound, Heard, Start, ToSound, Wanted};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
@@ -46,6 +46,9 @@ const LOAD: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often it is looked whether they are there.
 const SOON: Duration = Duration::from_millis(20);
+/// How long a plug-in whose window is open has to say how it is set before it is ended.
+/// Windows gives a program whose console is closed 5 seconds for everything.
+const ASKS: Duration = Duration::from_secs(2);
 const OFF: &str = "the mixer is switched off";
 
 pub(crate) enum Event {
@@ -62,6 +65,10 @@ pub(crate) enum Event {
     Switch(bool, oneshot::Sender<Result<(), String>>),
     /// Somebody wants the window of a plug-in.
     Editor(Which, oneshot::Sender<Result<Editor, NoWindow>>),
+    /// The window of this plug-in is open, in this process. Only one is.
+    Opened(Editor, u32),
+    /// It is there no more, and the plug-in is set like this.
+    Turned(Editor, Result<Option<PluginState>, HostError>),
     End,
 }
 
@@ -74,6 +81,8 @@ pub(crate) struct Server {
     kept: Kept,
     /// None while it is off.
     plugins: Option<Plugins>,
+    /// The one whose window is open, and its process, until it said how it is set.
+    opened: Option<(Editor, u32)>,
     /// The sound begins then, also without them.
     patience: Instant,
     pub desk: Desk,
@@ -85,8 +94,6 @@ pub(crate) struct Server {
     plays: Plays,
     /// The places whose sound somebody wants.
     wanted: Vec<Wanted>,
-    /// How often others were wanted.
-    wishes: u64,
     pub events: Sender<Event>,
     pub child: Arc<Mutex<crate::Child>>,
     /// Those that were killed and are still there: a driver holds them, and they the card.
@@ -154,6 +161,7 @@ impl Server {
             plays: false,
             because: None,
             passed_by: BTreeSet::new(),
+            unasked: BTreeSet::new(),
             unsaved: switch.why().map(str::to_owned),
             settings: begun,
             crashes: 0,
@@ -171,6 +179,7 @@ impl Server {
             settings,
             kept: Kept::new(keep, switch, tell)?,
             plugins: None,
+            opened: None,
             patience: Instant::now(),
             desk,
             status,
@@ -178,7 +187,6 @@ impl Server {
             ramps: Ramps::default(),
             plays: Plays::default(),
             wanted: Vec::new(),
-            wishes: 0,
             events,
             child: Arc::default(),
             stuck: Vec::new(),
@@ -235,6 +243,7 @@ impl Server {
             Child::Waits
         };
         while self.turn(&mut child, queue) {}
+        self.ask_opened();
         // First the settings: the sound may take its time to end, and whoever waits for
         // this may not.
         drop(self.kept);
@@ -276,6 +285,12 @@ impl Server {
                 let _ = done.send(self.switch(on, child));
             }
             Ok(Event::Editor(which, to)) => drop(to.send(self.editor(which))),
+            // That of one that is ended already says nothing any more.
+            Ok(Event::Opened(of, process)) if self.is_loaded(&of) => {
+                self.opened = Some((of, process));
+            }
+            Ok(Event::Opened(..)) => {}
+            Ok(Event::Turned(of, saved)) => self.turned(&of, saved),
             Ok(Event::Said(_, word)) => {
                 // It may have said that on its way out.
                 if let Child::Runs {
@@ -312,6 +327,47 @@ impl Server {
         true
     }
 
+    /// A plug-in has it already, and gets it again when it is loaded anew. One that was
+    /// asked before the plug-ins were ended is told by its window too, and that counts no
+    /// more: others may be loaded by then.
+    fn turned(&mut self, of: &Editor, saved: Result<Option<PluginState>, HostError>) {
+        if self.opened.take_if(|(is, _)| is == of).is_none() {
+            return;
+        }
+        let strip = self.settings.strips.get_mut(&of.strip);
+        let device = strip.and_then(|strip| strip.devices.get_mut(&of.device));
+        let is = device.map(|device| &mut device.values);
+        let name = of.to_string();
+        match (is, saved) {
+            (Some(Values::Plugin(is)), Ok(Some(state))) => {
+                tracing::info!(%of, "its window was open, and what it is set to is kept");
+                *is = state;
+                self.kept.changed(&self.settings);
+                (self.status).send_if_modified(|status| status.unasked.remove(&name));
+            }
+            (_, Err(error)) => {
+                tracing::error!(%of, %error, "what was turned in its window is not known");
+                (self.status).send_if_modified(|status| status.unasked.insert(name));
+            }
+            _ => {}
+        }
+    }
+
+    /// The last that can be known of it: the plug-ins are ended.
+    fn ask_opened(&mut self) {
+        if let Some((of, process)) = self.opened.clone() {
+            let asked = of.clone();
+            let saved = in_time(move || asked.save(process));
+            self.turned(&of, saved.unwrap_or(Err(HostError::Down)));
+        }
+    }
+
+    fn is_loaded(&self, of: &Editor) -> bool {
+        let plugins = self.plugins.as_ref();
+        let is = plugins.and_then(|plugins| plugins.editor(&of.strip, &of.device));
+        is.is_some_and(|is| is == *of)
+    }
+
     fn editor(&self, which: Which) -> Result<Editor, NoWindow> {
         let plugins = self.plugins.as_ref().ok_or(NoWindow::NotLoaded)?;
         let editor = plugins.editor(&which.strip, &which.device);
@@ -339,6 +395,7 @@ impl Server {
             // The sound closes the outputs and releases the card, and then the plug-ins
             // end.
             (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
+            self.ask_opened();
             self.plugins = None;
             self.look_at_plugins();
             let stays = format!("{STAYS}, so the card may not be free");
@@ -394,15 +451,11 @@ impl Server {
             Job::Step(step) => self.step(step, child),
             Job::Ramp(ramp) => self.ramp(ramp),
             Job::Wanted(wanted) => {
-                let places = wanted.sound.iter();
                 // The list has no other places than those that can be read.
-                let places =
-                    places.filter_map(|(strip, place)| format!("{strip}@{place}").parse().ok());
-                self.wishes += 1;
-                let before = std::mem::take(&mut self.wanted);
-                let same = |at: &Tap| before.iter().find(|wanted| wanted.at == *at).cloned();
-                let wish = self.wishes;
-                let places = places.map(|at| same(&at).unwrap_or(Wanted { at, wish }));
+                let places = wanted.sound.iter().filter_map(|((strip, place), &wish)| {
+                    let at = format!("{strip}@{place}").parse().ok()?;
+                    Some(Wanted { at, wish })
+                });
                 self.wanted = places.collect();
                 tracing::info!(places = ?wanted.sound, "what is listened to");
                 child.say(ToSound::Listen(self.wanted.clone()));
@@ -610,15 +663,11 @@ impl Server {
         }
     }
 
-    /// Whether somebody wants it. One who came back meanwhile does not want what was on its way
-    /// before: the sound for them is counted anew.
+    /// Whether somebody wants it.
     fn sound(&mut self, heard: &Heard) -> bool {
-        let is_for = |wanted: &Wanted| wanted.at == heard.at && wanted.wish == heard.wish;
-        if !self.wanted.iter().any(is_for) {
-            return false;
-        }
         let first = Duration::from_secs_f64(heard.first as f64 / f64::from(self.site.rate));
         let block = Block {
+            wish: heard.wish,
             first: heard.first,
             at: UNIX_EPOCH + Duration::from_micros(heard.began_us) + first,
             rate: self.site.rate,
@@ -663,6 +712,13 @@ impl Server {
             });
         }
     }
+}
+
+/// What a plug-in says, if it does so within [`ASKS`]. One that hangs is left alone.
+fn in_time<T: Send + 'static>(asks: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (to, said) = mpsc::channel();
+    std::thread::spawn(move || drop(to.send(asks())));
+    said.recv_timeout(ASKS).ok()
 }
 
 /// Two chains of a strip may have the same name.
@@ -752,7 +808,6 @@ mod tests {
     }
 
     /// The same with a plug-in in the voice.
-    #[cfg(unix)]
     fn with_eq(folder: &Path, program: &Path) -> Setup {
         let mut setup = setup(folder, program);
         let file = astack_testplug::install(folder).unwrap();
@@ -1212,7 +1267,19 @@ mod tests {
         let (surface, _live) = listener(&server.desk).await;
         let listed = timeout(LONG, jobs.recv()).await.unwrap();
         assert!(matches!(listed, Some(Job::List(_))), "{listed:?}");
-        let mut wished = Vec::new();
+        // What the sound makes for a place that is wanted, when it is here.
+        let heard = |wanted: &[Wanted], strip: &str| {
+            let wanted = wanted.iter().find(|wanted| wanted.at.strip == strip);
+            let wanted = wanted.unwrap().clone();
+            Heard {
+                at: wanted.at,
+                wish: wanted.wish,
+                first: 0,
+                began_us: 0,
+                samples: vec![0.0; 2],
+            }
+        };
+        let mut first = Vec::new();
         for strips in [vec!["voice", "band"], vec!["band"], vec!["voice", "band"]] {
             let sound = strips.into_iter().map(|strip| Wish {
                 strip: strip.into(),
@@ -1225,33 +1292,130 @@ mod tests {
             });
             let job = timeout(LONG, jobs.recv()).await.unwrap().unwrap();
             assert!(matches!(job, Job::Wanted(_)), "{job:?}");
+            // The voice is wanted again, and the sound does not know it yet.
+            if !first.is_empty() {
+                assert!(!server.sound(&heard(&first, "voice")));
+            }
             server.work(job, &Child::Waits);
-            wished.push(server.wanted.clone());
+            if first.is_empty() {
+                first.clone_from(&server.wanted);
+                assert!(server.sound(&heard(&first, "voice")));
+            }
+            // Nobody stopped listening to it.
+            assert!(server.sound(&heard(&first, "band")));
         }
-        // So much was on its way each time.
-        let mut is_heard = |wanted: &Wanted| {
-            server.sound(&Heard {
-                at: wanted.at.clone(),
-                wish: wanted.wish,
-                first: 0,
-                began_us: 0,
-                samples: vec![0.0; 2],
-            })
-        };
-        let heard = wished.iter().map(|wanted| {
-            let heard = wanted.iter().map(|wanted| {
-                let strip = wanted.at.strip.clone();
-                (strip, is_heard(wanted))
-            });
-            heard.collect::<BTreeMap<_, _>>()
-        });
-        let heard: Vec<_> = heard.collect();
-        // Nobody stopped listening to the band.
-        assert!(heard.iter().all(|heard| heard["band"]), "{heard:?}");
-        assert_eq!(
-            [&heard[0], &heard[2]].map(|heard| heard["voice"]),
-            [false, true]
-        );
+        assert!(!server.sound(&heard(&first, "voice")));
+        let now = server.wanted.clone();
+        assert!(server.sound(&heard(&now, "voice")));
+    }
+
+    /// With its plug-ins, which never run.
+    fn loaded(setup: &Setup) -> (Server, Editor) {
+        let (mut server, _jobs, _queue) = Server::new(setup.clone()).unwrap();
+        // That they cannot run may be known already, or not yet.
+        drop(server.doors());
+        let eq = editor(&server);
+        (server, eq)
+    }
+
+    fn editor(server: &Server) -> Editor {
+        let (strip, device) = ("voice".into(), "eq".into());
+        let eq = server.editor(Which { strip, device });
+        eq.unwrap_or_else(|_| panic!("there is none"))
+    }
+
+    #[test]
+    fn what_is_turned_in_a_window_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_eq(folder.path(), Path::new("none"));
+        let text = || std::fs::read_to_string(&setup.settings).unwrap();
+        let state = |bytes: &[u8]| Ok(Some(PluginState(bytes.to_vec())));
+        let written = text();
+        let (mut server, eq) = loaded(&setup);
+        let before = server.settings.clone();
+        // Nobody opened it, and it has nothing to say.
+        server.turned(&eq, state(b"turned"));
+        for saved in [Ok(None), state(&[0; 3])] {
+            server.opened = Some((eq.clone(), 1));
+            server.turned(&eq, saved);
+            assert!(server.opened.is_none());
+        }
+        assert_eq!(server.settings, before);
+        // It is written by the time the server is gone.
+        drop(server);
+        assert_eq!(text(), written);
+
+        let (mut server, eq) = loaded(&setup);
+        server.opened = Some((eq.clone(), 1));
+        server.turned(&eq, state(b"turned"));
+        let after = server.settings.clone();
+        let eq = &after.strips["voice"].devices["eq"];
+        let wanted = Values::Plugin(PluginState(b"turned".to_vec()));
+        assert_eq!((eq.on, &eq.values), (true, &wanted));
+        drop(server);
+        assert_eq!(loaded(&setup).0.settings, after);
+    }
+
+    #[test]
+    fn a_window_of_plug_ins_that_were_ended_says_nothing_of_the_new_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_eq(folder.path(), Path::new("none"));
+        let (mut server, old) = loaded(&setup);
+        let before = server.settings.clone();
+        server.plugins = None;
+        drop(server.doors());
+        let new = editor(&server);
+        server.opened = Some((new.clone(), 1));
+        server.turned(&old, Ok(Some(PluginState(b"old".to_vec()))));
+        assert_eq!(server.settings, before);
+        assert!(server.opened.as_ref().is_some_and(|(is, _)| *is == new));
+        // Nor is one open that came up while they were ended.
+        let (events, queue) = mpsc::channel();
+        for (of, process) in [(new.clone(), Some(7)), (old, None)] {
+            server.opened = None;
+            events.send(Event::Opened(of, 7)).unwrap();
+            assert!(server.turn(&mut Child::Waits, &queue));
+            assert_eq!(server.opened.as_ref().map(|(_, is)| *is), process);
+        }
+    }
+
+    #[test]
+    fn a_plug_in_whose_window_is_open_is_asked_before_it_is_ended() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = with_eq(folder.path(), Path::new("none"));
+        let (mut server, eq) = loaded(&setup);
+        let unasked = |server: &Server| server.status.borrow().unasked.clone();
+        // Nobody has to be.
+        server.switch(false, &mut Child::Waits).unwrap();
+        assert!(unasked(&server).is_empty());
+        // This one does not run, so whoever looks is told that.
+        server.switch(true, &mut Child::Waits).unwrap();
+        server.opened = Some((eq.clone(), 1));
+        server.switch(false, &mut Child::Waits).unwrap();
+        assert!(server.opened.is_none());
+        assert_eq!(unasked(&server), ["voice: eq".to_owned()].into());
+        // Until it is known again.
+        server.opened = Some((eq.clone(), 1));
+        server.turned(&eq, Ok(Some(PluginState(vec![1]))));
+        assert!(unasked(&server).is_empty());
+
+        let status = server.status.subscribe();
+        // Nobody can want anything any more.
+        let (_, queue) = mpsc::channel();
+        server.opened = Some((eq, 1));
+        server.run(&queue);
+        assert_eq!(status.borrow().unasked.len(), 1);
+    }
+
+    /// Whoever ends the mixer may have 5 seconds.
+    #[test]
+    fn a_plug_in_that_says_nothing_is_not_waited_for_long() {
+        assert_eq!(in_time(|| 7), Some(7));
+        let (until, over) = mpsc::channel::<()>();
+        let asked = Instant::now();
+        assert!(in_time(move || over.recv().is_ok()).is_none());
+        assert!(asked.elapsed() < Duration::from_secs(4));
+        drop(until);
     }
 
     #[test]
