@@ -51,6 +51,7 @@ struct DeviceLine {
     without_db: Option<f64>,
     switch: Option<String>,
     mute: Option<String>,
+    processors: Option<Vec<u32>>,
 }
 
 #[derive(Deserialize)]
@@ -129,24 +130,35 @@ impl StripLines {
                     continue;
                 }
             };
-            if line.without_db.is_some() && matches!(sort, Sort::Own(_)) {
-                problems.push(format!(
-                    "strip {id}, device {}: only a plug-in may be gone",
-                    line.id
-                ));
+            let mut problem = |what: &str| {
+                problems.push(format!("strip {id}, device {}: {what}", line.id));
+            };
+            let is_beside = match &sort {
+                Sort::Plugin(_) => true,
+                Sort::Own(own) => own.is_beside(),
+            };
+            match (line.without_db, kind) {
+                (Some(_), _) if !is_beside => problem("only a plug-in or dfb may be gone"),
+                (None, StripKind::Input) if is_beside => {
+                    problem("no without_db, how loud an input is without it");
+                }
+                _ => {}
             }
-            if let (None, StripKind::Input, Sort::Plugin(_)) = (line.without_db, kind, &sort) {
-                problems.push(format!(
-                    "strip {id}, device {}: no without_db, how loud an input is without its \
-                     plug-in",
-                    line.id
-                ));
+            match (&line.processors, &sort) {
+                (None, _) => {}
+                (Some(all), Sort::Own(own)) if own.is_beside() => {
+                    if all.is_empty() {
+                        problem("the processors for its thread are none");
+                    }
+                }
+                _ => problem("only dfb has a thread of its own with processors"),
             }
             devices.push(Device {
                 id: line.id,
                 sort,
                 key: line.key,
                 without_db: line.without_db.unwrap_or(0.0),
+                processors: line.processors.unwrap_or_default(),
                 switch: line.switch,
                 mute: line.mute,
             });

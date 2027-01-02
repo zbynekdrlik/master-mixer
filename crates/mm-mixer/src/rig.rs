@@ -95,6 +95,7 @@ mod tests {
             unasked: [].into(),
             unset: [].into(),
             unsaved: None,
+            unused_network: None,
             settings: crate::Begun::default(),
             crashes: 0,
             counts: None,

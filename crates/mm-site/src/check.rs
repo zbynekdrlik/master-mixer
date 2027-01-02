@@ -32,10 +32,10 @@ pub(crate) fn problems(site: &Site) -> Vec<String> {
     if processors.iter().any(Vec::is_empty) {
         problems.push("the processors for a chain are none".to_owned());
     }
-    for processor in processors
-        .iter()
-        .flatten()
-        .filter(|one| **one > LAST_PROCESSOR)
+    let of_devices = (site.strips.iter()).flat_map(|strip| &strip.devices);
+    let of_devices = of_devices.flat_map(|device| &device.processors);
+    for processor in
+        (processors.iter().flatten().chain(of_devices)).filter(|one| **one > LAST_PROCESSOR)
     {
         problems.push(format!(
             "there is no processor {processor}: they count from 0 to {LAST_PROCESSOR}"
@@ -101,6 +101,9 @@ fn of_strip(site: &Site, strip: &Strip) -> Vec<String> {
         ) = (&device.key, &device.sort)
         {
             problems.push(format!("{who}: it has no second input for its key"));
+        }
+        if let (None, Sort::Own(Own::Dfb)) = (&device.key, &device.sort) {
+            problems.push(format!("{who}: no key, what the loudspeakers play"));
         }
         match (&device.switch, &device.mute, &device.sort) {
             (None, None, _) => {}

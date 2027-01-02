@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use mm_settings::{DeviceSettings, PluginState, StripSettings, Values};
+use mm_settings::{DeviceSettings, DfbSettings, PluginState, StripSettings, Values};
 use mm_site::{Device, Place, Sort, Strip, Tap};
 
 use crate::listen::fixed;
@@ -50,11 +50,39 @@ impl fmt::Display for Chain {
     }
 }
 
+/// dfb on a strip. It computes in a thread of its own in the program with the sound, and
+/// whoever makes the thread keeps the way to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filter {
+    pub strip: String,
+    /// The device's id in its strip.
+    pub device: String,
+    pub set: DfbSettings,
+    /// One that is off works all the same, so it can be switched on while it plays.
+    pub on: bool,
+    /// The strip is muted, behind it.
+    pub is_muted: bool,
+    /// How loud the strip goes on without it, in dB.
+    pub without_db: f64,
+    /// Those of its thread. Empty: any.
+    pub processors: Vec<u32>,
+}
+
+impl fmt::Display for Filter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.strip, self.device)
+    }
+}
+
 /// One device of the graph.
 pub(crate) enum Link<'a> {
     Own {
         device: &'a Device,
         set: &'a DeviceSettings,
+    },
+    Filter {
+        filter: Filter,
+        key: Option<&'a Tap>,
     },
     Chain {
         chain: Chain,
@@ -66,7 +94,7 @@ impl<'a> Link<'a> {
     pub fn key(&self) -> Option<&'a Tap> {
         match self {
             Self::Own { device, .. } => device.key.as_ref(),
-            Self::Chain { key, .. } => *key,
+            Self::Filter { key, .. } | Self::Chain { key, .. } => *key,
         }
     }
 }
@@ -101,6 +129,18 @@ impl<'a> Row<'a> {
                         row.host(&strip.id, settings.muted, hosted, device, is_cut);
                         is_cut = false;
                     }
+                    (_, Values::Dfb(dfb)) => row.links.push(Link::Filter {
+                        filter: Filter {
+                            strip: strip.id.clone(),
+                            device: device.id.clone(),
+                            set: *dfb,
+                            on: set.on,
+                            is_muted: settings.muted,
+                            without_db: device.without_db,
+                            processors: device.processors.clone(),
+                        },
+                        key: device.key.as_ref(),
+                    }),
                     _ => row.links.push(Link::Own { device, set }),
                 }
             }

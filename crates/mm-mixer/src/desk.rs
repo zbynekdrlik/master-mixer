@@ -11,6 +11,9 @@ use wstack_mixer::{
     Setting, Takes, Value, Write,
 };
 
+/// How much quieter a microphone goes out of dfb. Told by the sound, and nobody can set it.
+pub const TAKES: &str = "takes_db";
+
 /// What there is, for surfaces. The `settings` are those of this `site`.
 pub fn strips(site: &Site, settings: &Settings) -> Vec<wstack_mixer::Strip> {
     let device = |strip: &Strip, of: &mm_site::Device| {
@@ -80,6 +83,8 @@ fn device(device: &mm_site::Device, settings: Option<&DeviceSettings>) -> Device
         Sort::Own(Own::Glue) => "Glue compressor",
         Sort::Own(Own::Multiband) => "Multiband compressor",
         Sort::Own(Own::Limiter) => "Limiter",
+        // Whoever has a key for it finds it by this, as in Live.
+        Sort::Own(Own::Dfb) => "dfb",
         Sort::Plugin(name) => name,
     };
     let knobs = settings.map(|settings| settings.values.knobs());
@@ -91,10 +96,19 @@ fn device(device: &mm_site::Device, settings: Option<&DeviceSettings>) -> Device
         max: Some(*knob.range.end()),
         writable: true,
     });
+    let is_dfb = device.sort == Sort::Own(Own::Dfb);
+    let takes = is_dfb.then(|| Setting {
+        id: TAKES.to_owned(),
+        name: "Takes away".to_owned(),
+        unit: "dB".to_owned(),
+        min: None,
+        max: None,
+        writable: false,
+    });
     Device {
         id: device.id.clone(),
         name: name.to_owned(),
-        values: values.collect(),
+        values: values.chain(takes).collect(),
         ..Device::default()
     }
 }
@@ -107,6 +121,7 @@ pub fn now(settings: &StripSettings) -> Now {
             on: Value::is(device.on),
             state: DeviceState::Runs,
             values: knobs.map(|knob| (knob.id, Value::is(knob.is))).collect(),
+            does: None,
         };
         (id.clone(), now)
     });
@@ -335,6 +350,31 @@ mod tests {
         };
         let hall = strip("hall", "Hall", Kind::Bus);
         assert_eq!(strips(&site.unwrap(), &settings), [voice, hall]);
+    }
+
+    /// fohmixer finds it by its name, and reads how much it takes away.
+    #[test]
+    fn dfb_has_a_value_that_nobody_sets() {
+        let dfb = mm_site::Device {
+            id: "voice-dfb".into(),
+            sort: Sort::Own(Own::Dfb),
+            key: None,
+            without_db: -12.0,
+            switch: None,
+            mute: None,
+            processors: Vec::new(),
+        };
+        let values =
+            r#"{"on": true, "values": {"dfb": {"pa_after_ms": 5, "quieter_there": true}}}"#;
+        let told = device(&dfb, Some(&serde_json::from_str(values).unwrap()));
+        assert_eq!((&*told.id, &*told.name), ("voice-dfb", "dfb"));
+        let values = told.values.iter().map(|of| (&*of.id, of.writable));
+        let wanted = [
+            ("pa_after_ms", true),
+            ("quieter_there", true),
+            ("takes_db", false),
+        ];
+        assert!(values.eq(wanted), "{:?}", told.values);
     }
 
     #[test]

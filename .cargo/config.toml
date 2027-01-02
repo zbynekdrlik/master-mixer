@@ -1,0 +1,10 @@
+# The filter on the microphones (dfb) needs AVX2 and FMA, which the hall's computer and
+# ours have. The page for the browser is built for something else.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v3"]

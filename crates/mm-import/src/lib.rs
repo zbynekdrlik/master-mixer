@@ -501,7 +501,9 @@ fn is(found: &Device, sort: &Sort) -> bool {
             Own::Glue => tag == "GlueCompressor",
             Own::Multiband => tag == "MultibandDynamics",
             Own::Limiter => tag == "Limiter",
-            Own::Gain => false,
+            // Live has dfb as a plug-in, and its settings are not read out of that: a set-up
+            // file that has it as a part of the mixer is not for an import.
+            Own::Gain | Own::Dfb => false,
         },
         _ => false,
     }

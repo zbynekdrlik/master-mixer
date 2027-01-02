@@ -21,4 +21,4 @@ pub use listen::{LOUDNESS, Listeners, SOUNDS};
 pub use mixer::{Channel, Controls, Mixer, Sound};
 pub use pilot::Pilot;
 pub use plan::{Plan, PlanError};
-pub use row::{Chain, Hosted};
+pub use row::{Chain, Filter, Hosted};

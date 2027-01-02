@@ -212,7 +212,7 @@ fn only_a_plug_in_may_be_gone_and_nothing_gets_louder_then() {
     assert_eq!(room.devices[0].without_db, -12.0);
     assert_eq!(
         problems("own = \"limiter\"", "own = \"limiter\", without_db = -3"),
-        ["strip ceiling, device limit: only a plug-in may be gone"]
+        ["strip ceiling, device limit: only a plug-in or dfb may be gone"]
     );
 }
 
@@ -246,7 +246,7 @@ fn a_plug_in_may_have_settings_for_its_switch_and_for_the_mute() {
 /// Else a microphone would be at full gain without its filter, and nobody had thought of it.
 #[test]
 fn an_input_says_how_loud_it_is_without_its_plug_ins() {
-    let words = "strip voice, device eq: no without_db, how loud an input is without its plug-in";
+    let words = "strip voice, device eq: no without_db, how loud an input is without it";
     assert_eq!(problems(", without_db = 0 }", " }"), [words]);
 }
 
@@ -266,6 +266,47 @@ fn a_key_needs_a_second_input() {
         let words = "strip a, device d: it has no second input for its key";
         assert_eq!(problems.matches(words).count(), told, "{own}: {problems}");
     }
+}
+
+#[test]
+fn dfb_has_a_key_and_a_thread_of_its_own() {
+    let plugin = "plugin = \"dfb\", key = \"room@after-mute\", without_db = -12";
+    let own = plugin.replace("plugin", "own");
+    let site = Site::parse(&SMALL.replace(plugin, &own)).unwrap();
+    let device = &site.strips[0].devices[0];
+    assert_eq!(device.sort, Sort::Own(Own::Dfb));
+    assert_eq!(device.key, Some(tap("room", Place::AfterMute)));
+    assert_eq!((device.without_db, device.processors.len()), (-12.0, 0));
+
+    let with = |list: &str| format!("{own}, processors = {list}");
+    let site = Site::parse(&SMALL.replace(plugin, &with("[8, 63]"))).unwrap();
+    assert_eq!(site.strips[0].devices[0].processors, [8, 63]);
+    assert_eq!(
+        problems(plugin, &with("[8, 64]")),
+        ["there is no processor 64: they count from 0 to 63"]
+    );
+    assert_eq!(
+        problems(plugin, &with("[]")),
+        ["strip voice, device noise: the processors for its thread are none"]
+    );
+    for other in [plugin, "own = \"gate\""] {
+        let device = if other == plugin { "noise" } else { "gate" };
+        assert_eq!(
+            problems(other, &format!("{other}, processors = [8]")),
+            [format!(
+                "strip voice, device {device}: only dfb has a thread of its own with processors"
+            )]
+        );
+    }
+
+    assert_eq!(
+        problems(plugin, "own = \"dfb\", without_db = -12"),
+        ["strip voice, device noise: no key, what the loudspeakers play"]
+    );
+    assert_eq!(
+        problems(plugin, "own = \"dfb\", key = \"room@after-mute\""),
+        ["strip voice, device noise: no without_db, how loud an input is without it"]
+    );
 }
 
 #[test]

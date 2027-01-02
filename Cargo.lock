@@ -138,19 +138,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "astack-beside"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
+dependencies = [
+ "astack-core",
+ "libc",
+ "rtrb",
+ "rustix",
+ "thiserror 2.0.30",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "astack-core"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 
 [[package]]
 name = "astack-delay"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 
 [[package]]
 name = "astack-dynamics"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "astack-core",
  "serde",
@@ -158,8 +171,8 @@ dependencies = [
 
 [[package]]
 name = "astack-graph"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "astack-core",
  "astack-delay",
@@ -173,9 +186,10 @@ dependencies = [
 
 [[package]]
 name = "astack-host"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
+ "astack-beside",
  "astack-core",
  "astack-window",
  "getrandom 0.4.4",
@@ -192,24 +206,24 @@ dependencies = [
 
 [[package]]
 name = "astack-loudness"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "astack-core",
 ]
 
 [[package]]
 name = "astack-pan"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "astack-core",
 ]
 
 [[package]]
 name = "astack-testplug"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "vst3",
  "windows 0.62.2",
@@ -217,8 +231,8 @@ dependencies = [
 
 [[package]]
 name = "astack-window"
-version = "0.25.1"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+version = "0.27.0"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "jpeg-encoder",
  "thiserror 2.0.30",
@@ -970,6 +984,24 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.15",
+]
+
+[[package]]
+name = "dfb-core"
+version = "0.3.0"
+source = "git+https://github.com/zbynekdrlik/dfb?tag=v0.3.0-dev.1#c3d1f458e57b7556d96e1dbb204db95deb9f1836"
+dependencies = [
+ "realfft",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dfb-mic"
+version = "0.3.0"
+source = "git+https://github.com/zbynekdrlik/dfb?tag=v0.3.0-dev.1#c3d1f458e57b7556d96e1dbb204db95deb9f1836"
+dependencies = [
+ "dfb-core",
 ]
 
 [[package]]
@@ -2608,8 +2640,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm-dfb"
+version = "0.4.0"
+dependencies = [
+ "astack-beside",
+ "astack-core",
+ "dfb-mic",
+ "mm-mix",
+ "mm-settings",
+ "tempfile",
+ "thiserror 2.0.30",
+ "tracing",
+]
+
+[[package]]
 name = "mm-import"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "astack-dynamics",
  "flate2",
@@ -2625,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "mm-mix"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "astack-core",
  "astack-dynamics",
@@ -2637,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "mm-mixer"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "aide",
  "astack-dynamics",
@@ -2675,7 +2721,7 @@ dependencies = [
 
 [[package]]
 name = "mm-page"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -2687,13 +2733,14 @@ dependencies = [
 
 [[package]]
 name = "mm-play"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "astack-graph",
  "astack-host",
  "astack-testplug",
  "clap",
  "hound",
+ "mm-dfb",
  "mm-mix",
  "mm-plugins",
  "mm-settings",
@@ -2704,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "mm-plugins"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "astack-core",
  "astack-host",
@@ -2720,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "mm-set"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -2729,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "mm-settings"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "astack-dynamics",
  "base64 0.22.1",
@@ -2740,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "mm-site"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "serde",
  "thiserror 2.0.30",
@@ -2749,13 +2796,14 @@ dependencies = [
 
 [[package]]
 name = "mm-sound"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "astack-graph",
  "astack-host",
  "astack-loudness",
  "base64 0.22.1",
  "dstack-asio",
+ "mm-dfb",
  "mm-mix",
  "mm-plugins",
  "mm-settings",
@@ -2768,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "mm-state"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "schemars 0.9.0",
  "serde",
@@ -2777,7 +2825,7 @@ dependencies = [
 
 [[package]]
 name = "mm-tray"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "clap",
  "mm-state",
@@ -3202,7 +3250,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "plughost"
 version = "0.6.2"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "base64 0.23.1",
  "hound",
@@ -3264,7 +3312,7 @@ dependencies = [
 [[package]]
 name = "plughost-helper"
 version = "0.6.2"
-source = "git+https://github.com/zbynekdrlik/astack?tag=v0.25.1#eed5b2a9e3f883151cfd692a178d0c53f1f64cfc"
+source = "git+https://github.com/zbynekdrlik/astack?tag=v0.27.0#19ef471aa0c4e22781c61271b198da3aef32b9a6"
 dependencies = [
  "block2",
  "interprocess",
@@ -5525,13 +5573,13 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wstack-install"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 
 [[package]]
 name = "wstack-keep"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "rustix",
  "serde",
@@ -5540,8 +5588,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-log"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "tracing",
  "tracing-subscriber",
@@ -5549,8 +5597,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-look"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "js-sys",
  "leptos",
@@ -5560,8 +5608,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-mixer"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "aide",
  "axum",
@@ -5581,16 +5629,16 @@ dependencies = [
 
 [[package]]
 name = "wstack-page"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "axum",
 ]
 
 [[package]]
 name = "wstack-state"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "aide",
  "axum",
@@ -5611,8 +5659,8 @@ dependencies = [
 
 [[package]]
 name = "wstack-tray"
-version = "0.40.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.40.0#830c37387e447ab953c201f5f8cbf14b4d6fec8f"
+version = "0.41.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.41.0#188fb2bfba996009facce8ee6652183459b6a45f"
 dependencies = [
  "arboard",
  "gtk",

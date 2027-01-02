@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use astack_dynamics::BandSettings;
 
-use crate::{TRIM_DB, Values};
+use crate::{PA_AFTER_MS, TRIM_DB, Values};
 
 /// One value of a device. Its id is the word that it has in the settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +152,24 @@ impl Values {
                 band("high", "High", &mut bands.high, of);
                 of("gain_db", "Gain", "dB", GAIN_DB, &mut bands.gain_db);
             }
+            Self::Dfb(dfb) => {
+                of(
+                    "pa_after_ms",
+                    "PA heard after",
+                    "ms",
+                    PA_AFTER_MS,
+                    &mut dfb.pa_after_ms,
+                );
+                let mut is = f64::from(dfb.quieter_there);
+                of(
+                    "quieter_there",
+                    "Quieter near the PA",
+                    "",
+                    0.0..=1.0,
+                    &mut is,
+                );
+                dfb.quieter_there = is >= 0.5;
+            }
             Self::Plugin(_) => {}
         }
     }
@@ -237,6 +255,7 @@ mod tests {
             r#"{"glue": {"threshold_db": -29, "attack": "30 ms", "release": "auto", "gain_db": 7}}"#,
             r#"{"limiter": {"ceiling_db": -0.5, "gain_db": 4}}"#,
             &multiband,
+            r#"{"dfb": {"pa_after_ms": 5, "quieter_there": true}}"#,
         ];
         all.map(|values| serde_json::from_str(values).unwrap())
             .into()
@@ -262,11 +281,12 @@ mod tests {
                         || (knob.id == "high_hz" && to < 200.0);
                     assert_eq!(turned.beyond().is_some(), is_past, "{} at {to}", knob.id);
                 }
-                // A little further there is an end, but for the ratio, which goes on.
+                // A little further there is an end, but for the ratio, which goes on, and for what
+                // is either on or off.
                 for to in [knob.range.start() - 1e-3, knob.range.end() + 1e-3] {
                     let mut turned = values.clone();
                     turned.turn(&knob.id, to);
-                    let is_open = knob.id == "ratio" && to > 1.0;
+                    let is_open = (knob.id == "ratio" && to > 1.0) || knob.id == "quieter_there";
                     assert_eq!(turned.beyond().is_none(), is_open, "{} at {to}", knob.id);
                 }
             }
@@ -282,7 +302,8 @@ mod tests {
             for (knob, id) in values.knobs().iter().zip(&ids) {
                 let path = id.replace('.', "/");
                 let is = sort.pointer(&format!("/{path}")).unwrap_or(&sort);
-                assert_eq!(is.as_f64(), Some(knob.is), "{id}");
+                let is = is.as_f64().or(is.as_bool().map(f64::from));
+                assert_eq!(is, Some(knob.is), "{id}");
                 assert!(!knob.name.is_empty());
             }
             let many = ids.len();
@@ -291,7 +312,19 @@ mod tests {
             assert_eq!(ids.len(), many);
         }
         let many: Vec<usize> = all().iter().map(|values| values.knobs().len()).collect();
-        assert_eq!(many, [1, 6, 6, 2, 2, 27]);
+        assert_eq!(many, [1, 6, 6, 2, 2, 27, 2]);
+    }
+
+    #[test]
+    fn what_is_on_or_off_is_either() {
+        let Some(mut dfb) = all().pop() else {
+            panic!("it is the last one")
+        };
+        let mut turn = |to| {
+            assert!(dfb.turn("quieter_there", to));
+            dfb.knobs()[1].is
+        };
+        assert_eq!([0.49, 0.5, 0.0, 1.0].map(&mut turn), [0.0, 1.0, 0.0, 1.0]);
     }
 
     /// Live writes the largest number there is where a ratio has no end.

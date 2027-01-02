@@ -48,12 +48,12 @@ impl Played {
             strips: strips.collect(),
         };
         let plan = Plan::new(&site, &settings, &[]).unwrap();
-        let none: Vec<astack_host::DirectChain> = Vec::new();
+        let none = Vec::<astack_host::DirectChain>::new;
         let Mixer {
             sound,
             controls,
             listeners,
-        } = plan.build(none).unwrap();
+        } = plan.build(none(), none()).unwrap();
         Self {
             sound,
             controls,

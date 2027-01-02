@@ -75,8 +75,8 @@ pub struct Status {
     pub plays: bool,
     /// Why not: one of [`because`], or what the card says.
     pub because: Option<String>,
-    /// The strips with plug-ins that are not heard just now, each at the level that the
-    /// set-up file has for that. What happened is told with the plug-ins.
+    /// The strips with plug-ins or a dfb that are not heard just now, each at the level that
+    /// the set-up file has for that. What happened is told with the devices.
     pub passed_by: BTreeSet<String>,
     /// The plug-ins that did not say how they are set when their window was over. What was
     /// turned in it since they said it last is not in the settings.
@@ -88,6 +88,9 @@ pub struct Status {
     /// Why the settings, or whether it is on, are not in their files. After a restart the
     /// hall would sound as it did before.
     pub unsaved: Option<String>,
+    /// Why dfb does not have the network that lies in its folder for this hall. It goes on
+    /// with the one it had, and after a start with the one that is built in.
+    pub unused_network: Option<String>,
     /// What it began with.
     pub settings: Begun,
     /// How often the sound ended by itself and was started again, since the mixer was

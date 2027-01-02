@@ -509,3 +509,50 @@ fn a_file_that_ends_too_soon_is_told_with_its_name() {
     let error = said(&stage.play(&["--in", "voice=voice.wav", "out"]));
     assert!(error.starts_with("voice.wav: "), "{error}");
 }
+
+/// dfb on the voice in place of the two plug-ins. It takes as long as the sound.
+#[test]
+fn dfb_is_played_as_it_is_heard_and_tells_what_it_did() {
+    let stage = Stage::new(1.0, 1.0);
+    let set_up = HALL.replace(
+        "{ id = \"filter\", plugin = \"astack-testplug\", key = \"hall@after-mute\", without_db = -12 }",
+        "{ id = \"dfb\", own = \"dfb\", key = \"hall@after-mute\", without_db = -12 }",
+    );
+    assert_ne!(set_up, HALL);
+    std::fs::write(stage.path("hall.toml"), set_up).unwrap();
+    let settings = std::fs::read_to_string(stage.path("settings.json")).unwrap();
+    let mut settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    let devices = (settings["strips"]["voice"]["devices"].as_object_mut()).unwrap();
+    devices.remove("filter");
+    let dfb = serde_json::json!({ "pa_after_ms": 5.0, "quieter_there": false });
+    let dfb = serde_json::json!({ "on": true, "values": { "dfb": dfb } });
+    devices.insert("dfb".into(), dfb);
+    std::fs::write(stage.path("settings.json"), settings.to_string()).unwrap();
+
+    let sine = |frame: i32| 0.25 * (f64::from(frame) * 0.02).sin();
+    let sound: Vec<i32> = (0..RATE as i32).map(|frame| bits(sine(frame))).collect();
+    stage.wav("voice.wav", RATE, 1, &sound);
+    let args = ["--in", "voice=voice.wav", "--tail", "0", "out"];
+    let error = said(&stage.play(&args));
+    assert!(error.starts_with("--fast: dfb falls behind"), "{error}");
+    // With dfb's own network it would be another filter than the hall's.
+    std::fs::write(stage.path("voice.dfnn"), b"it is none").unwrap();
+    let error = said(&stage.play_with(&stage.plugin, "astack-testplug", &args));
+    let why = "dfb would not sound as it does in the hall: ";
+    assert!(error.contains(why), "{error}");
+    std::fs::remove_file(stage.path("voice.dfnn")).unwrap();
+    assert!(!stage.path("out.part").exists());
+    let output = stage.play_with(&stage.plugin, "astack-testplug", &args);
+    assert!(output.status.success(), "{output:?}");
+    let told = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(told.contains("voice: dfb: "), "{told}");
+    // Of what it played and not of nothing.
+    let of = told.split(" blocks since the start").next().unwrap();
+    let blocks: u64 = of.rsplit("of ").next().unwrap().parse().unwrap();
+    assert!(blocks >= 750, "{told}");
+    let voice = stage.heard("out-05.wav");
+    let loudest = voice
+        .iter()
+        .fold(0.0_f32, |most, sample| most.max(sample.abs()));
+    assert!(loudest > 0.05, "{loudest}");
+}

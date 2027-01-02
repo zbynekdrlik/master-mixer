@@ -21,7 +21,8 @@ const CLOSES_MS: u64 = 10;
 /// When the last plug-ins have to be back, as a part of a block's time, and how much
 /// of it each wave behind another one has. On the hall's computer, of 1333 µs, four
 /// microphones with dfb and Pro-Q 4 take 1005 at most and a wave of Pro-Q 4 takes 123
-/// (#2, 1.1.2027); these here are 1067 and 133.
+/// (#2, 1.1.2027). Here dfb has until 933, Pro-Q 4 behind it until 1067 and the loudspeakers'
+/// own until 1200.
 const LAST: f64 = 0.9;
 const WAVE: f64 = 0.1;
 
@@ -309,10 +310,10 @@ mod tests {
             strips: strips.collect(),
         };
         let plan = Plan::new(&site, &settings, &[]).unwrap();
-        let none: Vec<astack_host::DirectChain> = Vec::new();
+        let none = Vec::<astack_host::DirectChain>::new;
         let Mixer {
             sound, controls, ..
-        } = plan.build(none).unwrap();
+        } = plan.build(none(), none()).unwrap();
         let cables = Cables::new(&site, &sound, &controls);
         (site, Arc::new(Mutex::new(Some(sound))), cables)
     }

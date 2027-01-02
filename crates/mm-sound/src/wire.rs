@@ -1,6 +1,8 @@
 //! What the server and the sound say to each other. Both are one file, so there are
 //! no versions.
 
+use std::path::PathBuf;
+
 use astack_host::Door;
 use mm_settings::{Change, Settings};
 use mm_site::Tap;
@@ -48,6 +50,8 @@ pub struct Start {
     pub settings: Settings,
     /// Of each chain of plug-ins, in the order of the plan's.
     pub doors: Vec<Door>,
+    /// The folder in which the hall's own network for dfb may lie.
+    pub network: PathBuf,
     pub card: Card,
 }
 
@@ -82,6 +86,27 @@ pub enum FromSound {
     Heard(Heard),
     /// How far each strip is that plays, with the levels.
     Playing(Vec<Playhead>),
+    /// What dfb does on each strip that has it, once a second.
+    Filters {
+        all: Vec<Filtered>,
+        /// Why they do not have the network that lies in the folder.
+        unused: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Filtered {
+    pub strip: String,
+    /// Its id there.
+    pub device: String,
+    /// Its own word: `off`, `waits`, `looks` or `knows`.
+    pub does: String,
+    /// How much quieter the strip goes out of it.
+    pub takes_db: f32,
+    /// Why the sound went past it in this second, if only for a block.
+    pub past: Option<String>,
+    /// The sound goes past it all the time.
+    pub is_out: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

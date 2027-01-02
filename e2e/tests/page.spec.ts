@@ -31,7 +31,7 @@ test('it says what is not as it should be', async ({ page, mixer }) => {
   await page.goto('/');
   await expect(state(page)).toContainText('Mixer hrá');
   // The plug-in is not there, and the strip is heard without it.
-  await expect(wrong(page)).toHaveText([/^Pluginy stopy voice teraz nepočuť/]);
+  await expect(wrong(page)).toHaveText([/^Pluginy alebo dfb stopy voice teraz nepočuť/]);
   mixer.killSound();
   await expect(wrong(page).filter({ hasText: 'spadol a sám sa znova spustil, počet: 1.' })).toHaveCount(1);
   await expect(state(page)).toContainText('Mixer hrá');

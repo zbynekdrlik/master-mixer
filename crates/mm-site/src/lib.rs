@@ -80,9 +80,11 @@ pub struct Device {
     pub sort: Sort,
     /// Where its second input takes its sound from.
     pub key: Option<Tap>,
-    /// How loud the strip goes on without the plug-in, when it is late or gone. A
+    /// How loud the strip goes on without a plug-in or dfb, when it is late or gone. A
     /// microphone may howl without its filter at the level it has with it.
     pub without_db: f64,
+    /// Where a device of ours with a thread of its own is computed. Empty: on any.
+    pub processors: Vec<u32>,
     /// The setting of the plug-in, by its title, that is 1 while it is on and 0 while it is
     /// off. The sound goes past it then, and without such a setting it works on.
     pub switch: Option<String>,
@@ -109,6 +111,17 @@ pub enum Own {
     Glue,
     Multiband,
     Limiter,
+    /// The filter that keeps a microphone from howling, of the project of this name. Its key
+    /// is what the loudspeakers play. It computes in a thread of its own.
+    Dfb,
+}
+
+impl Own {
+    /// Whether it computes beside the sound, so that it can be late.
+    #[must_use]
+    pub fn is_beside(self) -> bool {
+        self == Self::Dfb
+    }
 }
 
 /// One or two channels of the card that play what is at a place.

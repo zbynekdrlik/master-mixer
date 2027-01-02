@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Lines, PipeReader, PipeWriter, Write, pipe};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mm_settings::{Change, Settings, StripSettings, What};
+use mm_settings::{Change, DeviceSettings, DfbSettings, Settings, StripSettings, Values, What};
 use mm_sound::{Card, FromSound, Now, Playhead, SoundError, Start, ToSound, Wanted, run};
 
 const SET_UP: &str = r#"
@@ -56,6 +56,7 @@ fn start(card: Card) -> Start {
         set_up: SET_UP.to_owned(),
         settings: settings(),
         doors: Vec::new(),
+        network: "nowhere".into(),
         card,
     }
 }
@@ -98,7 +99,10 @@ impl Played {
             match &word {
                 FromSound::Now(now) => self.now = now.clone(),
                 FromSound::Levels(_) => self.levels += 1,
-                FromSound::Loud(_) | FromSound::Heard(_) | FromSound::Playing(_) => {}
+                FromSound::Loud(_)
+                | FromSound::Heard(_)
+                | FromSound::Playing(_)
+                | FromSound::Filters { .. } => {}
             }
             if let Some(found) = look(word) {
                 return found;
@@ -498,4 +502,49 @@ fn it_ends_when_nobody_listens() {
     drop(from);
     ended.join().unwrap().unwrap();
     drop(to);
+}
+
+/// dfb on the voice, with what the hall plays as its key.
+#[test]
+fn what_dfb_does_is_told_and_it_hears_of_changes() {
+    let mut first = start(Card::Clock {
+        hears: 0.5,
+        opens_ms: 0,
+    });
+    let dfb =
+        "devices = [{ id = \"dfb\", own = \"dfb\", key = \"hall@after-mute\", without_db = -12 }]";
+    first.set_up = SET_UP.replace("card = [1]\n", &format!("card = [1]\n{dfb}\n"));
+    let set = |on| DeviceSettings {
+        on,
+        values: Values::Dfb(DfbSettings {
+            pa_after_ms: 5.0,
+            quieter_there: false,
+        }),
+    };
+    let voice = first.settings.strips.get_mut("voice").unwrap();
+    voice.devices.insert("dfb".into(), set(false));
+    let mut played = Played::new(&ToSound::Start(Box::new(first)));
+    // Off it lets the sound through as it is.
+    played.until_levels([[0.5; 2]; 2]);
+    let does = |word: FromSound| match word {
+        FromSound::Filters { all, .. } => Some(all),
+        _ => None,
+    };
+    let told = played.until(does);
+    assert_eq!(told.len(), 1);
+    assert_eq!((&*told[0].strip, &*told[0].device), ("voice", "dfb"));
+    assert_eq!((&*told[0].does, told[0].takes_db), ("off", 0.0));
+    let change = Change {
+        strip: "voice".into(),
+        what: What::Device {
+            id: "dfb".into(),
+            set: set(true),
+        },
+    };
+    played.say(&serde_json::to_string(&ToSound::Change(vec![change])).unwrap());
+    // The loudspeakers play what it lets through, and it looks for them in the microphone.
+    played.until(|word| does(word).filter(|all| all[0].does != "off"));
+    let is_last = |word: FromSound| does(word).map(|all| all[0].does.clone());
+    let word = played.until(is_last);
+    assert!(["looks", "knows"].contains(&&*word), "{word}");
 }
