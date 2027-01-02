@@ -286,18 +286,27 @@ fn one_hears_of_its_switch_and_of_the_mute() {
     until(&mut inside[0], 0.2);
     // That it is off it was told too, and not only passed by.
     let filter = plugins.editor("voice", "filter").unwrap();
-    let cut = || {
-        let state = filter.save(next).unwrap().unwrap();
-        Settings::from_state(&state.0).unwrap().cut
+    // It is passed by first, and told after that.
+    let until_cut = |wanted: f64| {
+        let end = Instant::now() + LONG;
+        loop {
+            let state = filter.save(next).unwrap().unwrap();
+            let cut = Settings::from_state(&state.0).unwrap().cut;
+            if cut == wanted {
+                return;
+            }
+            assert!(Instant::now() < end, "{cut}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     };
-    assert_eq!(cut(), 0.0);
+    until_cut(0.0);
     assert!(plugins.switch("voice", "filter", true));
     until(&mut inside[0], 0.0);
-    assert_eq!(cut(), 1.0);
+    until_cut(1.0);
     assert!(plugins.look().all(|look| look.unset.is_empty()));
     assert!(plugins.switch("voice", "filter", false));
     until(&mut inside[0], 0.2);
-    assert_eq!(cut(), 0.0);
+    until_cut(0.0);
 }
 
 /// The process that one of the events tells of.

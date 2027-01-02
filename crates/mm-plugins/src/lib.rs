@@ -83,7 +83,13 @@ impl Known {
                 reason,
                 ..
             } => self.why = Some(reason.clone()),
-            Event::NotSet { .. } => self.unset.push(event.to_string()),
+            Event::NotSet { .. } => {
+                // It may refuse each time anew.
+                let unset = event.to_string();
+                if !self.unset.contains(&unset) {
+                    self.unset.push(unset);
+                }
+            }
             _ => {}
         }
     }
@@ -475,6 +481,22 @@ fn past(status: &Status, blocks: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_refused_again_is_told_once() {
+        let mut known = Known::default();
+        for setting in ["Muted", "Device On", "Muted"] {
+            known.hear(&Event::NotSet {
+                slot: 0,
+                plugin: Some("filter".into()),
+                setting: setting.into(),
+                reason: "no".into(),
+            });
+        }
+        let wanted = ["Muted", "Device On"];
+        let wanted = wanted.map(|setting| format!("{setting} of filter was not set: no"));
+        assert_eq!(known.unset, wanted);
+    }
 
     #[test]
     fn sound_goes_past_what_is_gone_or_rests() {

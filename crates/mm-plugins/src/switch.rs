@@ -76,7 +76,7 @@ impl Switches {
         });
         for (place, plugin) in plugins.iter().enumerate() {
             if let Err(error) = chain.tell(place, plugin.on) {
-                tracing::error!(chain = chain.name, place, %error, "it was not told that it is on");
+                tracing::error!(chain = chain.name, place, %error, "it was not told whether it is on");
             }
         }
         chain.pass();
