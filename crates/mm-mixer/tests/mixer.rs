@@ -1386,7 +1386,9 @@ async fn it_has_nothing_until_it_is_switched_on() {
         .until("the plug-in runs", |state| eq(state) == DeviceState::Runs)
         .await;
     hall.hand.until_ready().await;
-    let mut status = status(&hall.address).await;
+    // What dcontroller reads beside it is in a test of its own.
+    let status: Status = serde_json::from_value(status(&hall.address).await).unwrap();
+    let mut status = serde_json::to_value(status).unwrap();
     // A computer with much to do may be late.
     let counts = status.as_object_mut().unwrap().remove("counts").unwrap();
     assert!(counts["late"].is_u64(), "{counts}");
