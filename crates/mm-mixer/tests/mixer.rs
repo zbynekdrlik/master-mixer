@@ -1475,10 +1475,16 @@ async fn a_switch_that_does_not_read_is_off_and_told() {
     let now = hall.mixer.status();
     let why = now.unsaved.unwrap();
     assert!(!now.on && why.contains("on.json"), "{why}");
-    // Something else is written meanwhile, and it is told all the same.
-    hall.hand.all(vec![("band", What::Mute(true))]).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(stage.settings().strips["band"].muted);
+    // Something else is written meanwhile, and it is told all the same. Before the second one is
+    // written, what there is to tell of the first one was told.
+    for muted in [true, false] {
+        hall.hand.all(vec![("band", What::Mute(muted))]).await;
+        let end = Instant::now() + LONG;
+        while stage.settings().strips["band"].muted != muted {
+            assert!(Instant::now() < end, "it is not written");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     assert_eq!(hall.mixer.status().unsaved.unwrap(), why);
     assert_eq!(ask(&hall.address, "POST /api/on", "").await.0, 200);
     let now = hall.mixer.status();
