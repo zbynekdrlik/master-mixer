@@ -102,6 +102,7 @@ from = "voice@after-mute"
     $page = Invoke-WebRequest ($api -replace '/api$', '/') -UseBasicParsing -TimeoutSec 10
     Assert ($page.Content -match 'mm-page-\w+\.js') 'its page is in the program'
     Assert (@(Get-Ours $app 'mm-mixer.exe').Count -eq 1) 'so there is no sound and no plug-in'
+    Wait-Until 'its icon is there' { @(Get-Ours $app 'master-mixer-tray.exe').Count -eq 1 }
     Assert ($app.Update.Release -eq "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest") 'updates come from the releases of this repository'
 
     Write-Host '=== Switched on, it plays'

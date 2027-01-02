@@ -1,16 +1,13 @@
 //! The mixer's own page: whether it plays, what is not as it should be, and its version.
 //! It is read and not operated; strips and their values are at the surfaces.
 
-mod words;
-
 use std::sync::Arc;
 
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsValue;
+use mm_state::words::{How, meaning, numbers, wrong};
 use mm_state::{DOOR, Now, Seen, Status};
 use wstack_state::page::{Notice, Page, Remote};
-
-use words::{How, meaning, numbers, wrong};
 
 /// It sends no command, so there is no answer to put into words.
 fn nothing(_: Notice<'_, Seen>) -> String {
@@ -67,15 +64,19 @@ fn Away() -> impl IntoView {
 #[component]
 fn Is(now: Arc<Now>) -> impl IntoView {
     let status: &Status = &now.status;
-    let how = How::of(status);
+    let (class, head) = match How::of(status) {
+        How::Plays => ("plays", "Mixer hrá"),
+        How::Off => ("off", "Mixer je vypnutý"),
+        How::Silent => ("silent", "Mixer nehrá"),
+    };
     let wrong = wrong(status);
     let is_wrong = !wrong.is_empty();
     let numbers = numbers(status);
     let has_numbers = !numbers.is_empty();
     let begun = status.settings.clone();
     view! {
-        <section class=format!("state {}", how.class()) role="status">
-            <p>{how.head()}</p>
+        <section class=format!("state {class}") role="status">
+            <p>{head}</p>
             <p>{meaning(status)}</p>
         </section>
         <Show when=move || is_wrong>

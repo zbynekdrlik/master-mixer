@@ -1,6 +1,6 @@
-//! What the page says of a state.
+//! What the page and the icon in the taskbar say of a state.
 
-use mm_state::Status;
+use crate::Status;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
@@ -12,6 +12,7 @@ pub enum How {
 }
 
 impl How {
+    #[must_use]
     pub fn of(status: &Status) -> Self {
         match (status.on, status.plays) {
             (false, _) => Self::Off,
@@ -20,24 +21,18 @@ impl How {
         }
     }
 
-    pub fn class(self) -> &'static str {
+    #[must_use]
+    pub fn short(self) -> &'static str {
         match self {
-            Self::Plays => "plays",
-            Self::Off => "off",
-            Self::Silent => "silent",
-        }
-    }
-
-    pub fn head(self) -> &'static str {
-        match self {
-            Self::Plays => "Mixer hrá",
-            Self::Off => "Mixer je vypnutý",
-            Self::Silent => "Mixer nehrá",
+            Self::Plays => "hrá",
+            Self::Off => "vypnutý",
+            Self::Silent => "nehrá",
         }
     }
 }
 
 /// What is heard, or why nothing is.
+#[must_use]
 pub fn meaning(status: &Status) -> String {
     match (How::of(status), &status.because) {
         (How::Plays, _) => "Zvuk do haly ide cez tento mixer.".into(),
@@ -48,6 +43,7 @@ pub fn meaning(status: &Status) -> String {
 }
 
 /// What is not as it should be, each with what it means for the hall.
+#[must_use]
 pub fn wrong(status: &Status) -> Vec<String> {
     let mut all = Vec::new();
     for strip in &status.passed_by {
@@ -94,6 +90,7 @@ pub fn wrong(status: &Status) -> Vec<String> {
 }
 
 /// What may have been heard as a click, since the card was opened. Nothing without a sound.
+#[must_use]
 pub fn numbers(status: &Status) -> Vec<(&'static str, u64)> {
     let counts = status.counts.iter();
     let each = counts.flat_map(|counts| {
@@ -108,11 +105,10 @@ pub fn numbers(status: &Status) -> Vec<(&'static str, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use mm_state::{Begun, Counts};
+    use std::collections::BTreeSet;
 
     use super::*;
+    use crate::{Begun, Counts};
 
     fn plays() -> Status {
         Status {
@@ -146,8 +142,6 @@ mod tests {
         status.because = Some("it is switched off".into());
         assert_eq!(How::of(&status), How::Off);
         assert_eq!(meaning(&status), "Zvuk do haly cez tento mixer nejde.");
-        let heads = [How::Plays, How::Off, How::Silent].map(|how| (how.head(), how.class()));
-        assert_eq!(BTreeMap::from(heads).len(), 3);
     }
 
     #[test]

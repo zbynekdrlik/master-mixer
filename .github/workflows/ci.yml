@@ -151,14 +151,14 @@ jobs:
         with:
           name: page
           path: crates/mm-page/dist
-      - run: cargo build --locked --release -p mm-mixer
+      - run: cargo build --locked --release -p mm-mixer -p mm-tray
       - name: The package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory package | Out-Null
-          Copy-Item target/release/mm-mixer.exe, target/release/mm-hand.exe, installer/app.ps1 package
+          Copy-Item target/release/mm-mixer.exe, target/release/mm-hand.exe, target/release/master-mixer-tray.exe, installer/app.ps1 package
           # The installer and version.txt: wstack-install of the version in Cargo.lock.
           cargo run --locked --release -p mm-mixer --example bundle -- package
           if ($LASTEXITCODE -ne 0) { throw 'the installer is not written' }

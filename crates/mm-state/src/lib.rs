@@ -1,6 +1,9 @@
-//! How the mixer is, as it says it itself and as its page has it.
+//! How the mixer is, as it says it itself, and in the words for people.
 //!
-//! The page is a program of its own, in a browser, so there is nothing else in here.
+//! Its page and its icon are programs of their own, the page one in a browser, so there is nothing
+//! else in here.
+
+pub mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 

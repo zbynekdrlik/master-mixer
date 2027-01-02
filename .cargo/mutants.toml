@@ -1,6 +1,6 @@
 exclude_globs = [
   # It is looked on Linux, where nobody builds these.
   "**/windows.rs",
-  # What only a browser shows; e2e/ looks at it there. What the page says is in words.rs.
+  # What only a browser shows; e2e/ looks at it there. What the page says is in mm-state.
   "crates/mm-page/src/main.rs",
 ]
