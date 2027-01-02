@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 authors = ["master-mixer contributors"]
 license = "MIT OR Apache-2.0"
@@ -18,6 +18,14 @@ astack-host = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.0" }
 astack-window = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.0" }
 astack-loudness = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.0" }
 astack-testplug = { git = "https://github.com/zbynekdrlik/astack", tag = "v0.25.0" }
+# What is around a page and a program, all of wstack from one tag.
+wstack-install = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+wstack-log = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+wstack-look = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+wstack-state = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -30,3 +38,11 @@ panic = "deny"
 [profile.release]
 lto = "thin"
 strip = "debuginfo"
+
+# The page is loaded through the network before anything is seen.
+[profile.page]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

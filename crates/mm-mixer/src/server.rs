@@ -161,7 +161,7 @@ impl Server {
         // What does not fit is told now, and not when somebody switches it on.
         Plan::new(&site, &settings, &[])?;
         let status = Status {
-            version: env!("CARGO_PKG_VERSION"),
+            version: env!("CARGO_PKG_VERSION").into(),
             on,
             plays: false,
             because: None,

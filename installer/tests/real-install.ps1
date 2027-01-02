@@ -99,6 +99,8 @@ from = "voice@after-mute"
     Assert ((Install $Package) -eq 0) 'it is installed'
     $status = Get-Status
     Assert ($status.version -eq $version -and -not $status.on -and -not $status.plays) 'it answers, and is off'
+    $page = Invoke-WebRequest ($api -replace '/api$', '/') -UseBasicParsing -TimeoutSec 10
+    Assert ($page.Content -match 'mm-page-\w+\.js') 'its page is in the program'
     Assert (@(Get-Ours $app 'mm-mixer.exe').Count -eq 1) 'so there is no sound and no plug-in'
     Assert ($app.Update.Release -eq "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest") 'updates come from the releases of this repository'
 

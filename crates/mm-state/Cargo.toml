@@ -1,0 +1,17 @@
+[package]
+name = "mm-state"
+description = "How the mixer is, as it says it itself and as its page has it"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+schemars = "0.9"
+serde = { version = "1", features = ["derive"] }
+wstack-state.workspace = true

@@ -1897,6 +1897,22 @@ async fn status(address: &str) -> serde_json::Value {
     serde_json::from_str(&status).unwrap()
 }
 
+/// The page that is open reads it there, and needs no key for it.
+#[tokio::test]
+async fn the_page_reads_what_everybody_may() {
+    let stage = Stage::new();
+    let hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    let door = format!("GET {}/state", mm_state::DOOR);
+    let (number, now) = ask(&hall.address, &door, "").await;
+    assert_eq!(number, 200, "{now}");
+    let now: mm_state::Now = serde_json::from_str(&now).unwrap();
+    assert!(now.status.on && now.status.plays, "{now:?}");
+    let (number, _) = ask(&hall.address, "GET /no-such-file", "").await;
+    assert_eq!(number, 404);
+    hall.end().await;
+}
+
 /// Nothing of it is left behind when a test fails.
 struct Program(std::process::Child);
 

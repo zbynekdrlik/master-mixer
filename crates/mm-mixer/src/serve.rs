@@ -20,7 +20,7 @@ use wstack_mixer::serve::{Keys, May, WeakKey};
 
 use crate::editor::{Want, Windows};
 use crate::server::Event;
-use crate::{Mixer, Status};
+use crate::{Mixer, Status, page};
 
 /// What was answered when the mixer ends is sent in this time.
 const SENT: Duration = Duration::from_millis(100);
@@ -94,6 +94,7 @@ struct Beside {
 
 impl Beside {
     fn router(self) -> Router {
+        let door = page::door(self.status.clone());
         Router::new()
             .route(
                 "/api/on",
@@ -128,6 +129,8 @@ impl Beside {
                 get(async |State(to): State<Self>| to.status()),
             )
             .with_state(self)
+            .nest("/status", door)
+            .fallback(async |request: Request| page::file(&request))
     }
 
     fn status(&self) -> Response {
@@ -237,7 +240,7 @@ mod tests {
     #[tokio::test]
     async fn a_mixer_that_has_ended_does_nothing_more() {
         let status = Status {
-            version: "0.0.0",
+            version: "0.0.0".into(),
             on: true,
             plays: true,
             because: None,

@@ -95,10 +95,49 @@ jobs:
       - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
         with:
           tool: cargo-llvm-cov
-      - run: cargo llvm-cov --locked --workspace --fail-under-lines 90
+      # What only a browser runs is looked at in the job `page`.
+      - run: cargo llvm-cov --locked --workspace --ignore-filename-regex 'mm-page/src/main\.rs' --fail-under-lines 90
+
+  # The mixer's own page, in a real browser on a mixer that plays.
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: taiki-e/install-action@7623a79cdfecb99d681017af368ca353d9f49bb5 # v2.87.19
+        with:
+          tool: trunk@0.22.1
+      - run: cargo clippy --locked -p mm-page --target wasm32-unknown-unknown -- -D warnings
+      - run: trunk build --release --locked
+        working-directory: crates/mm-page
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: page
+          path: crates/mm-page/dist
+          if-no-files-found: error
+      - run: cargo build --locked -p mm-mixer --bins
+      - name: The browser
+        working-directory: e2e
+        run: |
+          set -euo pipefail
+          npm ci --no-fund --no-audit
+          npx playwright install --with-deps chromium
+      - run: npx playwright test --reporter=list
+        working-directory: e2e
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: page-traces
+          path: e2e/test-results
 
   # What is installed on the computer with the card.
   programs:
+    needs: [page]
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -108,6 +147,10 @@ jobs:
       - name: Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: page
+          path: crates/mm-page/dist
       - run: cargo build --locked --release -p mm-mixer
       - name: The package
         shell: pwsh
