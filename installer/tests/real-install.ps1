@@ -99,7 +99,10 @@ from = "voice@after-mute"
     Assert ((Install $Package) -eq 0) 'it is installed'
     $status = Get-Status
     Assert ($status.version -eq $version -and -not $status.on -and -not $status.plays) 'it answers, and is off'
+    $page = Invoke-WebRequest ($api -replace '/api$', '/') -UseBasicParsing -TimeoutSec 10
+    Assert ($page.Content -match 'mm-page-\w+\.js') 'its page is in the program'
     Assert (@(Get-Ours $app 'mm-mixer.exe').Count -eq 1) 'so there is no sound and no plug-in'
+    Wait-Until 'its icon is there' { @(Get-Ours $app 'master-mixer-tray.exe').Count -eq 1 }
     Assert ($app.Update.Release -eq "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest") 'updates come from the releases of this repository'
 
     Write-Host '=== Switched on, it plays'
@@ -130,8 +133,10 @@ from = "voice@after-mute"
     $said = Get-Said
     Assert ($said -match 'installing 99\.0\.0' -and $said -match "going back to $([regex]::Escape($version))") 'after it was tried'
     Assert ($said -notmatch 'stopping mm-mixer') 'the mixer ended by itself when it was asked'
+    Assert ($said -notmatch 'stopping master-mixer-tray') 'and so did its icon'
     Assert ((Get-CurrentVersion $app) -eq $version) 'the version before is the current one'
     Wait-Until 'and it plays' { Test-Plays }
+    Wait-Until 'with one icon' { @(Get-Ours $app 'master-mixer-tray.exe').Count -eq 1 }
 
     Write-Host '=== What is worse than before'
     # What the status says, and what is kept of it.

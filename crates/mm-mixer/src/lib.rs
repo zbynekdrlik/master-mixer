@@ -14,6 +14,7 @@ mod desk;
 mod due;
 mod editor;
 mod kept;
+mod page;
 mod plays;
 mod ramp;
 mod serve;
@@ -24,7 +25,6 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -36,7 +36,7 @@ use mm_plugins::PluginError;
 use mm_settings::Settings;
 use mm_site::SiteError;
 use mm_sound::Card;
-use serde::Serialize;
+pub use mm_state::{Begun, Counts, Status};
 use tokio::sync::watch;
 use wstack_keep::{Keep, Pace};
 use wstack_mixer::serve::Desk;
@@ -105,68 +105,6 @@ pub struct Child {
     pub process: Option<u32>,
     /// How often it was started.
     pub starts: u64,
-}
-
-/// How the mixer is.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Status {
-    pub version: &'static str,
-    /// It is switched on.
-    pub on: bool,
-    /// It is heard.
-    pub plays: bool,
-    /// Why not.
-    pub because: Option<String>,
-    /// The strips with plug-ins that are not heard just now, each at the level that the
-    /// set-up file has for that. What happened is told with the plug-ins.
-    pub passed_by: BTreeSet<String>,
-    /// The plug-ins that did not say how they are set when their window was over. What was
-    /// turned in it since they said it last is not in the settings.
-    pub unasked: BTreeSet<String>,
-    /// What plug-ins did not take of their switch or of the strip's mute since they were
-    /// loaded, and why: mostly the set-up file has the title of a setting that they do not
-    /// have.
-    pub unset: BTreeSet<String>,
-    /// Why the settings, or whether it is on, are not in their files. After a restart the
-    /// hall would sound as it did before.
-    pub unsaved: Option<String>,
-    /// What it began with.
-    pub settings: Begun,
-    /// How often the sound ended by itself and was started again, since the mixer was
-    /// started.
-    pub crashes: u64,
-    /// As the sound told them last, once a second at most, since it was started. None while
-    /// there is no sound.
-    pub counts: Option<Counts>,
-}
-
-/// The settings that were there when the mixer was started. Each version writes a file of
-/// its own, as an update may be taken back, and begins with the newest that it can use.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Begun {
-    /// The name of their file.
-    pub file: String,
-    /// When that was written.
-    pub written: String,
-    /// Files that were written later, each with the reason why it cannot be used. So the
-    /// hall may sound as it did some time ago.
-    pub newer: Option<String>,
-    /// The file that this version wrote itself, when it did not write last. What the others
-    /// do not know is there and not heard.
-    pub own: Option<String>,
-}
-
-/// What may have been heard as a click or a gap.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Counts {
-    /// Blocks that the card called for more than a block too late, since it was opened.
-    pub late: u64,
-    /// How often the card said that a block came too late, since it was opened.
-    pub overloads: u64,
-    /// How often the card was closed and opened again.
-    pub resets: u64,
-    /// What made sound that is none, and in how many blocks.
-    pub broken: BTreeMap<String, u64>,
 }
 
 /// A mixer that runs until it is dropped, or until somebody ends it through the network.

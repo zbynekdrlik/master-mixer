@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090913">
+<title>master-mixer</title>
+<link rel="icon" href="data:,">
+<link data-trunk rel="css" href="style.css">
+<!-- No integrity: Chrome warns about it on the preloaded program, and all comes from the same
+     server. -->
+<link data-trunk rel="rust" href="Cargo.toml" data-cargo-profile-release="page" data-integrity="none">
+</head>
+<body>
+<noscript>Stránka potrebuje JavaScript a WebAssembly.</noscript>
+<!-- wstack's loader takes both away when the program runs, and shows the second when it does not
+     come. -->
+<p id="loading">Stránka sa načítava…</p>
+<div id="failed" role="alert" hidden>
+<p>Stránka mixera sa nenačítala. Skontroluj sieť a skús to znova. Zvuk od stránky nezávisí.</p>
+<a href="">Skúsiť znova</a>
+</div>
+</body>
+</html>

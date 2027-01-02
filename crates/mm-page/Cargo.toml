@@ -1,0 +1,20 @@
+[package]
+name = "mm-page"
+description = "The mixer's own page: whether it plays, what is not as it should be, and its version"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+leptos = { version = "0.8.23", features = ["csr"] }
+mm-state = { path = "../mm-state" }
+wstack-look = { workspace = true, features = ["page"] }
+wstack-state = { workspace = true, features = ["page"] }

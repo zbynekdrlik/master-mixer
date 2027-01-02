@@ -13,6 +13,10 @@
             Task = 'server'; Exe = 'mm-mixer.exe'; Listens = 'LocalSubnet'; GraceS = 15
             Arguments = '--root "{root}"'
         }
+        @{
+            Task = 'tray'; Exe = 'master-mixer-tray.exe'; Always = $false; End = '--end'
+            Arguments = '--root "{root}"'
+        }
     )
     Port = @{ File = 'site\computer.toml'; Key = 'port'; Default = 8500 }
     Folders = @{ 'site' = 'User'; 'data' = 'User'; 'logs' = 'User' }

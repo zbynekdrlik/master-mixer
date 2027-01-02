@@ -1,0 +1,28 @@
+[package]
+name = "mm-tray"
+description = "The mixer's icon in the taskbar: how it is, its page, and the switch on its own computer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "master-mixer-tray"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+mm-state = { path = "../mm-state" }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+ureq = { version = "3", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+wstack-log.workspace = true
+wstack-tray.workspace = true
