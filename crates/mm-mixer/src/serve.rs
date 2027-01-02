@@ -6,8 +6,9 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::StatusCode;
-use axum::http::header::ORIGIN;
+use axum::http::header::{HOST, ORIGIN};
+use axum::http::uri::Authority;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -19,8 +20,12 @@ use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Keys, May, WeakKey};
 
 use crate::editor::{Want, Windows};
+use crate::rig::Rig;
 use crate::server::Event;
 use crate::{Mixer, Status, page};
+
+/// The tunnel writes here whom it speaks for.
+const FROM_OUTSIDE: &str = "cf-connecting-ip";
 
 /// What was answered when the mixer ends is sent in this time.
 const SENT: Duration = Duration::from_millis(100);
@@ -90,6 +95,7 @@ struct Beside {
     status: watch::Receiver<Status>,
     events: Sender<Event>,
     windows: Windows,
+    rig: Rig,
 }
 
 impl Beside {
@@ -134,7 +140,7 @@ impl Beside {
     }
 
     fn status(&self) -> Response {
-        Json(self.status.borrow().clone()).into_response()
+        Json(self.rig.told(&self.status.borrow())).into_response()
     }
 
     /// Off is answered when the sound has ended and the card is free; on at once.
@@ -169,10 +175,11 @@ async fn only_some(
     next: Next,
 ) -> Response {
     let is_page = request.headers().contains_key(ORIGIN);
+    let is_outside = is_outside(request.headers());
     let key = keys.may(&request);
     let what = request.uri().path();
-    if !may_switch(key, from.ip(), is_page) {
-        tracing::warn!(%what, %from, ?key, is_page, "refused");
+    if !may_switch(key, from.ip(), is_page || is_outside) {
+        tracing::warn!(%what, %from, ?key, is_page, is_outside, "refused");
         let why = "this needs the key that may write, or a program on the mixer's own computer";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
@@ -185,10 +192,22 @@ async fn only_some(
     next.run(request).await
 }
 
-/// Without a key only this computer itself may, as its installer has none, and no page
-/// that somebody has open on it.
-fn may_switch(key: Option<May>, from: IpAddr, is_page: bool) -> bool {
-    key == Some(May::Write) || !is_page && from.to_canonical().is_loopback()
+/// The tunnel ends on the mixer's computer, so whoever comes through it seems to be a program there. It
+/// can be told not to say whom it speaks for, but then there is still the name that was asked for.
+fn is_outside(headers: &HeaderMap) -> bool {
+    let asked = headers.get(HOST).and_then(|host| host.to_str().ok());
+    let asked = asked.and_then(|host| host.parse::<Authority>().ok());
+    let is_here = asked.is_some_and(|asked| {
+        let address = asked.host().trim_matches(['[', ']']).parse::<IpAddr>();
+        asked.host() == "localhost" || address.is_ok_and(|address| address.is_loopback())
+    });
+    !is_here || headers.contains_key(FROM_OUTSIDE)
+}
+
+/// Without a key only this computer itself may, as its installer has none: no page that somebody
+/// has open on it, and nobody who comes through its tunnel.
+fn may_switch(key: Option<May>, from: IpAddr, is_other: bool) -> bool {
+    key == Some(May::Write) || !is_other && from.to_canonical().is_loopback()
 }
 
 impl Mixer {
@@ -205,8 +224,9 @@ impl Mixer {
             status: self.status.clone(),
             events: self.events.clone(),
             windows: Windows::new(self.events.clone()),
+            rig: self.rig.clone(),
         };
-        let router = self.desk.router(keys, &[], beside.router());
+        let router = self.desk.router(keys, page::DOMAINS, beside.router());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
         // Else an answer waits until more is to be sent.
         let listener = listener.tap_io(|stream| {
@@ -257,12 +277,35 @@ mod tests {
             keys: Keys::new("a-key-that-only-this-test-has".into(), None).unwrap(),
             status: watch::channel(status).1,
             windows: Windows::new(events.clone()),
+            rig: Rig::of(Path::new("no-such-file")),
             events,
         };
         assert_eq!(beside.stop().status(), StatusCode::SERVICE_UNAVAILABLE);
         for on in [true, false] {
             let answer = beside.switch(on).await;
             assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+
+    #[test]
+    fn what_the_tunnel_brings_is_from_outside() {
+        for (host, tells, is) in [
+            (Some("127.0.0.1:8500"), false, false),
+            (Some("localhost:8500"), false, false),
+            (Some("[::1]:8500"), false, false),
+            (Some("127.0.0.1:8500"), true, true),
+            (Some("mixer.newlevel.media"), false, true),
+            (Some("192.0.2.7:8500"), false, true),
+            (None, false, true),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(host) = host {
+                headers.insert(HOST, host.parse().unwrap());
+            }
+            if tells {
+                headers.insert(FROM_OUTSIDE, "192.0.2.7".parse().unwrap());
+            }
+            assert_eq!(is_outside(&headers), is, "{host:?} {tells}");
         }
     }
 

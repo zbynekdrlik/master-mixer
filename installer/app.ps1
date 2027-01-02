@@ -1,6 +1,7 @@
 # What wstack-install installs of the mixer. Plain ASCII, as Windows PowerShell 5.1 reads it.
 #   app\<version>  the program, which only administrators may change
-#   site           this computer (computer.toml), the set-up file (hall.toml) and the keys (keys.json)
+#   site           this computer (computer.toml), the set-up file (hall.toml) and the keys (keys.json),
+#                  and if there is one, what the computer is called in the rig (machine.json)
 #   data           the settings, and whether the mixer is switched on
 #   logs           what the program says, and the installation
 # A new one is switched off: it is installed beside the program that plays in the hall until then.

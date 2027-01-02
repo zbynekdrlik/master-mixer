@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use astack_dynamics::GateSettings;
-use mm_mixer::{Child, Installed, KeyError, Mixer, Setup};
+use mm_mixer::{Child, Installed, KeyError, Mixer, Setup, Status};
 use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -1386,7 +1386,9 @@ async fn it_has_nothing_until_it_is_switched_on() {
         .until("the plug-in runs", |state| eq(state) == DeviceState::Runs)
         .await;
     hall.hand.until_ready().await;
-    let mut status = status(&hall.address).await;
+    // What dcontroller reads beside it is in a test of its own.
+    let status: Status = serde_json::from_value(status(&hall.address).await).unwrap();
+    let mut status = serde_json::to_value(status).unwrap();
     // A computer with much to do may be late.
     let counts = status.as_object_mut().unwrap().remove("counts").unwrap();
     assert!(counts["late"].is_u64(), "{counts}");
@@ -1539,6 +1541,55 @@ async fn no_page_in_a_browser_switches_it_without_the_key() {
     let with = format!("{own}Authorization: Bearer {KEY}\r\n");
     assert_eq!(ask(&hall.address, "POST /api/off", &with).await.0, 200);
     assert!(!hall.mixer.status().on);
+}
+
+/// The page has a name of ours in the internet, through a tunnel that ends on the mixer's computer.
+#[tokio::test]
+async fn the_page_is_there_under_its_public_name() {
+    let stage = Stage::new();
+    let hall = Hall::new(&stage).await;
+    let door = format!("GET {}/state", mm_state::DOOR);
+    for (name, number) in [
+        ("mixer.newlevel.media", 200),
+        ("newlevel.media.somewhere.example", 403),
+    ] {
+        let page = format!("Origin: https://{name}\r\nCf-Connecting-Ip: 192.0.2.7\r\n");
+        // wstack's own, so it is there when the page was not built.
+        for what in ["GET /wstack-load.js", "GET /api/status", &door] {
+            let answer = say_to(&hall.address, name, what, &page, "").await;
+            assert_eq!(answer.0, number, "{name} {what}: {}", answer.1);
+        }
+    }
+    hall.end().await;
+}
+
+/// Who comes through the tunnel comes from the mixer's own computer, and is no program on it.
+#[tokio::test]
+async fn nobody_from_outside_switches_it_without_the_key() {
+    let stage = Stage::new();
+    let mut hall = Hall::new(&stage).await;
+    hall.hand.until_heard(VOICE, BAND).await;
+    let outside = "Cf-Connecting-Ip: 192.0.2.7\r\n";
+    for what in [
+        "off",
+        "stop",
+        "on",
+        "window/open",
+        "window/keep",
+        "window/close",
+    ] {
+        let what = format!("POST /api/{what}");
+        let answer = ask(&hall.address, &what, outside).await;
+        assert_eq!(answer.0, 403, "{what}: {}", answer.1);
+        // Also when the tunnel does not say whom it speaks for.
+        let name = "mixer.newlevel.media";
+        let answer = say_to(&hall.address, name, &what, "", "").await;
+        assert_eq!(answer.0, 403, "{name} {what}: {}", answer.1);
+    }
+    assert!(hall.mixer.status().on);
+    let with = format!("{outside}Authorization: Bearer {KEY}\r\n");
+    assert_eq!(ask(&hall.address, "POST /api/off", &with).await.0, 200);
+    hall.end().await;
 }
 
 /// Opens the window of a device of the voice, or closes it.
@@ -1882,9 +1933,14 @@ async fn ask(address: &str, what: &str, more: &str) -> (u16, String) {
 
 /// The same with something in it.
 async fn say(address: &str, what: &str, more: &str, words: &str) -> (u16, String) {
+    say_to(address, address, what, more, words).await
+}
+
+/// The same under a name that somebody has the mixer under.
+async fn say_to(address: &str, name: &str, what: &str, more: &str, words: &str) -> (u16, String) {
     let mut door = TcpStream::connect(address).await.unwrap();
     let asked = format!(
-        "{what} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\
+        "{what} HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\
          Content-Length: {}\r\n{more}\r\n{words}",
         words.len()
     );
@@ -1901,6 +1957,52 @@ async fn status(address: &str) -> serde_json::Value {
     let (number, status) = ask(address, "GET /api/status", "").await;
     assert_eq!(number, 200, "{status}");
     serde_json::from_str(&status).unwrap()
+}
+
+/// dcontroller watches every program of the rig, and reads of each the same fields. Ours stay beside
+/// them.
+#[tokio::test]
+async fn the_rig_reads_how_the_mixer_is() {
+    let stage = Stage::new();
+    let machine =
+        r#"{"name": "a-computer", "venue": "x", "addresses": ["192.0.2.7", "127.0.0.1"]}"#;
+    stage.write("site/machine.json", machine);
+    let hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    let says = status(&hall.address).await;
+    let text = |field: &str| says[field].as_str().unwrap().to_owned();
+    assert_eq!(text("app"), "master-mixer");
+    assert_eq!(text("version"), env!("CARGO_PKG_VERSION"));
+    assert_eq!((text("state"), text("health")), ("on".into(), "ok".into()));
+    assert_eq!(says["problems"], serde_json::json!([]));
+    assert_eq!(
+        (&says["contract"], &says["switchable"]),
+        (&2.into(), &false.into())
+    );
+    let machine = serde_json::json!({"name": "a-computer", "addresses": ["192.0.2.7"]});
+    assert_eq!(says["machine"], machine);
+    assert_eq!((&says["on"], &says["plays"]), (&true.into(), &true.into()));
+    let same: Status = serde_json::from_value(says.clone()).unwrap();
+    assert_eq!(same.version, text("version"));
+
+    let (number, off) = ask(&hall.address, "POST /api/off", "").await;
+    assert_eq!(number, 200, "{off}");
+    let off = status(&hall.address).await;
+    assert_eq!(
+        (&off["state"], &off["health"]),
+        (&"off".into(), &"ok".into())
+    );
+    let run = text("run_id");
+    assert_eq!(off["run_id"].as_str(), Some(&*run), "it is the same run");
+    hall.end().await;
+
+    // Without the file the hall is heard as well, and the next run is another one.
+    std::fs::remove_file(stage.path("site/machine.json")).unwrap();
+    let hall = Hall::new(&stage).await;
+    let says = status(&hall.address).await;
+    assert_eq!(says.get("machine"), None);
+    assert_ne!(says["run_id"].as_str(), Some(&*run));
+    hall.end().await;
 }
 
 /// The page that is open reads it there, and needs no key for it.

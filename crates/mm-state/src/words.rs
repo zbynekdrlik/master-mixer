@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use serde::Serialize;
+
 use crate::{Status, because};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +81,38 @@ fn silent(why: &str) -> String {
         Some((words, more)) => format!("Je zapnutý, ale nič z neho nepočuť: {words}{more}"),
         None => format!("Je zapnutý, ale nič z neho nepočuť. Hlási: {why}"),
     }
+}
+
+/// How much somebody has to look after the mixer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Health {
+    /// It plays well, or it is switched off.
+    Ok,
+    /// Something is not as it should be, or it is being switched off.
+    Warn,
+    /// It should be heard and is not, or it keeps the card from Ableton.
+    Bad,
+}
+
+/// For whoever watches the mixer from elsewhere, with the reasons. One that is being started is as
+/// bad as one that is silent for good: nobody knows from here whether it will be heard. Crashes are
+/// not among the reasons, as each is over: else a single one would be a warning until the next
+/// restart.
+#[must_use]
+pub fn health(status: &Status) -> (Health, Vec<String>) {
+    let now = wrong(&Status {
+        crashes: 0,
+        ..status.clone()
+    });
+    let (health, is_said) = match How::of(status) {
+        How::Plays | How::Off if now.is_empty() => (Health::Ok, false),
+        How::Plays | How::Off => (Health::Warn, false),
+        How::Ends => (Health::Warn, true),
+        How::Silent | How::Stuck => (Health::Bad, true),
+    };
+    let first = is_said.then(|| meaning(status).into_owned());
+    (health, first.into_iter().chain(now).collect())
 }
 
 /// What is not as it should be, each with what it means for the hall.
@@ -228,6 +262,57 @@ pub(crate) mod tests {
         let all = [How::Plays, How::Silent, How::Ends, How::Off, How::Stuck].map(How::short);
         assert_eq!(BTreeSet::from(all).len(), 5);
         assert!(all.iter().all(|short| short.len() > 2));
+    }
+
+    /// Whoever looks from elsewhere sees what the one before the page does.
+    #[test]
+    fn its_health_is_what_the_hall_has_of_it() {
+        let is = |on, plays, because: Option<&str>| Status {
+            on,
+            plays,
+            because: because.map(str::to_owned),
+            ..plays_well()
+        };
+        for status in [is(true, true, None), is(false, false, Some(because::OFF))] {
+            assert_eq!(health(&status), (Health::Ok, vec![]));
+            let crashed = Status {
+                crashes: 1,
+                ..status.clone()
+            };
+            assert_eq!(health(&crashed), (Health::Ok, vec![]), "it is over");
+            let unsaved = Status {
+                unsaved: Some("d-disk".into()),
+                ..status
+            };
+            let (how, why) = health(&unsaved);
+            assert_eq!((how, why.len()), (Health::Warn, 1));
+            assert!(why[0].contains("d-disk"), "{why:?}");
+        }
+        for (status, how) in [
+            (is(false, true, None), Health::Warn),
+            (is(true, false, Some(because::OPENS)), Health::Bad),
+            (is(true, false, Some(because::AGAIN)), Health::Bad),
+            (is(true, false, Some("no driver is called A")), Health::Bad),
+            (is(true, false, None), Health::Bad),
+            (is(false, false, Some(because::STUCK)), Health::Bad),
+        ] {
+            let because = status.because.clone();
+            let says = meaning(&status).into_owned();
+            assert_eq!(health(&status), (how, vec![says]), "{because:?}");
+        }
+        // That one may still go on.
+        let broken = Status {
+            counts: Some(Counts {
+                late: 0,
+                overloads: 0,
+                resets: 0,
+                longest_us: 1,
+                broken: [("g-strip".into(), 9)].into(),
+            }),
+            ..plays_well()
+        };
+        let (how, why) = health(&broken);
+        assert!(how == Health::Warn && why[0].contains("g-strip"), "{why:?}");
     }
 
     #[test]
