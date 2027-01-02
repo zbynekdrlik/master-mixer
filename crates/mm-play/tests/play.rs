@@ -343,6 +343,28 @@ fn a_strip_with_one_channel_takes_two_that_are_the_same() {
 }
 
 #[test]
+fn what_was_recorded_behind_the_trim_does_not_get_it_again() {
+    let stage = Stage::new(0.5, 0.5);
+    stage.wav("voice.wav", RATE, 1, &[bits(0.1); 384]);
+    let plays = |input, out| {
+        let output = stage.play(&["--in", input, out]);
+        assert!(output.status.success(), "{output:?}");
+        stage.heard_in(out, "out-05.wav")
+    };
+    let without = plays("voice=voice.wav", "without");
+    let file = stage.path("settings.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    settings["strips"]["voice"]["trim_db"] = 20.0.into();
+    std::fs::write(&file, settings.to_string()).unwrap();
+    let from_the_card = plays("voice=voice.wav", "card")[383];
+    assert!((from_the_card - 10.0 * without[383]).abs() < 1e-5);
+    assert_eq!(plays("voice@in=voice.wav", "trimmed"), without);
+    let error = said(&stage.play(&["--in", "nobody@in=voice.wav", "out"]));
+    assert_eq!(error, "voice.wav: there is no strip nobody");
+}
+
+#[test]
 fn a_plug_in_that_is_not_known_is_refused() {
     let stage = Stage::new(0.5, 1.0);
     stage.wav("voice.wav", RATE, 1, &[0; 128]);
