@@ -161,8 +161,7 @@ fn follow(
 /// When the listeners are looked after again. Windows wakes a thread 64 times a second,
 /// so each time may come late, and what is late is not added up.
 fn next(due: Instant, at: Instant) -> Instant {
-    let _ = due;
-    at + TAKES
+    (due + TAKES).max(at)
 }
 
 /// Whether `long` is over since the `last` time, which is `at` then.
