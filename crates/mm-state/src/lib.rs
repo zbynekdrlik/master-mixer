@@ -123,6 +123,9 @@ pub struct Counts {
     pub overloads: u64,
     /// How often the card was closed and opened again.
     pub resets: u64,
+    /// How long the block took that took longest, since the start of the sound, in
+    /// microseconds. The card calls for the next one after the time that a block plays.
+    pub longest_us: u64,
     /// What made sound that is none, and in how many blocks.
     pub broken: BTreeMap<String, u64>,
 }

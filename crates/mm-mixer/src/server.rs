@@ -693,6 +693,7 @@ impl Server {
                         late: now.late,
                         overloads: now.overloads,
                         resets: now.resets,
+                        longest_us: now.longest_us,
                         broken: broken(&now.broken),
                     });
                 });
@@ -1519,6 +1520,7 @@ mod tests {
             late: 3,
             overloads: 4,
             resets: 5,
+            longest_us: 6,
             broken: [("voice", 4), ("band", 1), ("voice", 2)]
                 .map(|(name, blocks)| (name.into(), blocks))
                 .into(),
@@ -1526,7 +1528,8 @@ mod tests {
         server.heard(FromSound::Now(now), &Child::Waits);
         let counts = serde_json::to_value(&server.status.borrow().counts).unwrap();
         let wanted = serde_json::json!({
-            "late": 3, "overloads": 4, "resets": 5, "broken": {"voice": 6, "band": 1},
+            "late": 3, "overloads": 4, "resets": 5, "longest_us": 6,
+            "broken": {"voice": 6, "band": 1},
         });
         assert_eq!(counts, wanted);
     }

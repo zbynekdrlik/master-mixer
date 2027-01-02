@@ -12,6 +12,7 @@ A release is a zip with the program and the scripts of [`wstack-install`](https:
 
   ```toml
   port = 8500
+  # Its `Description` below HKLM\SOFTWARE\ASIO, which may be another word than the key there.
   card = { asio = "the name of its driver" }
   [plugins]
   "a name in the set-up file" = 'C:\where\it\is.vst3'

@@ -29,8 +29,8 @@ pub struct Installed {
 #[serde(deny_unknown_fields)]
 struct Computer {
     port: u16,
-    /// `{ asio = "the name of its driver" }`. Without a card it is
-    /// `{ clock = { hears = 0.0 } }`.
+    /// `{ asio = "the name of its driver" }`, as the driver is described in the registry.
+    /// Without a card it is `{ clock = { hears = 0.0 } }`.
     card: Card,
     /// Where each plug-in is installed, by the name it has in the set-up file.
     #[serde(default)]

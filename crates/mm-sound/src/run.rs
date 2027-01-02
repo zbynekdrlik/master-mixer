@@ -23,6 +23,9 @@ const TAKES: Duration = Duration::from_millis(10);
 /// At every so many of these times levels are told, and it is looked whether it
 /// plays. Surfaces get them 30 times a second.
 const LEVELS: u64 = 3;
+/// At every so many of them, and of those with levels, the log is told how long the
+/// blocks took.
+const MINUTE: u64 = 6000;
 /// How often it is told at most that a number went up.
 const COUNTS: Duration = Duration::from_secs(1);
 /// So long a driver may take for one call. Opening a card takes seconds.
@@ -142,7 +145,12 @@ fn follow(
         if let Some(call) = played.hangs(HANGS) {
             return Err(SoundError::Driver(format!("it hangs in {call}")));
         }
-        let now = stands(&played.status(), controls.broken())?;
+        if takes.is_multiple_of(MINUTE) {
+            let took = played.takes.look();
+            tracing::info!(?took, "how long the blocks took");
+        }
+        let longest_us = played.takes.longest_us();
+        let now = stands(&played.status(), controls.broken(), longest_us)?;
         if (told.as_ref()).is_none_or(|(before, told)| is_news(told, &now, at - *before)) {
             tell(to, &FromSound::Now(now.clone()))?;
             told = Some((at, now));
@@ -225,7 +233,7 @@ fn heard(controls: &Controls, site: &Site) -> Vec<[f32; 2]> {
     levels.collect()
 }
 
-fn stands(status: &Status, broken: Vec<(String, u64)>) -> Result<Now, SoundError> {
+fn stands(status: &Status, broken: Vec<(String, u64)>, longest_us: u64) -> Result<Now, SoundError> {
     if status.faults > 0 {
         return Err(SoundError::Fault);
     }
@@ -238,6 +246,7 @@ fn stands(status: &Status, broken: Vec<(String, u64)>) -> Result<Now, SoundError
         late: status.late_callbacks,
         overloads: status.overloads,
         resets: status.resets,
+        longest_us,
         broken,
     })
 }
@@ -257,7 +266,7 @@ mod tests {
             ..Status::default()
         };
         let broken = vec![("voice".to_owned(), 4)];
-        let now = stands(&status, broken.clone()).ok();
+        let now = stands(&status, broken.clone(), 4).ok();
         let because = Some(Reason::Stalled.text());
         let wanted = Now {
             plays: false,
@@ -265,6 +274,7 @@ mod tests {
             late: 1,
             overloads: 2,
             resets: 3,
+            longest_us: 4,
             broken,
         };
         assert_eq!(now, Some(wanted));
@@ -272,10 +282,10 @@ mod tests {
             reason: Some(Reason::Parked),
             ..Status::default()
         };
-        assert!(stands(&parked, Vec::new()).is_err());
+        assert!(stands(&parked, Vec::new(), 0).is_err());
         status.faults = 1;
         assert!(matches!(
-            stands(&status, Vec::new()),
+            stands(&status, Vec::new(), 0),
             Err(SoundError::Fault)
         ));
     }

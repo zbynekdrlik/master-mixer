@@ -141,6 +141,7 @@ pub fn numbers(status: &Status) -> Vec<(&'static str, u64)> {
             ("Bloky, ktoré prišli neskoro", counts.late),
             ("Meškania, ktoré hlásila karta", counts.overloads),
             ("Koľkokrát sa karta otvárala znova", counts.resets),
+            ("Najdlhší blok v mikrosekundách", counts.longest_us),
         ]
     });
     each.collect()
@@ -253,6 +254,7 @@ pub(crate) mod tests {
                 late: 1,
                 overloads: 2,
                 resets: 3,
+                longest_us: 4,
                 broken: [("g-strip".into(), 9)].into(),
             }),
             ..plays_well()
@@ -274,7 +276,7 @@ pub(crate) mod tests {
         }
         assert!(said.last().is_some_and(|said| said.ends_with(": 9.")));
         let numbers = numbers(&status).into_iter().map(|(_, number)| number);
-        assert_eq!(numbers.collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(numbers.collect::<Vec<_>>(), [1, 2, 3, 4]);
         // While the plug-ins are loaded nothing is heard at all.
         status.plays = false;
         assert_eq!(wrong(&status), said[1..]);

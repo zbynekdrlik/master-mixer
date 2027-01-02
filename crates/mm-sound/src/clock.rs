@@ -8,7 +8,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dstack_asio::{
-    Channels, Counters, Device, DeviceEvents, Engine, Inputs, Opened, Reason, Sample, Started,
+    BlockSizes, Channels, Counters, Device, DeviceEvents, Engine, Inputs, Opened, Reason, Sample,
+    Started,
 };
 
 pub(crate) struct Clock {
@@ -45,10 +46,12 @@ impl Device for Clock {
             ));
         };
         std::thread::sleep(self.opens);
+        let offers = BlockSizes::only(self.block as i32);
         let count = |channels: &[u32]| channels.iter().max().map_or(0, |last| last + 1);
         Ok(Opened {
             rate: self.rate.into(),
-            buffer_frames: self.block,
+            buffer_frames: offers.admit(channels.block_frames)?,
+            offers,
             driver_inputs: count(inputs),
             driver_outputs: count(&channels.outputs),
             inputs: inputs.clone(),
@@ -158,6 +161,7 @@ mod tests {
         Channels {
             inputs: Inputs::Exact(vec![3, 1]),
             outputs: vec![4, 0],
+            block_frames: Some(128),
         }
     }
 
@@ -175,6 +179,11 @@ mod tests {
         let opened = clock.open("clock", &channels()).unwrap();
         assert_eq!((opened.driver_inputs, opened.driver_outputs), (4, 5));
         assert_eq!((opened.rate, opened.buffer_frames), (96_000.0, 128));
+        let other = Channels {
+            block_frames: Some(64),
+            ..channels()
+        };
+        assert!(clock.open("clock", &other).is_err(), "it has only its own");
         let heard = Arc::new(Mutex::new(Vec::new()));
         let hears = Hears {
             heard: Arc::clone(&heard),
