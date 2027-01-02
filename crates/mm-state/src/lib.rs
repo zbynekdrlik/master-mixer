@@ -114,7 +114,7 @@ pub struct Begun {
     pub own: Option<String>,
 }
 
-/// What may have been heard as a click or a gap.
+/// What may have been heard as a click or a gap, and how near it came to one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Counts {
     /// Blocks that the card called for more than a block too late, since it was opened.
@@ -123,6 +123,10 @@ pub struct Counts {
     pub overloads: u64,
     /// How often the card was closed and opened again.
     pub resets: u64,
+    /// How long it took to compute the block that took longest, since the start of the
+    /// sound, in microseconds. What the card's driver does with a block comes on top, and
+    /// together it has to fit into the time that a block plays.
+    pub longest_us: u64,
     /// What made sound that is none, and in how many blocks.
     pub broken: BTreeMap<String, u64>,
 }

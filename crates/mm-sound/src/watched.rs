@@ -118,6 +118,7 @@ mod tests {
         let none = Channels {
             inputs: dstack_asio::Inputs::Exact(Vec::new()),
             outputs: Vec::new(),
+            block_frames: None,
         };
         let opened = watched.open("a driver", &none).err();
         assert_eq!(opened, Some(Reason::Failed("a driver".into())));

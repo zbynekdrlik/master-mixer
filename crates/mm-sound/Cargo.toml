@@ -16,7 +16,7 @@ astack-graph.workspace = true
 astack-host.workspace = true
 astack-loudness.workspace = true
 base64 = "0.22"
-dstack-asio = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.7.4" }
+dstack-asio = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.10.0" }
 mm-mix = { path = "../mm-mix" }
 mm-plugins = { path = "../mm-plugins" }
 mm-settings = { path = "../mm-settings" }

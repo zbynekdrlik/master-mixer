@@ -11,6 +11,7 @@ use mm_site::Site;
 
 use crate::clock::Clock;
 use crate::hall::{Cables, Curtain, Hall, Home};
+use crate::takes::Takes;
 use crate::watched::{Call, Watched};
 use crate::wire::Card;
 
@@ -27,6 +28,7 @@ pub(crate) struct Played {
     status: Arc<Mutex<Status>>,
     call: Call,
     pub curtain: Curtain,
+    pub takes: Takes,
     thread: JoinHandle<()>,
 }
 
@@ -37,17 +39,18 @@ impl Played {
         let (rate, block) = (site.rate, site.block);
         let channels = cables.channels.clone();
         let curtain = Curtain::default();
-        let falls = curtain.clone();
+        let takes = Takes::new(rate, block);
+        let (falls, counts) = (curtain.clone(), takes.clone());
         let make: MakeProcess = Box::new(move |opened| {
-            let hall = Hall::leave(&home, &cables, &site, opened, &falls)?;
+            let hall = Hall::leave(&home, &cables, &site, opened, (&falls, &counts))?;
             Ok(Box::new(hall))
         });
         match card {
-            Card::Asio(driver) => Self::of(asio, driver, channels, make, curtain),
+            Card::Asio(driver) => Self::of(asio, driver, channels, make, (curtain, takes)),
             Card::Clock { hears, opens_ms } => {
                 let opens = Duration::from_millis(opens_ms.into());
                 let clock = move || Clock::new(rate, block, hears, opens);
-                Self::of(clock, "clock".into(), channels, make, curtain)
+                Self::of(clock, "clock".into(), channels, make, (curtain, takes))
             }
         }
     }
@@ -58,7 +61,7 @@ impl Played {
         driver: String,
         channels: Channels,
         make: MakeProcess,
-        curtain: Curtain,
+        (curtain, takes): (Curtain, Takes),
     ) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let call = Call::default();
@@ -80,6 +83,7 @@ impl Played {
             status: status.recv().map_err(io::Error::other)?,
             call,
             curtain,
+            takes,
             thread,
         })
     }
@@ -178,6 +182,7 @@ mod tests {
         let channels = Channels {
             inputs: Inputs::Exact(Vec::new()),
             outputs: vec![0],
+            block_frames: None,
         };
         let make: MakeProcess = Box::new(|_| Err("nothing is played".into()));
         let released = Arc::new(AtomicBool::new(false));
@@ -187,7 +192,7 @@ mod tests {
             "test".into(),
             channels,
             make,
-            Curtain::default(),
+            (Curtain::default(), Takes::new(96_000, 128)),
         );
         (played.unwrap(), released)
     }

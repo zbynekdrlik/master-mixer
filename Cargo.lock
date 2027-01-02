@@ -1037,8 +1037,8 @@ dependencies = [
 
 [[package]]
 name = "dlink"
-version = "1.7.4"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.7.4#0a4734185747a9da18f1bbdad5a3ec3cd59d7e84"
+version = "1.10.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.10.0#7d9c74c6703ec103853e7a095a57f700ce9ea5c6"
 dependencies = [
  "dstack",
  "dstack-audio-io",
@@ -1076,8 +1076,8 @@ checksum = "669a445ee724c5c69b1b06fe0b63e70a1c84bc9bb7d9696cd4f4e3ec45050408"
 
 [[package]]
 name = "dstack"
-version = "1.7.4"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.7.4#0a4734185747a9da18f1bbdad5a3ec3cd59d7e84"
+version = "1.10.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.10.0#7d9c74c6703ec103853e7a095a57f700ce9ea5c6"
 dependencies = [
  "dstack-audio-io",
  "dsync-ptp",
@@ -1100,8 +1100,8 @@ dependencies = [
 
 [[package]]
 name = "dstack-asio"
-version = "1.7.4"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.7.4#0a4734185747a9da18f1bbdad5a3ec3cd59d7e84"
+version = "1.10.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.10.0#7d9c74c6703ec103853e7a095a57f700ce9ea5c6"
 dependencies = [
  "azo",
  "dlink",
@@ -1114,13 +1114,13 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "1.7.4"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.7.4#0a4734185747a9da18f1bbdad5a3ec3cd59d7e84"
+version = "1.10.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.10.0#7d9c74c6703ec103853e7a095a57f700ce9ea5c6"
 
 [[package]]
 name = "dstack-resample"
-version = "1.7.4"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.7.4#0a4734185747a9da18f1bbdad5a3ec3cd59d7e84"
+version = "1.10.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.10.0#7d9c74c6703ec103853e7a095a57f700ce9ea5c6"
 dependencies = [
  "rubato",
 ]
@@ -2517,7 +2517,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "mdns-sd"
 version = "0.21.6"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.7.4#0a4734185747a9da18f1bbdad5a3ec3cd59d7e84"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.10.0#7d9c74c6703ec103853e7a095a57f700ce9ea5c6"
 dependencies = [
  "fastrand",
  "flume",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "mm-import"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "astack-dynamics",
  "flate2",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "mm-mix"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "astack-core",
  "astack-dynamics",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "mm-mixer"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "aide",
  "astack-dynamics",
@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "mm-page"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "mm-play"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "astack-graph",
  "astack-host",
@@ -2703,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "mm-plugins"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "astack-core",
  "astack-host",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "mm-set"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -2728,7 +2728,7 @@ dependencies = [
 
 [[package]]
 name = "mm-settings"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "astack-dynamics",
  "base64 0.22.1",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "mm-site"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "serde",
  "thiserror 2.0.30",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "mm-sound"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "astack-graph",
  "astack-host",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "mm-state"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "schemars 0.9.0",
  "serde",
@@ -2776,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "mm-tray"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "clap",
  "mm-state",

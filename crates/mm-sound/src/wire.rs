@@ -165,6 +165,8 @@ pub struct Now {
     pub overloads: u64,
     /// How often the card was closed and opened again.
     pub resets: u64,
+    /// How long the block took that took longest, since the start, in microseconds.
+    pub longest_us: u64,
     /// What made sound that is none, and in how many blocks.
     pub broken: Vec<(String, u64)>,
 }

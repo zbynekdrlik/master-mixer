@@ -16,6 +16,7 @@ mod fades;
 mod hall;
 mod players;
 mod run;
+mod takes;
 mod watched;
 mod wire;
 
