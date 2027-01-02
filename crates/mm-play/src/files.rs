@@ -32,9 +32,10 @@ impl Recorded {
         }
         let file = WavReader::open(path).map_err(|error| who(&error))?;
         let spec = file.spec();
-        let needed = (site.channels(strip), site.rate);
-        if (usize::from(spec.channels), spec.sample_rate) != needed {
-            let (channels, rate) = needed;
+        let (channels, rate) = (site.channels(strip), site.rate);
+        // A recording has two for every place.
+        let is_both = (spec.channels, channels) == (2, 1);
+        if spec.sample_rate != rate || (usize::from(spec.channels) != channels && !is_both) {
             return Err(who(&format_args!(
                 "{} channels at {} Hz, and strip {} has {channels} at {rate}",
                 spec.channels, spec.sample_rate, strip.id
@@ -48,12 +49,32 @@ impl Recorded {
             SampleFormat::Float => 1.0,
             SampleFormat::Int => 0.5f64.powi(i32::from(spec.bits_per_sample) - 1),
         };
-        Ok(Self {
+        let mut recorded = Self {
             strip: strip.id.clone(),
             name: path.display().to_string(),
             file,
             unit,
-        })
+        };
+        if is_both && !recorded.is_same_on_both_sides()? {
+            return Err(who(&format_args!(
+                "its two sides are not the same, and strip {} has one",
+                strip.id
+            ))
+            .into());
+        }
+        Ok(recorded)
+    }
+
+    /// Of a file with two channels. If so it is at its beginning again.
+    fn is_same_on_both_sides(&mut self) -> Result<bool, Box<dyn Error>> {
+        for _ in 0..self.frames() {
+            if self.sample()?.to_bits() != self.sample()?.to_bits() {
+                return Ok(false);
+            }
+        }
+        let back = self.file.seek(0);
+        back.map_err(|error| format!("{}: {error}", self.name))?;
+        Ok(true)
     }
 
     pub fn frames(&self) -> u64 {

@@ -16,7 +16,7 @@ use mm_sound::{FromSound, Heard, Start, ToSound, Wanted};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Block, Desk, Job, No, PlayStep, RampStep, Step};
-use wstack_mixer::{DeviceState, End, Reason, Value, Write};
+use wstack_mixer::{DeviceState, End, Reason, Rule, Value, Write};
 
 use crate::due::{after, is_due};
 use crate::editor::{NoWindow, Which};
@@ -204,7 +204,7 @@ impl Server {
 
     /// Tells surfaces what there is and how it stands.
     fn listed(mut self) -> Result<Self, MixerError> {
-        let strips = desk::strips(&self.site);
+        let strips = desk::strips(&self.site, &self.settings);
         let is_on = self.status.borrow().on;
         self.tell(Err(if is_on { "the sound is started" } else { OFF }.into()));
         let list = self.desk.list(&self.site.name, strips);
@@ -490,17 +490,28 @@ impl Server {
 
     fn step(&mut self, step: Step, child: &Child) {
         let before = self.settings.clone();
-        let mut changes = Vec::new();
-        for (place, write) in step.writes.iter().enumerate() {
-            match self.make(write) {
-                Ok(change) => changes.push(change),
-                // What cannot be is refused by the list already, so this is a mistake of
-                // ours, and nothing of it is done.
-                Err(no) => {
-                    tracing::error!(by = step.by, why = no.message, "a step was refused");
-                    self.settings = before;
-                    return step.refused(place, &no);
+        let (mut changes, mut each) = (Vec::new(), Vec::new());
+        match self.make(&step.writes) {
+            Ok(all) => {
+                changes = all;
+                each.resize_with(step.writes.len(), || Ok(()));
+            }
+            // Nearly all that cannot be is refused by the list already. What is left are two
+            // values of a device that do not go together, and one by one it is seen which.
+            Err(_) => {
+                for write in &step.writes {
+                    let made = self.make(std::slice::from_ref(write));
+                    each.push(made.map(|made| changes.extend(made)));
                 }
+            }
+        }
+        let wrong = each.iter().enumerate();
+        let mut wrong = wrong.filter_map(|(place, done)| Some((place, done.as_ref().err()?)));
+        if let Some((place, no)) = wrong.next() {
+            tracing::warn!(by = step.by, why = no.message, "a write was refused");
+            if step.rule == Rule::All {
+                self.settings = before;
+                return step.refused(place, no);
             }
         }
         for change in &changes {
@@ -525,15 +536,18 @@ impl Server {
             child.say(ToSound::Change(changes));
             self.kept.changed(&self.settings);
         }
-        step.done();
+        let writes = step.writes.iter().zip(each);
+        let each = writes.map(|(write, done)| done.map(|()| write.what.clone()));
+        let each = each.collect();
+        step.answered(each);
     }
 
-    /// Changes the settings as a write wants it.
-    fn make(&mut self, write: &Write) -> Result<Change, No> {
-        let change = desk::change(&self.settings, write)?;
-        let done = (self.settings).change(&self.site, std::slice::from_ref(&change));
-        done.map(|()| change).map_err(|problems| No {
-            code: Reason::Failed,
+    /// Changes the settings as all these writes want it, or not at all.
+    fn make(&mut self, writes: &[Write]) -> Result<Vec<Change>, No> {
+        let changes = desk::changes(&self.settings, writes)?;
+        let done = self.settings.change(&self.site, &changes);
+        done.map(|()| changes).map_err(|problems| No {
+            code: Reason::OutOfRange,
             message: problems.join("; "),
         })
     }
