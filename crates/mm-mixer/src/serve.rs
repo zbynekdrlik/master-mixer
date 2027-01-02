@@ -19,6 +19,7 @@ use tokio::sync::{oneshot, watch};
 use wstack_mixer::serve::{Keys, May, WeakKey};
 
 use crate::editor::{Want, Windows};
+use crate::rig::Rig;
 use crate::server::Event;
 use crate::{Mixer, Status, page};
 
@@ -90,6 +91,7 @@ struct Beside {
     status: watch::Receiver<Status>,
     events: Sender<Event>,
     windows: Windows,
+    rig: Rig,
 }
 
 impl Beside {
@@ -134,7 +136,7 @@ impl Beside {
     }
 
     fn status(&self) -> Response {
-        Json(self.status.borrow().clone()).into_response()
+        Json(self.rig.told(&self.status.borrow())).into_response()
     }
 
     /// Off is answered when the sound has ended and the card is free; on at once.
@@ -205,6 +207,7 @@ impl Mixer {
             status: self.status.clone(),
             events: self.events.clone(),
             windows: Windows::new(self.events.clone()),
+            rig: self.rig.clone(),
         };
         let router = self.desk.router(keys, &[], beside.router());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -257,6 +260,7 @@ mod tests {
             keys: Keys::new("a-key-that-only-this-test-has".into(), None).unwrap(),
             status: watch::channel(status).1,
             windows: Windows::new(events.clone()),
+            rig: Rig::of(Path::new("no-such-file")),
             events,
         };
         assert_eq!(beside.stop().status(), StatusCode::SERVICE_UNAVAILABLE);

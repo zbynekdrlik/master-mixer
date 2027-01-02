@@ -3,6 +3,8 @@
 //! - `site/computer.toml`: what is so on this computer, see [`Computer`];
 //! - `site/hall.toml`: the set-up file, and `site/keys.json`: the keys of those that are
 //!   let in;
+//! - `site/machine.json`: what the computer is called in the rig. It is a file of its own, as
+//!   `computer.toml` takes no word that it does not know, and an update may be taken back;
 //! - `data`: the settings, and whether it is switched on;
 //! - `logs`.
 
@@ -67,6 +69,7 @@ impl Installed {
                 on: data.join("on.json"),
                 plugins: plugins.into_iter().collect(),
                 card,
+                machine: site.join("machine.json"),
                 log: Some(logs(root)),
             },
             keys: site.join("keys.json"),

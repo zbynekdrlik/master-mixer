@@ -17,6 +17,7 @@ mod kept;
 mod page;
 mod plays;
 mod ramp;
+mod rig;
 mod serve;
 mod server;
 mod sound;
@@ -42,6 +43,7 @@ use wstack_keep::{Keep, Pace};
 use wstack_mixer::serve::Desk;
 
 pub use computer::{Installed, logs};
+use rig::Rig;
 pub use serve::{KeyError, ServeError, keys, write_key};
 use server::{Event, Server};
 #[cfg(unix)]
@@ -71,6 +73,8 @@ pub struct Setup {
     /// Where each plug-in is installed, by the name it has in the set-up file.
     pub plugins: Vec<(String, PathBuf)>,
     pub card: Card,
+    /// What this computer is called in the rig, and its addresses there: `{name, addresses}`.
+    pub machine: PathBuf,
     /// The folder of the logs; without it they go to the console.
     pub log: Option<PathBuf>,
 }
@@ -113,6 +117,7 @@ pub struct Mixer {
     events: Sender<Event>,
     child: Arc<Mutex<Child>>,
     status: watch::Receiver<Status>,
+    rig: Rig,
     /// Ends with the thread, and says then that it ended as it should.
     runs: watch::Receiver<bool>,
     thread: Option<JoinHandle<()>>,
@@ -128,6 +133,7 @@ impl Mixer {
     /// error: it is tried again and again, and surfaces are told why it does not play. Nor
     /// is a plug-in that cannot be loaded: the rest is heard without it.
     pub fn start(setup: Setup) -> Result<Self, MixerError> {
+        let rig = Rig::of(&setup.machine);
         let (server, mut jobs, queue) = Server::new(setup)?;
         let (desk, events) = (server.desk.clone(), server.events.clone());
         let (child, status) = (Arc::clone(&server.child), server.status.subscribe());
@@ -152,6 +158,7 @@ impl Mixer {
             events,
             child,
             status,
+            rig,
             runs: seen,
             thread: Some(thread),
         })

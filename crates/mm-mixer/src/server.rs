@@ -849,6 +849,7 @@ mod tests {
                 hears: 0.5,
                 opens_ms: 0,
             },
+            machine: folder.join("machine.json"),
             log: Some(folder.to_owned()),
         }
     }

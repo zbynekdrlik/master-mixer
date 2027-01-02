@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use astack_dynamics::GateSettings;
-use mm_mixer::{Child, Installed, KeyError, Mixer, Setup};
+use mm_mixer::{Child, Installed, KeyError, Mixer, Setup, Status};
 use mm_settings::{DeviceSettings, PluginState, Settings, StripSettings, Values};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -1901,6 +1901,52 @@ async fn status(address: &str) -> serde_json::Value {
     let (number, status) = ask(address, "GET /api/status", "").await;
     assert_eq!(number, 200, "{status}");
     serde_json::from_str(&status).unwrap()
+}
+
+/// dcontroller watches every program of the rig, and reads of each the same fields. Ours stay beside
+/// them.
+#[tokio::test]
+async fn the_rig_reads_how_the_mixer_is() {
+    let stage = Stage::new();
+    let machine =
+        r#"{"name": "a-computer", "venue": "x", "addresses": ["192.0.2.7", "127.0.0.1"]}"#;
+    stage.write("site/machine.json", machine);
+    let hall = Hall::new(&stage).await;
+    hall.hand.until_ready().await;
+    let says = status(&hall.address).await;
+    let text = |field: &str| says[field].as_str().unwrap().to_owned();
+    assert_eq!(text("app"), "master-mixer");
+    assert_eq!(text("version"), env!("CARGO_PKG_VERSION"));
+    assert_eq!((text("state"), text("health")), ("on".into(), "ok".into()));
+    assert_eq!(says["problems"], serde_json::json!([]));
+    assert_eq!(
+        (&says["contract"], &says["switchable"]),
+        (&2.into(), &false.into())
+    );
+    let machine = serde_json::json!({"name": "a-computer", "addresses": ["192.0.2.7"]});
+    assert_eq!(says["machine"], machine);
+    assert_eq!((&says["on"], &says["plays"]), (&true.into(), &true.into()));
+    let same: Status = serde_json::from_value(says.clone()).unwrap();
+    assert_eq!(same.version, text("version"));
+
+    let (number, off) = ask(&hall.address, "POST /api/off", "").await;
+    assert_eq!(number, 200, "{off}");
+    let off = status(&hall.address).await;
+    assert_eq!(
+        (&off["state"], &off["health"]),
+        (&"off".into(), &"ok".into())
+    );
+    let run = text("run_id");
+    assert_eq!(off["run_id"].as_str(), Some(&*run), "it is the same run");
+    hall.end().await;
+
+    // Without the file the hall is heard as well, and the next run is another one.
+    std::fs::remove_file(stage.path("site/machine.json")).unwrap();
+    let hall = Hall::new(&stage).await;
+    let says = status(&hall.address).await;
+    assert_eq!(says.get("machine"), None);
+    assert_ne!(says["run_id"].as_str(), Some(&*run));
+    hall.end().await;
 }
 
 /// The page that is open reads it there, and needs no key for it.

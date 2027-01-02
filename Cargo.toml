@@ -27,6 +27,8 @@ wstack-mixer = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" 
 wstack-page = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
 wstack-state = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
 wstack-tray = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.40.0" }
+# What dcontroller reads of every program in the rig.
+rig-service = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.25.0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

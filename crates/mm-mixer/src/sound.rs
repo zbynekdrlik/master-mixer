@@ -175,6 +175,7 @@ mod tests {
                 hears: 0.0,
                 opens_ms: 0,
             },
+            machine: "".into(),
             log,
         }
     }
