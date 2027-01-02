@@ -23,9 +23,8 @@ const TAKES: Duration = Duration::from_millis(10);
 /// At every so many of these times levels are told, and it is looked whether it
 /// plays. Surfaces get them 30 times a second.
 const LEVELS: u64 = 3;
-/// At every so many of them, and of those with levels, the log is told how long the
-/// blocks took.
-const MINUTE: u64 = 6000;
+/// How often the log is told how long the blocks took.
+const MINUTE: Duration = Duration::from_secs(60);
 /// How often it is told at most that a number went up.
 const COUNTS: Duration = Duration::from_secs(1);
 /// So long a driver may take for one call. Opening a card takes seconds.
@@ -118,6 +117,7 @@ fn follow(
     let mut due = Instant::now();
     let mut takes: u64 = 0;
     let mut told: Option<(Instant, Now)> = None;
+    let mut logged = due;
     loop {
         match asks.recv_timeout(due.saturating_duration_since(Instant::now())) {
             Ok(line) => {
@@ -145,7 +145,7 @@ fn follow(
         if let Some(call) = played.hangs(HANGS) {
             return Err(SoundError::Driver(format!("it hangs in {call}")));
         }
-        if takes.is_multiple_of(MINUTE) {
+        if is_time(&mut logged, at, MINUTE) {
             let took = played.takes.look();
             tracing::info!(?took, "how long the blocks took");
         }
@@ -156,6 +156,15 @@ fn follow(
             told = Some((at, now));
         }
     }
+}
+
+/// Whether `long` is over since the `last` time, which is `at` then.
+fn is_time(last: &mut Instant, at: Instant, long: Duration) -> bool {
+    let is = at.duration_since(*last) >= long;
+    if is {
+        *last = at;
+    }
+    is
 }
 
 /// Whether it is told how it stands, so long after it was told the last time.
@@ -288,6 +297,15 @@ mod tests {
             stands(&status, Vec::new(), 0),
             Err(SoundError::Fault)
         ));
+    }
+
+    #[test]
+    fn it_is_time_once_in_so_long() {
+        let begun = Instant::now();
+        let mut last = begun;
+        let after = [59, 60, 61, 119, 120].map(Duration::from_secs);
+        let is = after.map(|after| is_time(&mut last, begun + after, MINUTE));
+        assert_eq!(is, [false, true, false, false, true]);
     }
 
     #[test]

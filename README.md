@@ -31,7 +31,7 @@ Then `install.ps1` in the unpacked zip, as administrator. It looks for a newer r
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8500/api/on -Method Post      # it opens the card and plays
 Invoke-RestMethod http://127.0.0.1:8500/api/off -Method Post     # answered when the card is free again
-Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, the plug-ins whose window did not give its settings, why what was set last is not on the disk, which settings it began with, how often the sound crashed, which of their own settings plug-ins did not take, and how many blocks were late
+Invoke-RestMethod http://127.0.0.1:8500/api/status               # version, on, plays and why not, the strips whose plug-ins are not heard, the plug-ins whose window did not give its settings, why what was set last is not on the disk, which settings it began with, how often the sound crashed, which of their own settings plug-ins did not take, how many blocks were late, and how long the longest took
 ```
 
 It stays on or off over every end and every update.
@@ -61,7 +61,7 @@ Beside it lies `mm-hand.exe`, a surface for the command line. It finds the port 
 mixer on the same computer by itself:
 
 ```powershell
-cd C:\ProgramData\master-mixer\app\0.3.6
+cd C:\ProgramData\master-mixer\app\0.3.7
 .\mm-hand.exe show                                # how each strip stands
 .\mm-hand.exe set pa mute=true                    # one value: fader=-6, trim=2, pan=0.1, device=gate on=false
 .\mm-hand.exe set hand1 device=comp value=threshold_db to=-20    # of a device of ours; show has their names

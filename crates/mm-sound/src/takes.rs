@@ -1,4 +1,5 @@
-//! How long the mixer has for a block, and how long it takes.
+//! How long the mixer has for a block, and how long it takes. What the card's driver does
+//! with a block before and after that is not in it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,8 +71,14 @@ impl Takes {
                 sum += part;
                 sum >= wanted
             });
-            let end = self.0.block.as_micros() as u64 * (part.unwrap_or(0) as u64 + 1);
-            (end / PARTS as u64).min(longest_us)
+            match part {
+                Some(part) if part < PARTS => {
+                    let end = self.0.block.as_micros() as u64 * (part as u64 + 1);
+                    (end / PARTS as u64).min(longest_us)
+                }
+                // Nobody knows more of those that were over the time.
+                _ => longest_us,
+            }
         };
         Took {
             blocks,
@@ -113,5 +120,18 @@ mod tests {
         };
         assert_eq!(takes.look(), wanted);
         assert_eq!(takes.longest_us(), 1500);
+        // One in a hundred is over the time of a block.
+        for (blocks, us) in [(99, 400), (1, 5000)] {
+            for _ in 0..blocks {
+                takes.took(Duration::from_micros(us));
+            }
+        }
+        let wanted = Took {
+            blocks: 100,
+            half_us: 433,
+            most_us: 5000,
+            longest_us: 5000,
+        };
+        assert_eq!(takes.look(), wanted);
     }
 }

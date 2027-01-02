@@ -15,7 +15,8 @@ test('it says whether the mixer plays, as it is switched @phone', async ({ page,
   await expect(state(page)).toContainText('Mixer hrá');
   await expect(state(page)).toContainText('ide cez tento mixer');
   const numbers = page.getByRole('region', { name: 'Zvuková karta' });
-  await expect(numbers.getByRole('definition')).toHaveCount(3);
+  // Three counts, and how long it took to compute the longest block, which is never nothing.
+  await expect(numbers.getByRole('definition')).toHaveText([/^\d+$/, /^\d+$/, /^\d+$/, /^[1-9]\d*$/]);
 
   await mixer.post('off');
   await expect(state(page)).toContainText('Mixer je vypnutý');

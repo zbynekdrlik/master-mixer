@@ -132,7 +132,8 @@ pub fn wrong(status: &Status) -> Vec<String> {
     all
 }
 
-/// What may have been heard as a click. Nothing without a sound.
+/// What may have been heard as a click, and how near it came to one. Nothing without a
+/// sound.
 #[must_use]
 pub fn numbers(status: &Status) -> Vec<(&'static str, u64)> {
     let counts = status.counts.iter();
@@ -141,7 +142,7 @@ pub fn numbers(status: &Status) -> Vec<(&'static str, u64)> {
             ("Bloky, ktoré prišli neskoro", counts.late),
             ("Meškania, ktoré hlásila karta", counts.overloads),
             ("Koľkokrát sa karta otvárala znova", counts.resets),
-            ("Najdlhší blok v mikrosekundách", counts.longest_us),
+            ("Najdlhší výpočet bloku v mikrosekundách", counts.longest_us),
         ]
     });
     each.collect()
