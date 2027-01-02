@@ -23,6 +23,10 @@ use crate::rig::Rig;
 use crate::server::Event;
 use crate::{Mixer, Status, page};
 
+/// The tunnel writes here whom it speaks for. It ends on the mixer's computer, so whoever comes through
+/// it seems to be a program there.
+const FROM_OUTSIDE: &str = "cf-connecting-ip";
+
 /// What was answered when the mixer ends is sent in this time.
 const SENT: Duration = Duration::from_millis(100);
 
@@ -171,10 +175,11 @@ async fn only_some(
     next: Next,
 ) -> Response {
     let is_page = request.headers().contains_key(ORIGIN);
+    let is_outside = request.headers().contains_key(FROM_OUTSIDE);
     let key = keys.may(&request);
     let what = request.uri().path();
-    if !may_switch(key, from.ip(), is_page) {
-        tracing::warn!(%what, %from, ?key, is_page, "refused");
+    if !may_switch(key, from.ip(), is_page || is_outside) {
+        tracing::warn!(%what, %from, ?key, is_page, is_outside, "refused");
         let why = "this needs the key that may write, or a program on the mixer's own computer";
         return (StatusCode::FORBIDDEN, why).into_response();
     }
@@ -187,10 +192,10 @@ async fn only_some(
     next.run(request).await
 }
 
-/// Without a key only this computer itself may, as its installer has none, and no page
-/// that somebody has open on it.
-fn may_switch(key: Option<May>, from: IpAddr, is_page: bool) -> bool {
-    key == Some(May::Write) || !is_page && from.to_canonical().is_loopback()
+/// Without a key only this computer itself may, as its installer has none: no page that somebody
+/// has open on it, and nobody who comes through its tunnel.
+fn may_switch(key: Option<May>, from: IpAddr, is_other: bool) -> bool {
+    key == Some(May::Write) || !is_other && from.to_canonical().is_loopback()
 }
 
 impl Mixer {
@@ -209,7 +214,7 @@ impl Mixer {
             windows: Windows::new(self.events.clone()),
             rig: self.rig.clone(),
         };
-        let router = self.desk.router(keys, &[], beside.router());
+        let router = self.desk.router(keys, page::DOMAINS, beside.router());
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
         // Else an answer waits until more is to be sent.
         let listener = listener.tap_io(|stream| {

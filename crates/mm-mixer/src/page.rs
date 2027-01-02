@@ -19,6 +19,9 @@ use wstack_state::{Change, Door, Link, Watch};
 #[allow_missing = true]
 struct Built;
 
+/// The page has a name there, and nobody else gives names in it out.
+pub const DOMAINS: &[&str] = &["newlevel.media"];
+
 /// More than a page misses while it is asleep, and it asks for the whole state then.
 const MISSED: usize = 16;
 
@@ -32,7 +35,8 @@ pub fn file(request: &Request) -> Response {
 pub fn door(status: watch::Receiver<Status>) -> Router {
     let (link, requests) = Link::new();
     tokio::spawn(tell(status, requests));
-    Door::new(link).router(Info::default(), ApiRouter::new(), Router::new())
+    let door = Door::new(link).domains(DOMAINS);
+    door.router(Info::default(), ApiRouter::new(), Router::new())
 }
 
 /// Ends with the mixer, or with the door.
