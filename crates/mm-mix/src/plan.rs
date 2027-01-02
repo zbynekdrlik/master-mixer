@@ -12,7 +12,7 @@ use crate::level::Level;
 use crate::listen::Listening;
 use crate::mixer::{Channel, Controls, Handle, Mixer, Sound};
 use crate::pilot::Pilot;
-use crate::row::{Chain, Link, Row};
+use crate::row::{Chain, Filter, Link, Row};
 
 /// How much a player has ahead, in seconds.
 const AHEAD: u32 = 2;
@@ -26,6 +26,8 @@ pub enum PlanError {
     NoPlace(Tap),
     #[error("{given} chains of plug-ins were given, and there are {needed}")]
     Chains { given: usize, needed: usize },
+    #[error("{given} filters were given, and there are {needed}")]
+    Filters { given: usize, needed: usize },
     #[error(transparent)]
     Setting(#[from] SettingError),
     #[error(transparent)]
@@ -78,30 +80,49 @@ impl<'a> Plan<'a> {
     /// [`build`](Self::build) wants them.
     #[must_use]
     pub fn chains(&self) -> Vec<Chain> {
-        let links = self
-            .site
-            .strips
-            .iter()
-            .flat_map(|strip| self.links(&strip.id));
-        let chains = links.filter_map(|link| match link {
+        let chains = self.all().filter_map(|link| match link {
             Link::Chain { chain, .. } => Some(chain.clone()),
-            Link::Own { .. } => None,
+            Link::Own { .. } | Link::Filter { .. } => None,
         });
         chains.collect()
+    }
+
+    /// The filters it needs, in the order in which [`build`](Self::build) wants them.
+    #[must_use]
+    pub fn filters(&self) -> Vec<Filter> {
+        let filters = self.all().filter_map(|link| match link {
+            Link::Filter { filter, .. } => Some(filter.clone()),
+            Link::Own { .. } | Link::Chain { .. } => None,
+        });
+        filters.collect()
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Link<'a>> {
+        let strips = self.site.strips.iter();
+        strips.flat_map(|strip| self.links(&strip.id))
     }
 
     /// Makes the mixer, with everything set before its first block.
     ///
     /// # Errors
     ///
-    /// Fails when `hosted` are not as many as the [`chains`](Self::chains), for
-    /// sound that goes in a circle, and for a setting that a device refuses.
-    pub fn build(self, hosted: Vec<impl Beside + 'static>) -> Result<Mixer, PlanError> {
+    /// Fails when `hosted` are not as many as the [`chains`](Self::chains) or `filters`
+    /// not as many as the [`filters`](Self::filters), for sound that goes in a circle, and
+    /// for a setting that a device refuses.
+    pub fn build(
+        self,
+        hosted: Vec<impl Beside + 'static>,
+        filters: Vec<impl Beside + 'static>,
+    ) -> Result<Mixer, PlanError> {
         let (given, needed) = (hosted.len(), self.chains().len());
         if given != needed {
             return Err(PlanError::Chains { given, needed });
         }
-        let mut hosted = hosted.into_iter();
+        let (given, needed) = (filters.len(), self.filters().len());
+        if given != needed {
+            return Err(PlanError::Filters { given, needed });
+        }
+        let (mut hosted, mut filters) = (hosted.into_iter(), filters.into_iter());
         let rate = self.site.rate;
         let mut layout = Layout::new(rate, self.site.block, astack_graph::Plan::Early);
         let mut strips = BTreeMap::new();
@@ -119,7 +140,7 @@ impl<'a> Plan<'a> {
             strips.insert(strip.id.clone(), id);
         }
 
-        let (mut own, mut chains) = (BTreeMap::new(), Vec::new());
+        let (mut own, mut beside) = (BTreeMap::new(), Vec::new());
         let mut sets = Vec::new();
         for strip in &self.site.strips {
             let id = at(&strips, &strip.id)?;
@@ -136,13 +157,17 @@ impl<'a> Plan<'a> {
                         }
                     }
                 };
+                // As many were given as there are.
                 match link {
                     Link::Chain { chain, .. } => {
-                        // As many were given as there are.
-                        if let Some(hosted) = hosted.next() {
-                            let hosted = layout.beside(id, hosted, key);
-                            chains.push((chain.to_string(), hosted));
-                        }
+                        let hosted = hosted.next();
+                        let hosted = hosted.map(|hosted| layout.beside(id, hosted, key));
+                        beside.extend(hosted.map(|id| (chain.to_string(), id)));
+                    }
+                    Link::Filter { filter, .. } => {
+                        let given = filters.next();
+                        let given = given.map(|given| layout.beside(id, given, key));
+                        beside.extend(given.map(|id| (filter.to_string(), id)));
                     }
                     Link::Own { device, set } => {
                         let name = (strip.id.clone(), device.id.clone());
@@ -207,7 +232,7 @@ impl<'a> Plan<'a> {
             feeds,
             strips,
             own,
-            chains,
+            beside,
             sounds: listening.sounds,
         };
         Ok(Mixer {
@@ -315,6 +340,7 @@ fn ours(
             let bands = Multiband::new(bands, rate)?;
             Some(Handle::Multiband(layout.device(strip, bands, key)))
         }
-        Values::Plugin(_) => None,
+        // These compute beside the sound.
+        Values::Dfb(_) | Values::Plugin(_) => None,
     })
 }

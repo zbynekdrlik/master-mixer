@@ -38,8 +38,8 @@ pub struct Controls {
     pub(crate) strips: BTreeMap<String, StripId>,
     /// The devices of ours, by the ids of strip and device.
     pub(crate) own: BTreeMap<(String, String), Handle>,
-    /// The chains of plug-ins, with what they are called.
-    pub(crate) chains: Vec<(String, DeviceId)>,
+    /// The chains of plug-ins and the filters, with what they are called.
+    pub(crate) beside: Vec<(String, DeviceId)>,
     /// The near ends of [`Listeners::sounds`].
     pub(crate) sounds: Vec<Listener>,
 }
@@ -53,7 +53,8 @@ impl Controls {
 
     /// Makes changes that the settings took
     /// ([`Settings::change`](mm_settings::Settings::change)), all in the same block.
-    /// A plug-in is passed over: whoever keeps its process changes it.
+    /// A plug-in and a filter are passed over: whoever keeps its process or its thread
+    /// changes it.
     ///
     /// # Errors
     ///
@@ -121,9 +122,9 @@ impl Controls {
         let own = self.own.iter().map(|((strip, device), handle)| {
             (format!("{strip}: {device}"), handle.broken(&self.graph))
         });
-        let chains = self.chains.iter();
-        let chains = chains.map(|(name, id)| (name.clone(), self.graph.broken(*id)));
-        (strips.chain(own).chain(chains))
+        let beside = self.beside.iter();
+        let beside = beside.map(|(name, id)| (name.clone(), self.graph.broken(*id)));
+        (strips.chain(own).chain(beside))
             .filter(|(_, blocks)| *blocks > 0)
             .collect()
     }

@@ -987,6 +987,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dfb-core"
+version = "0.3.0"
+source = "git+https://github.com/zbynekdrlik/dfb?tag=v0.3.0-dev.1#c3d1f458e57b7556d96e1dbb204db95deb9f1836"
+dependencies = [
+ "realfft",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dfb-mic"
+version = "0.3.0"
+source = "git+https://github.com/zbynekdrlik/dfb?tag=v0.3.0-dev.1#c3d1f458e57b7556d96e1dbb204db95deb9f1836"
+dependencies = [
+ "dfb-core",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2619,6 +2637,19 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mm-dfb"
+version = "0.4.0"
+dependencies = [
+ "astack-beside",
+ "astack-core",
+ "dfb-mic",
+ "mm-mix",
+ "mm-settings",
+ "thiserror 2.0.30",
+ "tracing",
 ]
 
 [[package]]
