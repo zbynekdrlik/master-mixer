@@ -16,6 +16,7 @@ astack-graph.workspace = true
 astack-host.workspace = true
 clap = { version = "4", features = ["derive"] }
 hound = "3.5"
+mm-dfb = { path = "../mm-dfb" }
 mm-mix = { path = "../mm-mix" }
 mm-plugins = { path = "../mm-plugins" }
 mm-settings = { path = "../mm-settings" }

@@ -101,6 +101,8 @@ pub struct Filtered {
     pub takes_db: f32,
     /// Why the sound went past it in this second.
     pub past: Option<String>,
+    /// It broke down, and the sound goes past it until the process is started anew.
+    pub is_gone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

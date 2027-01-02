@@ -66,9 +66,10 @@ pub struct Does<'a> {
     pub word: String,
     /// How much quieter the microphone goes out than it came in.
     pub takes_db: f32,
-    /// Why the sound went past it since the last look. That may be over already, but for one
-    /// that broke down.
+    /// Why the sound went past it since the last look.
     pub past: Option<String>,
+    /// It broke down, and the sound goes past it until it is made anew.
+    pub is_gone: bool,
 }
 
 /// The network in `folder`, or dfb's own when there is none.
@@ -170,6 +171,7 @@ impl Filters {
                 word: moment.state().to_string(),
                 takes_db: moment.takes_db(),
                 past: past.or_else(fault),
+                is_gone: kept.seen.panic.is_some(),
             }
         })
     }

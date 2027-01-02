@@ -2739,6 +2739,7 @@ dependencies = [
  "astack-testplug",
  "clap",
  "hound",
+ "mm-dfb",
  "mm-mix",
  "mm-plugins",
  "mm-settings",

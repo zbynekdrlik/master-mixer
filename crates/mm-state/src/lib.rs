@@ -75,8 +75,9 @@ pub struct Status {
     pub plays: bool,
     /// Why not: one of [`because`], or what the card says.
     pub because: Option<String>,
-    /// The strips with plug-ins that are not heard just now, each at the level that the
-    /// set-up file has for that. What happened is told with the plug-ins.
+    /// The strips with plug-ins that are not heard just now, or with a dfb that broke down,
+    /// each at the level that the set-up file has for that. What happened is told with the
+    /// devices.
     pub passed_by: BTreeSet<String>,
     /// The plug-ins that did not say how they are set when their window was over. What was
     /// turned in it since they said it last is not in the settings.

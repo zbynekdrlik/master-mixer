@@ -501,7 +501,8 @@ fn is(found: &Device, sort: &Sort) -> bool {
             Own::Glue => tag == "GlueCompressor",
             Own::Multiband => tag == "MultibandDynamics",
             Own::Limiter => tag == "Limiter",
-            Own::Gain => false,
+            // Live has it as a plug-in, and it is not taken over from there.
+            Own::Gain | Own::Dfb => false,
         },
         _ => false,
     }

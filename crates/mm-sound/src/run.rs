@@ -264,6 +264,7 @@ fn filtered(filters: &mut Filters) -> Vec<Filtered> {
         does: does.word,
         takes_db: does.takes_db,
         past: does.past,
+        is_gone: does.is_gone,
     });
     all.collect()
 }

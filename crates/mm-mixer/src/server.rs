@@ -2,6 +2,7 @@
 //! and the faders on their way.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -11,8 +12,8 @@ use astack_host::{Door, HostError};
 use mm_mix::Plan;
 use mm_plugins::{Editor, Plugins, State};
 use mm_settings::{Change, PluginState, Settings, Values, What};
-use mm_site::{Site, Sort};
-use mm_sound::{FromSound, Heard, Start, ToSound, Wanted};
+use mm_site::{Own, Site, Sort};
+use mm_sound::{Filtered, FromSound, Heard, Start, ToSound, Wanted};
 use mm_state::because;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{oneshot, watch};
@@ -103,6 +104,8 @@ pub(crate) struct Server {
     pub child: Arc<Mutex<crate::Child>>,
     /// Those that were killed and are still there: a driver holds them, and they the card.
     stuck: Vec<Sound>,
+    /// The strips with a filter that broke down in the sound that runs.
+    gone: BTreeSet<String>,
     /// How often the sound was started, and when the plug-ins are looked at again.
     starts: u64,
     look: Instant,
@@ -196,6 +199,7 @@ impl Server {
             events,
             child: Arc::default(),
             stuck: Vec::new(),
+            gone: BTreeSet::new(),
             starts: 0,
             look: Instant::now(),
         };
@@ -213,7 +217,7 @@ impl Server {
         for (strip, settings) in &self.settings.strips {
             self.desk.now(strip, |now| *now = desk::now(settings));
         }
-        self.tell_plugins(&if is_on { DeviceState::Starts } else { off() });
+        self.tell_hosted(&if is_on { DeviceState::Starts } else { off() });
         Ok(self)
     }
 
@@ -226,16 +230,47 @@ impl Server {
         self.desk.ready(ready);
     }
 
-    /// The same of each.
-    fn tell_plugins(&self, state: &DeviceState) {
+    /// The same of each plug-in and each filter.
+    fn tell_hosted(&self, state: &DeviceState) {
+        let is_hosted = |sort: &Sort| matches!(sort, Sort::Plugin(_) | Sort::Own(Own::Dfb));
+        self.tell_devices(is_hosted, state);
+    }
+
+    fn tell_devices(&self, is_meant: impl Fn(&Sort) -> bool, state: &DeviceState) {
         for strip in &self.site.strips {
+            let meant = strip.devices.iter().filter(|device| is_meant(&device.sort));
+            let meant: Vec<_> = meant.map(|device| &device.id).collect();
+            if meant.is_empty() {
+                continue;
+            }
             self.desk.now(&strip.id, |now| {
-                for device in &strip.devices {
-                    if let (Sort::Plugin(_), Some(now)) =
-                        (&device.sort, now.devices.get_mut(&device.id))
-                    {
-                        now.state = state.clone();
+                for id in meant {
+                    if let Some(device) = now.devices.get_mut(id) {
+                        device.state = state.clone();
                     }
+                }
+            });
+        }
+    }
+
+    /// What dfb does, as the sound says once a second.
+    fn filters(&mut self, all: Vec<Filtered>) {
+        let gone = all.iter().filter(|filter| filter.is_gone);
+        let gone = gone.map(|filter| filter.strip.clone()).collect();
+        if std::mem::replace(&mut self.gone, gone) != self.gone {
+            self.look_at_plugins();
+        }
+        for filter in all {
+            if let Some(why) = &filter.past {
+                let Filtered { strip, device, .. } = &filter;
+                tracing::warn!(strip, device, why, "the sound went past it");
+            }
+            self.desk.now(&filter.strip, |now| {
+                if let Some(device) = now.devices.get_mut(&filter.device) {
+                    device.state = filter.past.map_or(DeviceState::Runs, DeviceState::PassedBy);
+                    // Else it would be another one every second.
+                    let takes_db = (f64::from(filter.takes_db) * 10.0).round() / 10.0;
+                    (device.values).insert(desk::TAKES.into(), Value::is(takes_db));
                 }
             });
         }
@@ -412,7 +447,7 @@ impl Server {
         self.status.send_modify(|status| status.on = on);
         if on && !was {
             self.tell(Err(because::STARTS.into()));
-            self.tell_plugins(&DeviceState::Starts);
+            self.tell_hosted(&DeviceState::Starts);
             *child = Child::Comes(Instant::now());
         } else if !on && (was || !self.stuck.is_empty()) {
             // The sound closes the outputs and releases the card, and then the plug-ins
@@ -420,6 +455,7 @@ impl Server {
             (self.stuck).extend(std::mem::replace(child, Child::Waits).finish());
             self.ask_opened();
             self.plugins = None;
+            self.gone.clear();
             self.look_at_plugins();
             let is_free = self.stuck.is_empty();
             let why = if is_free {
@@ -431,7 +467,7 @@ impl Server {
             drop(self.plays.fail(because::OFF));
             lock(&self.child).process = None;
             self.status.send_modify(|status| status.counts = None);
-            self.tell_plugins(&off());
+            self.tell_hosted(&off());
             if is_any_there(&mut self.stuck) {
                 tracing::error!(why = because::STUCK, "it is switched off");
                 return Err(because::STUCK.into());
@@ -620,14 +656,17 @@ impl Server {
             Ok(doors) => doors,
             Err(at) => return Child::Comes(at),
         };
-        // Before it is said that it plays.
+        // Before it is said that it plays. The filters are made with the sound.
+        self.gone.clear();
         self.look_at_plugins();
+        self.tell_devices(|sort| *sort == Sort::Own(Own::Dfb), &DeviceState::Starts);
         self.starts += 1;
         let starts = self.starts;
         let start = Start {
             set_up: self.set_up.clone(),
             settings: self.settings.clone(),
             doors,
+            network: (self.setup.set_up.parent().map(Path::to_owned)).unwrap_or_default(),
             card: self.setup.card.clone(),
         };
         let since = Instant::now();
@@ -686,6 +725,7 @@ impl Server {
             // Nobody may want it any more: it was on its way.
             FromSound::Heard(heard) => drop(self.sound(&heard)),
             FromSound::Playing(all) => self.plays.heard(&all),
+            FromSound::Filters(all) => self.filters(all),
             FromSound::Now(now) => {
                 tracing::info!(?now, "the sound");
                 self.status.send_modify(|status| {
@@ -727,7 +767,7 @@ impl Server {
     /// The status first, here and in [`tell`](Self::tell): whoever hears something at a
     /// surface and looks there has to find it.
     fn look_at_plugins(&mut self) {
-        let (mut past, mut unset) = (BTreeSet::new(), BTreeSet::new());
+        let (mut past, mut unset) = (self.gone.clone(), BTreeSet::new());
         let mut looks = Vec::new();
         for look in self.plugins.iter_mut().flat_map(Plugins::look) {
             for event in &look.events {
@@ -870,6 +910,18 @@ mod tests {
         replace_in(&setup.set_up, "card = [1]", eq);
         let eq = r#""devices":{"eq":{"on":true,"values":{"plugin":"AAAA"}}}"#;
         replace_in(&setup.settings, r#""devices":{}"#, eq);
+        setup
+    }
+
+    /// The same with dfb in the voice, which hears the band in the hall.
+    fn with_dfb(folder: &Path, program: &Path) -> Setup {
+        let setup = setup(folder, program);
+        let dfb = "card = [1]\ndevices = [{ id = \"dfb\", own = \"dfb\", \
+                   key = \"band@after-mute\", without_db = -12 }]";
+        replace_in(&setup.set_up, "card = [1]", dfb);
+        let dfb = r#""devices":{"dfb":{"on":true,"values":{"dfb":{"pa_after_ms":5,
+            "quieter_there":false}}}}"#;
+        replace_in(&setup.settings, r#""devices":{}"#, dfb);
         setup
     }
 
@@ -1496,6 +1548,49 @@ mod tests {
         server.opened = Some((eq, 1));
         server.run(&queue);
         assert_eq!(status.borrow().unasked.len(), 1);
+    }
+
+    /// The sound says it once a second, and it is told again when it is over.
+    #[test]
+    fn what_dfb_does_is_told_to_surfaces() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut server, _jobs, _queue) =
+            Server::new(with_dfb(folder.path(), Path::new("none"))).unwrap();
+        let dfb = |server: &Server| {
+            let state = server.desk.state();
+            let device = state.at["voice"].devices["dfb"].clone();
+            (device.state, device.values.get(desk::TAKES).cloned())
+        };
+        // The desk knows from the list that there is one.
+        assert_eq!(dfb(&server), (DeviceState::Starts, Some(Value::Unknown)));
+        let filtered = |past: Option<&str>, is_gone| Filtered {
+            strip: "voice".into(),
+            device: "dfb".into(),
+            does: "knows".into(),
+            takes_db: 6.04,
+            past: past.map(str::to_owned),
+            is_gone,
+        };
+        let takes = Some(Value::is(6.0));
+        let past = |why: &str| DeviceState::PassedBy(why.into());
+        for (why, is_gone, state) in [
+            (None, false, DeviceState::Runs),
+            (Some("it was late"), false, past("it was late")),
+            (Some("it broke down"), true, past("it broke down")),
+            (None, false, DeviceState::Runs),
+        ] {
+            let word = FromSound::Filters(vec![filtered(why, is_gone)]);
+            server.heard(word, &Child::Waits);
+            assert_eq!(dfb(&server), (state, takes.clone()));
+            // One that was late is there again already.
+            let passed_by = server.status.borrow().passed_by.clone();
+            assert_eq!(passed_by.contains("voice"), is_gone, "{why:?}");
+        }
+        let broken = FromSound::Filters(vec![filtered(Some("it broke down"), true)]);
+        server.heard(broken, &Child::Waits);
+        server.switch(false, &mut Child::Waits).unwrap();
+        assert_eq!(dfb(&server).0, off());
+        assert!(server.status.borrow().passed_by.is_empty());
     }
 
     /// Whoever ends the mixer may have 5 seconds.

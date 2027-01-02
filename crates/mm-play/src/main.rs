@@ -4,7 +4,7 @@
 //!
 //! It takes as long as the sound: dfb looks for the way of the sound through the
 //! hall in a thread of its own, which falls behind when blocks come faster than
-//! they are heard. Without such a plug-in `--fast` gives the same sound sooner.
+//! they are heard. Without it `--fast` gives the same sound sooner.
 //!
 //! It fails when a single block went past the plug-ins or came out of a device
 //! broken, so that nothing is compared with a sound that is not the mixer's.
@@ -21,6 +21,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use mm_dfb::Filters;
 use mm_mix::{Mixer, Plan};
 use mm_plugins::Plugins;
 use mm_settings::Settings;
@@ -56,7 +57,7 @@ struct Args {
     /// So many seconds more than the longest file
     #[arg(long, default_value_t = 1)]
     tail: u32,
-    /// As fast as it goes; not with a plug-in that computes beside the sound, as
+    /// As fast as it goes; not with a device that computes beside the sound, as
     /// dfb does
     #[arg(long)]
     fast: bool,
@@ -123,6 +124,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let length = Length::new(site.rate, site.block, longest, args.tail)
         .ok_or("that is more than a WAV file holds")?;
     let plan = Plan::new(&site, &settings, &args.places)?;
+    let filters = plan.filters();
+    if args.fast && filters.iter().any(|filter| filter.on) {
+        return Err("--fast: dfb falls behind, and would not sound as it does in the hall".into());
+    }
     let chains = plan.chains();
     let program = std::env::current_exe()?;
     let mut plugins = mm_plugins::open(&program, &chains, &args.plugins, &site)?;
@@ -130,7 +135,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     for (strip, names) in plugins.names() {
         println!("{strip}: {}", names.join(", "));
     }
-    let mut mixer = plan.build(mm_plugins::enter(&chains, &plugins.doors())?)?;
+    let sound = (site.rate, site.block);
+    let folder = args.set_up.parent().unwrap_or(Path::new(""));
+    let (asides, mut filters) = mm_dfb::open(&filters, sound, folder)?;
+    let mut mixer = plan.build(mm_plugins::enter(&chains, &plugins.doors())?, asides)?;
     let silent = site.strips.iter().filter(|strip| {
         matches!(strip.source, Source::Card(_))
             && !inputs.iter().any(|input| input.strip == strip.id)
@@ -168,7 +176,10 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     pace.wait();
     let took = began.elapsed().as_secs_f64();
     written.finish()?;
-    check(&mixer, &mut plugins, length.all())?;
+    for line in filters.report() {
+        println!("{line}");
+    }
+    check(&mixer, &mut plugins, &filters, length.all())?;
     std::fs::rename(&part, &args.to)
         .map_err(|error| format!("{} is whole, but keeps its name: {error}", part.display()))?;
     let blocks = length.sound;
@@ -177,8 +188,14 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 }
 
 /// Whether what was written is what the mixer makes of the files.
-fn check(mixer: &Mixer, plugins: &mut Plugins, blocks: u64) -> Result<(), Box<dyn Error>> {
+fn check(
+    mixer: &Mixer,
+    plugins: &mut Plugins,
+    filters: &Filters,
+    blocks: u64,
+) -> Result<(), Box<dyn Error>> {
     let mut problems = plugins.problems(blocks);
+    problems.extend(filters.problems());
     let broken = mixer.controls.broken().into_iter();
     problems.extend(broken.map(|(name, blocks)| format!("{name}: {blocks} blocks were no sound")));
     if problems.is_empty() {
