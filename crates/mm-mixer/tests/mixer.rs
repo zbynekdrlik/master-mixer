@@ -149,6 +149,27 @@ impl Stage {
         stage
     }
 
+    /// The same with a multiband compressor for the band, which ends at 200 and 9000 Hz.
+    fn with_bands() -> Self {
+        let stage = Self::new();
+        let band = "card = [2, 3]\n";
+        let devices = "devices = [{ id = \"bands\", own = \"multiband\" }]\n";
+        assert!(HALL.contains(band));
+        stage.write(HALL_FILE, &HALL.replace(band, &format!("{band}{devices}")));
+        let one = serde_json::json!({
+            "above_db": 0, "above_ratio": 0, "below_db": -80, "below_ratio": 0,
+            "attack_ms": 30, "release_ms": 300,
+        });
+        let bands = serde_json::json!({ "on": true, "values": { "multiband": {
+            "low_hz": 200, "high_hz": 9000, "low": one, "mid": one, "high": one,
+        }}});
+        let mut settings = stage.settings();
+        let devices = &mut settings.strips.get_mut("band").unwrap().devices;
+        devices.insert("bands".into(), serde_json::from_value(bands).unwrap());
+        stage.write(SETTINGS, &serde_json::to_string(&settings).unwrap());
+        stage
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.folder.path().join(name)
     }
@@ -921,6 +942,53 @@ async fn a_device_of_ours_is_set_while_it_plays_and_stays_so() {
         panic!("it is a gate")
     };
     assert_eq!((gate.floor_db, gate.hold_ms), (-20.0, 5.0));
+}
+
+#[tokio::test]
+async fn two_values_of_a_device_that_go_only_together_are_set_together() {
+    let stage = Stage::with_bands();
+    let hall = Hall::new(&stage).await;
+    let hand = &hall.hand;
+    hand.until_ready().await;
+    let (low, high) = (
+        |to| ("band", value("bands", "low_hz", to)),
+        |to| ("band", value("bands", "high_hz", to)),
+    );
+    let ends = || {
+        let bands = hand.state().at["band"].devices["bands"].values.clone();
+        ["low_hz", "high_hz"].map(|id| match bands[id] {
+            Value::Is { is, .. } => is,
+            _ => panic!("{id} is not known"),
+        })
+    };
+    // The first one alone would be over the other one.
+    hand.all(vec![low(10_000.0), high(12_000.0)]).await;
+    assert_eq!(ends(), [10_000.0, 12_000.0]);
+    let wrong = || vec![("voice", What::Mute(true)), low(15_000.0), high(11_000.0)];
+    let Err(NotDone::Refused(no)) = hand.set(Rule::All, wrong()).await else {
+        panic!("it was taken")
+    };
+    assert_eq!(no.code, Reason::OutOfRange);
+    assert!(no.message.contains("write 1"), "{}", no.message);
+    assert!(no.message.contains("crossover"), "{}", no.message);
+    let muted = || hand.state().at["voice"].mute.clone();
+    assert_eq!(
+        (ends(), muted()),
+        ([10_000.0, 12_000.0], Some(Value::is(false)))
+    );
+    // What can be done of it is done.
+    assert_eq!(hand.set(Rule::Each, wrong()).await, Ok(vec![1]));
+    let now = (ends(), muted());
+    assert_eq!(now, ([10_000.0, 11_000.0], Some(Value::by(true, "test"))));
+    hall.end().await;
+    let settings = stage.settings();
+    let Values::Multiband(bands) = &settings.strips["band"].devices["bands"].values else {
+        panic!("it has other values")
+    };
+    assert_eq!((bands.low_hz, bands.high_hz), (10_000.0, 11_000.0));
+    assert!(settings.strips["voice"].muted);
+    // The sound took all that it was told.
+    assert!(!stage.log("sound").contains("ERROR"));
 }
 
 #[tokio::test]

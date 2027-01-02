@@ -65,14 +65,16 @@ impl Recorded {
         Ok(recorded)
     }
 
-    /// Of a file with two channels. It is at its beginning again then.
+    /// Of a file with two channels. If so it is at its beginning again.
     fn is_same_on_both_sides(&mut self) -> Result<bool, Box<dyn Error>> {
-        let mut is_same = true;
         for _ in 0..self.frames() {
-            is_same &= self.sample()?.to_bits() == self.sample()?.to_bits();
+            if self.sample()?.to_bits() != self.sample()?.to_bits() {
+                return Ok(false);
+            }
         }
-        self.file.seek(0)?;
-        Ok(is_same)
+        let back = self.file.seek(0);
+        back.map_err(|error| format!("{}: {error}", self.name))?;
+        Ok(true)
     }
 
     pub fn frames(&self) -> u64 {

@@ -52,7 +52,7 @@ Beside it lies `mm-hand.exe`, a surface for the command line. It finds the port 
 mixer on the same computer by itself:
 
 ```powershell
-cd C:\ProgramData\master-mixer\app\0.3.2
+cd C:\ProgramData\master-mixer\app\0.3.5
 .\mm-hand.exe show                                # how each strip stands
 .\mm-hand.exe set pa mute=true                    # one value: fader=-6, trim=2, pan=0.1, device=gate on=false
 .\mm-hand.exe set hand1 device=comp value=threshold_db to=-20    # of a device of ours; show has their names

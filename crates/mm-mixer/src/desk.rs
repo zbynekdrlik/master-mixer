@@ -132,41 +132,64 @@ pub fn fader_db(level: Level) -> Option<f64> {
     }
 }
 
-/// What a write changes.
-pub fn change(settings: &Settings, write: &Write) -> Result<Change, No> {
+/// What the writes of a step change. A device comes once, with all that is set in it.
+pub fn changes(settings: &Settings, writes: &[Write]) -> Result<Vec<Change>, No> {
     use wstack_mixer::What as Wanted;
 
-    let what = match &write.what {
-        Wanted::Fader(level) => What::FaderDb(fader_db(*level)),
-        Wanted::Mute(is_muted) => What::Muted(*is_muted),
-        Wanted::Trim(db) => What::TrimDb(*db),
-        Wanted::Pan(pan) => What::Pan(*pan),
-        Wanted::Device { device, on } => {
-            let mut set = of(settings, &write.strip, device)?;
-            set.on = *on;
-            let id = device.clone();
-            What::Device { id, set }
-        }
-        Wanted::Setting { device, value, to } => {
-            let mut set = of(settings, &write.strip, device)?;
-            if !set.values.turn(value, *to) {
-                return Err(cannot("the device has no such value"));
+    let mut all = Vec::new();
+    for Write { strip, what } in writes {
+        let what = match what {
+            Wanted::Fader(level) => What::FaderDb(fader_db(*level)),
+            Wanted::Mute(is_muted) => What::Muted(*is_muted),
+            Wanted::Trim(db) => What::TrimDb(*db),
+            Wanted::Pan(pan) => What::Pan(*pan),
+            Wanted::Device { device, on } => {
+                set(settings, &mut all, strip, device)?.on = *on;
+                continue;
             }
-            let id = device.clone();
-            What::Device { id, set }
-        }
-    };
-    Ok(Change {
-        strip: write.strip.clone(),
-        what,
-    })
+            Wanted::Setting { device, value, to } => {
+                let set = set(settings, &mut all, strip, device)?;
+                if !set.values.turn(value, *to) {
+                    return Err(cannot("the device has no such value"));
+                }
+                continue;
+            }
+        };
+        let strip = strip.clone();
+        all.push(Change { strip, what });
+    }
+    Ok(all)
 }
 
-/// How a device is set.
-fn of(settings: &Settings, strip: &str, device: &str) -> Result<DeviceSettings, No> {
-    let strip = settings.strips.get(strip);
-    let set = strip.and_then(|strip| strip.devices.get(device));
-    set.cloned().ok_or_else(|| cannot("it is not there"))
+/// How a device is to be set: as it is already among the changes, which it is from now on.
+fn set<'a>(
+    settings: &Settings,
+    all: &'a mut Vec<Change>,
+    of: &str,
+    device: &str,
+) -> Result<&'a mut DeviceSettings, No> {
+    let is_it = |change: &Change| {
+        let What::Device { id, .. } = &change.what else {
+            return false;
+        };
+        change.strip == of && id == device
+    };
+    let place = match all.iter().position(is_it) {
+        Some(place) => place,
+        None => {
+            let strip = settings.strips.get(of);
+            let set = strip.and_then(|strip| strip.devices.get(device));
+            let set = set.ok_or_else(|| cannot("it is not there"))?.clone();
+            let (strip, id) = (of.to_owned(), device.to_owned());
+            let what = What::Device { id, set };
+            all.push(Change { strip, what });
+            all.len() - 1
+        }
+    };
+    match all.get_mut(place).map(|change| &mut change.what) {
+        Some(What::Device { set, .. }) => Ok(set),
+        _ => Err(cannot("it is not there")),
+    }
 }
 
 fn cannot(why: &str) -> No {
@@ -312,6 +335,57 @@ mod tests {
         };
         let hall = strip("hall", "Hall", Kind::Bus);
         assert_eq!(strips(&site.unwrap(), &settings), [voice, hall]);
+    }
+
+    #[test]
+    fn each_device_of_a_step_is_changed_once() {
+        let device = |db: f64| DeviceSettings {
+            on: true,
+            values: mm_settings::Values::GainDb(db),
+        };
+        let strip = StripSettings {
+            trim_db: 0.0,
+            pan: 0.0,
+            fader_db: None,
+            muted: false,
+            devices: ["x", "y"].map(|id| (id.to_owned(), device(0.0))).into(),
+        };
+        let settings = Settings {
+            strips: ["a", "b"].map(|id| (id.to_owned(), strip.clone())).into(),
+        };
+        let write = |strip: &str, device: &str, to: Option<f64>| {
+            let (strip, device) = (strip.to_owned(), device.to_owned());
+            let what = match to {
+                Some(to) => wstack_mixer::What::Setting {
+                    device,
+                    value: "gain_db".into(),
+                    to,
+                },
+                None => wstack_mixer::What::Device { device, on: false },
+            };
+            Write { strip, what }
+        };
+        let writes = [
+            write("a", "x", Some(1.0)),
+            write("a", "y", Some(2.0)),
+            write("b", "x", Some(3.0)),
+            write("a", "x", None),
+        ];
+        let change = |strip: &str, id: &str, set| Change {
+            strip: strip.into(),
+            what: What::Device { id: id.into(), set },
+        };
+        let off = DeviceSettings {
+            on: false,
+            ..device(1.0)
+        };
+        let wanted = vec![
+            change("a", "x", off),
+            change("a", "y", device(2.0)),
+            change("b", "x", device(3.0)),
+        ];
+        assert_eq!(changes(&settings, &writes).ok(), Some(wanted));
+        assert!(changes(&settings, &[write("a", "z", None)]).is_err());
     }
 
     #[test]

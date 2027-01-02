@@ -48,7 +48,7 @@ struct Args {
     /// What comes into a strip from the card: a WAV file with as many channels as it has, or
     /// with two that are the same. As voice@in what was recorded there, which has the trim
     /// already
-    #[arg(long = "in", value_name = "STRIP=FILE", value_parser = pair, required = true)]
+    #[arg(long = "in", value_name = "STRIP[@in]=FILE", value_parser = pair, required = true)]
     inputs: Vec<(String, PathBuf)>,
     /// Writes the sound of this place too, as voice@after-fader
     #[arg(long = "at", value_name = "PLACE")]
@@ -100,12 +100,16 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     }
     let mut inputs: Vec<Recorded> = Vec::new();
     for (place, file) in &args.inputs {
-        let strip = match place.strip_suffix("@in") {
-            Some(strip) => {
+        let strip = match place.split_once('@') {
+            Some((strip, "in")) => {
                 if let Some(settings) = settings.strips.get_mut(strip) {
                     settings.trim_db = 0.0;
                 }
                 strip
+            }
+            Some(_) => {
+                let file = file.display();
+                return Err(format!("{file}: nothing can be played into {place}").into());
             }
             None => place,
         };

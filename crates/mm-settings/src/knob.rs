@@ -14,6 +14,7 @@ pub struct Knob {
     pub unit: &'static str,
     /// Within these the device takes it.
     pub range: RangeInclusive<f64>,
+    /// How it is set, or the end of the range where it is set beyond that.
     pub is: f64,
 }
 
@@ -35,8 +36,8 @@ impl Values {
                 id: id.to_owned(),
                 name: name.to_owned(),
                 unit,
+                is: is.clamp(*range.start(), *range.end()),
                 range,
-                is: *is,
             });
         });
         all
@@ -90,8 +91,8 @@ impl Values {
                     THRESHOLD_DB,
                     &mut comp.threshold_db,
                 );
-                // Without an end it lets nothing over the threshold; 100 to 1 is not heard to
-                // do otherwise.
+                // A set can have more, up to one that lets nothing over the threshold. That is
+                // not heard to do otherwise than 100 to 1.
                 of("ratio", "Ratio", "", 1.0..=100.0, &mut comp.ratio);
                 of(
                     "attack_ms",
@@ -203,26 +204,38 @@ fn band(id: &str, name: &str, band: &mut BandSettings, of: &mut Each<'_>) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "a test may fail this way")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test may fail this way"
+)]
 mod tests {
     use super::*;
 
     /// One of each sort, as the settings have them.
     fn all() -> Vec<Values> {
-        let band = r#"{"above_db": -12, "above_ratio": -0.7, "below_db": -60, "below_ratio": 0,
-            "attack_ms": 30, "release_ms": 300}"#;
-        let multiband = format!(
-            r#"{{"multiband": {{"low_hz": 200, "high_hz": 9000,
-                "low": {band}, "mid": {band}, "high": {band}}}}}"#
-        );
+        // Every number is another one, so that none can stand for a neighbour.
+        let band = |nth: u32| {
+            let n = f64::from(nth);
+            serde_json::json!({
+                "input_db": n + 0.1, "above_db": -n - 0.2, "above_ratio": -n / 10.0 - 0.03,
+                "below_db": -n - 0.4, "below_ratio": n / 10.0 + 0.05, "attack_ms": n + 0.6,
+                "release_ms": n + 0.7, "gain_db": n + 0.8,
+            })
+        };
+        let multiband = serde_json::json!({ "multiband": {
+            "low_hz": 200, "high_hz": 9000, "gain_db": 5,
+            "low": band(1), "mid": band(2), "high": band(3),
+        }});
+        let multiband = multiband.to_string();
         let all = [
             r#"{"gain-db": -3}"#,
             r#"{"gate": {"threshold_db": -40, "attack_ms": 3, "hold_ms": 60,
-                "release_ms": 150, "floor_db": -8}}"#,
+                "release_ms": 150, "floor_db": -8, "return_db": 2}}"#,
             r#"{"compressor": {"threshold_db": -18, "ratio": 4, "attack_ms": 1,
-                "release_ms": 120}}"#,
-            r#"{"glue": {"threshold_db": -29, "attack": "30 ms", "release": "auto"}}"#,
-            r#"{"limiter": {"ceiling_db": -0.5}}"#,
+                "release_ms": 120, "knee_db": 3, "gain_db": 2}}"#,
+            r#"{"glue": {"threshold_db": -29, "attack": "30 ms", "release": "auto", "gain_db": 7}}"#,
+            r#"{"limiter": {"ceiling_db": -0.5, "gain_db": 4}}"#,
             &multiband,
         ];
         all.map(|values| serde_json::from_str(values).unwrap())
@@ -279,6 +292,20 @@ mod tests {
         }
         let many: Vec<usize> = all().iter().map(|values| values.knobs().len()).collect();
         assert_eq!(many, [1, 6, 6, 2, 2, 27]);
+    }
+
+    /// Live writes the largest number there is where a ratio has no end.
+    #[test]
+    fn a_ratio_without_an_end_is_the_highest_one() {
+        let Some(Values::Compressor(mut compressor)) = all().into_iter().nth(2) else {
+            panic!("it is the third one")
+        };
+        for ratio in [f64::from(f32::MAX), f64::INFINITY, 100.0] {
+            compressor.ratio = ratio;
+            let values = Values::Compressor(compressor);
+            assert_eq!(values.beyond(), None);
+            assert_eq!(values.knobs()[1].is, 100.0);
+        }
     }
 
     #[test]

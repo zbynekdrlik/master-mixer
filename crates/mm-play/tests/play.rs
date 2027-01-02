@@ -362,6 +362,11 @@ fn what_was_recorded_behind_the_trim_does_not_get_it_again() {
     assert_eq!(plays("voice@in=voice.wav", "trimmed"), without);
     let error = said(&stage.play(&["--in", "nobody@in=voice.wav", "out"]));
     assert_eq!(error, "voice.wav: there is no strip nobody");
+    let error = said(&stage.play(&["--in", "voice@before-fader=voice.wav", "out"]));
+    assert_eq!(
+        error,
+        "voice.wav: nothing can be played into voice@before-fader"
+    );
 }
 
 #[test]
